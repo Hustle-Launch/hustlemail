@@ -1,0 +1,870 @@
+import { describe, expect, test } from "bun:test";
+import { NextRequest } from "next/server";
+import { Webhook } from "svix";
+import {
+  buildAfterAuthUrl,
+  buildSwitchAuthHref,
+  parseClerkBillingWebhookEvent,
+  sanitizeRedirectPath,
+} from "./lib/billing";
+import {
+  extractSubscriptionDisplayMeta,
+  getServerBillingEntitlement,
+} from "./lib/billing-server";
+import { createPageMetadata } from "./lib/seo";
+import { handleEntitlementGet } from "./lib/api/entitlement";
+import { handleSendPost } from "./lib/api/send";
+import { handleClerkWebhookPost } from "./lib/api/clerk-webhook";
+import { handleDnsGet, isValidPublicDomain } from "./lib/api/dns";
+
+describe("sanitizeRedirectPath and auth URL helpers", () => {
+  test("accepts valid relative and same-origin URLs", () => {
+    expect(sanitizeRedirectPath("/dashboard")).toBe("/dashboard");
+    expect(sanitizeRedirectPath("/dashboard/billing?plan=pro")).toBe(
+      "/dashboard/billing?plan=pro"
+    );
+    expect(
+      sanitizeRedirectPath(
+        "https://mail.hustlelaunch.com/dashboard/billing?plan=pro"
+      )
+    ).toBe("/dashboard/billing?plan=pro");
+    expect(sanitizeRedirectPath("http://localhost:3000/mail/inbox")).toBe(
+      "/mail/inbox"
+    );
+  });
+
+  test("rejects open-redirect bypasses, control chars, userinfo, and auth loops", () => {
+    const rejected = [
+      "",
+      null,
+      undefined,
+      "//evil.com",
+      "///evil.com",
+      "/\\evil.com",
+      "/\t/evil.com",
+      " //evil.com",
+      "/dashboard\r\n",
+      "https://evil.com/dashboard",
+      "https://mail.hustlelaunch.com//evil.com",
+      "https://mail.hustlelaunch.com/sign-in",
+      "https://mail.hustlelaunch.com@evil.com/dashboard",
+      "javascript:alert(1)",
+      "data:text/html,hello",
+      "/sign-in",
+      "/sign-in/sso-callback",
+      "/sign-up",
+      "/sign-up?plan=pro",
+      "/api/send",
+    ];
+    for (const candidate of rejected) {
+      expect(sanitizeRedirectPath(candidate)).toBeNull();
+    }
+  });
+
+  test("builds post-auth and switch-auth URLs preserving plan=pro and redirect_url", () => {
+    expect(buildAfterAuthUrl({ plan: "pro" })).toEqual({
+      afterAuthUrl: "/dashboard/billing?plan=pro",
+      isProIntent: true,
+      sanitizedRedirect: null,
+    });
+    expect(
+      buildAfterAuthUrl({
+        redirectUrl: "https://mail.hustlelaunch.com/mail/inbox",
+      })
+    ).toEqual({
+      afterAuthUrl: "/mail/inbox",
+      isProIntent: false,
+      sanitizedRedirect: "/mail/inbox",
+    });
+    expect(
+      buildSwitchAuthHref("/sign-in", {
+        isProIntent: true,
+        sanitizedRedirect: "/dashboard/domains/new",
+      })
+    ).toBe("/sign-in?plan=pro&redirect_url=%2Fdashboard%2Fdomains%2Fnew");
+  });
+});
+
+describe("createPageMetadata SEO helper", () => {
+  test("preserves og:image, twitter:image, siteName, and route canonicals", () => {
+    const meta = createPageMetadata({
+      title: "Pricing",
+      description: "Simple HustleMail pricing",
+      path: "/pricing",
+    });
+    expect(meta.alternates?.canonical).toBe("/pricing");
+    expect(meta.openGraph?.url).toBe("/pricing");
+    expect(meta.openGraph?.siteName).toBe("HustleMail");
+    expect(meta.openGraph?.images).toEqual([
+      {
+        url: "/og-image.png",
+        width: 1200,
+        height: 630,
+        alt: "HustleMail - Email Infrastructure in Your Repo",
+      },
+    ]);
+    expect(meta.twitter?.card).toBe("summary_large_image");
+    expect(meta.twitter?.images).toEqual(["/og-image.png"]);
+  });
+});
+
+describe("lib/billing-server entitlement & subscription integrity", () => {
+  const now = 1_700_000_000_000;
+
+  test("extractSubscriptionDisplayMeta handles active, canceled-future, canceled-past, ended, past_due, top-level past_due, and multi-item", () => {
+    expect(extractSubscriptionDisplayMeta(null, now)).toBeNull();
+
+    // Multi-item [free_user, active pro]
+    const active = extractSubscriptionDisplayMeta(
+      {
+        status: "active",
+        subscriptionItems: [
+          { status: "active", plan: { slug: "free_user" } },
+          { status: "active", plan: { slug: "pro" }, periodEnd: now + 86_400_000 },
+        ],
+      },
+      now
+    );
+    expect(active?.isLivePro).toBe(true);
+    expect(active?.planSlug).toBe("pro");
+    expect(active?.status).toBe("active");
+
+    // Canceled with future periodEnd stays live Pro until period end
+    const canceledFuture = extractSubscriptionDisplayMeta(
+      {
+        status: "active",
+        subscriptionItems: [
+          {
+            status: "canceled",
+            plan: { slug: "pro" },
+            periodEnd: now + 10_000,
+            canceledAt: now - 1000,
+          },
+        ],
+      },
+      now
+    );
+    expect(canceledFuture?.isLivePro).toBe(true);
+    expect(canceledFuture?.status).toBe("canceled");
+
+    // Canceled with past periodEnd is no longer live Pro
+    const canceledPast = extractSubscriptionDisplayMeta(
+      {
+        status: "canceled",
+        subscriptionItems: [
+          {
+            status: "canceled",
+            plan: { slug: "pro" },
+            periodEnd: now - 1000,
+            canceledAt: now - 5000,
+          },
+        ],
+      },
+      now
+    );
+    expect(canceledPast?.isLivePro).toBe(false);
+
+    // Ended item is not live Pro
+    const ended = extractSubscriptionDisplayMeta(
+      {
+        status: "ended",
+        subscriptionItems: [{ status: "ended", plan: { slug: "pro" } }],
+      },
+      now
+    );
+    expect(ended?.isLivePro).toBe(false);
+
+    // Top-level past_due overrides an active Pro item
+    const topPastDue = extractSubscriptionDisplayMeta(
+      {
+        status: "past_due",
+        subscriptionItems: [
+          { status: "active", plan: { slug: "pro" }, periodEnd: now + 86_400_000 },
+        ],
+      },
+      now
+    );
+    expect(topPastDue?.isLivePro).toBe(false);
+    expect(topPastDue?.status).toBe("past_due");
+  });
+
+  test("getServerBillingEntitlement never elevates JWT from Backend API and accurately tracks jwtSynced across 404/500/drift", async () => {
+    // Live Pro subscription in Backend API MUST NOT unlock a Free JWT; jwtSynced must be false
+    const drifted = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        nowMs: now,
+        getAuth: async () => ({
+          userId: "user_1",
+          has: () => false,
+        }),
+        getSubscription: async () => ({
+          status: "active",
+          subscriptionItems: [
+            { status: "active", plan: { slug: "pro" }, periodEnd: now + 86_400_000 },
+          ],
+        }),
+      }
+    );
+    expect(drifted.isPro).toBe(false);
+    expect(drifted.plan).toBe("free");
+    expect(drifted.features.managed_outbound).toBe(false);
+    expect(drifted.subscription?.isLivePro).toBe(true);
+    expect(drifted.jwtSynced).toBe(false);
+
+    // Pro JWT without managed_outbound feature -> jwtSynced=false
+    const partialClaims = await getServerBillingEntitlement(
+      { includeSubscription: false },
+      {
+        getAuth: async () => ({
+          userId: "user_2",
+          has: ({ plan, feature }) =>
+            plan === "pro" || feature === "managed_infrastructure",
+        }),
+      }
+    );
+    expect(partialClaims.isPro).toBe(true);
+    expect(partialClaims.features.managed_outbound).toBe(false);
+    expect(partialClaims.jwtSynced).toBe(false);
+
+    // Clerk 404 (no subscription): Free JWT -> jwtSynced=true; stale Pro JWT -> jwtSynced=false
+    const notFoundErr = Object.assign(new Error("Not Found"), { status: 404 });
+    const free404 = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({ userId: "user_free", has: () => false }),
+        getSubscription: async () => {
+          throw notFoundErr;
+        },
+      }
+    );
+    expect(free404.jwtSynced).toBe(true);
+
+    const stalePro404 = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({ userId: "user_stale", has: () => true }),
+        getSubscription: async () => {
+          throw notFoundErr;
+        },
+      }
+    );
+    expect(stalePro404.isPro).toBe(true);
+    expect(stalePro404.jwtSynced).toBe(false);
+
+    // Transient Clerk 500 -> jwtSynced=false (never falsely claim synced!)
+    const transient500 = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({ userId: "user_err", has: () => false }),
+        getSubscription: async () => {
+          throw Object.assign(new Error("Internal Server Error"), { status: 500 });
+        },
+      }
+    );
+    expect(transient500.jwtSynced).toBe(false);
+  });
+});
+
+describe("GET /api/billing/entitlement handler", () => {
+  test("returns 401 with Cache-Control: no-store and Vary when unauthenticated", async () => {
+    let receivedOpt;
+    const req = new NextRequest("https://mail.hustlelaunch.com/api/billing/entitlement");
+    const res = await handleEntitlementGet(req, {
+      getEntitlement: async (opts) => {
+        receivedOpt = opts;
+        return {
+          isAuthenticated: false,
+          userId: null,
+          plan: "free",
+          isPro: false,
+          features: {
+            managed_infrastructure: false,
+            managed_outbound: false,
+            managed_spam_ai: false,
+            email_support: false,
+          },
+          subscription: null,
+          jwtSynced: true,
+        };
+      },
+    });
+    expect(receivedOpt).toEqual({ includeSubscription: false });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("cache-control")).toBe("no-store, private");
+    expect(res.headers.get("vary")).toBe("Cookie, Authorization");
+  });
+
+  test("forwards ?fresh=1 -> includeSubscription=true and preserves Free/Pro & jwtSynced=false", async () => {
+    let receivedOpt;
+    const req = new NextRequest(
+      "https://mail.hustlelaunch.com/api/billing/entitlement?fresh=1"
+    );
+    const res = await handleEntitlementGet(req, {
+      getEntitlement: async (opts) => {
+        receivedOpt = opts;
+        return {
+          isAuthenticated: true,
+          userId: "user_123",
+          plan: "free",
+          isPro: false,
+          features: {
+            managed_infrastructure: false,
+            managed_outbound: false,
+            managed_spam_ai: false,
+            email_support: false,
+          },
+          subscription: {
+            status: "active",
+            planSlug: "pro",
+            periodEnd: Date.now() + 86_400_000,
+            canceledAt: null,
+            isLivePro: true,
+          },
+          jwtSynced: false,
+        };
+      },
+    });
+    expect(receivedOpt).toEqual({ includeSubscription: true });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store, private");
+    expect(res.headers.get("vary")).toBe("Cookie, Authorization");
+    const body = await res.json();
+    expect(body.isPro).toBe(false);
+    expect(body.plan).toBe("free");
+    expect(body.jwtSynced).toBe(false);
+    expect(body.subscription.isLivePro).toBe(true);
+  });
+});
+
+describe("POST /api/send strict guard ordering, security validation, and locked delivery", () => {
+  const makeReq = (body) =>
+    new NextRequest("https://mail.hustlelaunch.com/api/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+
+  const proAuth = async () => ({
+    userId: "user_pro",
+    has: ({ feature }) => feature === "managed_outbound",
+  });
+
+  test("returns 401 when unauthenticated even if RESEND_API_KEY is unset", async () => {
+    const res = await handleSendPost(makeReq({}), {
+      getAuth: async () => ({ userId: null, has: () => false }),
+      getEnv: () => ({}),
+    });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("cache-control")).toBe("no-store, private");
+  });
+
+  test("returns 403 for authenticated free user (feature-only gate) even if RESEND_API_KEY is unset", async () => {
+    const res = await handleSendPost(makeReq({}), {
+      getAuth: async () => ({
+        userId: "user_free",
+        has: ({ plan }) => plan === "pro",
+      }),
+      getEnv: () => ({}),
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json();
+    expect(body.upgradeUrl).toBe("/dashboard/billing");
+  });
+
+  test("returns 400 for malformed JSON, invalid/ReDoS/excess recipients, CRLF/MIME injection, spoofed from, and attachment/body caps", async () => {
+    const badPayloads = [
+      "{not-json",
+      { to: "bad-email", subject: "Hi", text: "Body" },
+      // Quadratic ReDoS attempt (must reject instantly via length cap & linear regex)
+      { to: `a@${".".repeat(50_000)}<`, subject: "Hi", text: "Body" },
+      // >50 recipients
+      {
+        to: Array.from({ length: 51 }, (_, i) => `u${i}@example.com`),
+        subject: "Hi",
+        text: "Body",
+      },
+      // CRLF / control char injection in subject and replyTo
+      { to: "ok@example.com", subject: "Hi\r\nBcc: evil@example.com", text: "Body" },
+      { to: "ok@example.com", subject: "Hi\u0000null", text: "Body" },
+      {
+        to: "ok@example.com",
+        replyTo: "reply@example.com\r\nBcc: evil@example.com",
+        subject: "Hi",
+        text: "Body",
+      },
+      // Spoofed from
+      { from: "ceo@victim.com", to: "ok@example.com", subject: "Hi", text: "Body" },
+      // Oversized body
+      { to: "ok@example.com", subject: "Hi", text: "x".repeat(300 * 1024) },
+      // MIME header injection in attachment contentType
+      {
+        to: "ok@example.com",
+        subject: "Hi",
+        text: "Body",
+        attachments: [
+          {
+            filename: "doc.pdf",
+            content: Buffer.from("ok").toString("base64"),
+            contentType: "application/pdf;\r\nX-Injected: yes",
+          },
+        ],
+      },
+      // Path/quote injection in attachment filename
+      {
+        to: "ok@example.com",
+        subject: "Hi",
+        text: "Body",
+        attachments: [
+          {
+            filename: "../evil;name\".pdf",
+            content: Buffer.from("ok").toString("base64"),
+          },
+        ],
+      },
+      // >10 attachments
+      {
+        to: "ok@example.com",
+        subject: "Hi",
+        text: "Body",
+        attachments: Array.from({ length: 11 }, (_, i) => ({
+          filename: `f${i}.txt`,
+          content: "aGk=",
+        })),
+      },
+      // >10 MB attachment base64 cap
+      {
+        to: "ok@example.com",
+        subject: "Hi",
+        text: "Body",
+        attachments: [
+          {
+            filename: "huge.bin",
+            content: "A".repeat(14 * 1024 * 1024),
+          },
+        ],
+      },
+    ];
+
+    for (const payload of badPayloads) {
+      const res = await handleSendPost(makeReq(payload), {
+        getAuth: proAuth,
+        getEnv: () => ({}),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  test("blocks live relay on pk_test_ and sk_test_ unless ALLOW_TEST_BILLING_SEND=true, and masks upstream errors on locked-from send", async () => {
+    const valid = {
+      to: "ok@example.com",
+      subject: "Hello",
+      text: "Body",
+      attachments: [
+        {
+          filename: "report.pdf",
+          content: Buffer.from("hello").toString("base64"),
+          contentType: "application/pdf",
+        },
+      ],
+    };
+
+    // pk_test_ blocked -> 503
+    expect(
+      (
+        await handleSendPost(makeReq(valid), {
+          getAuth: proAuth,
+          getEnv: () => ({
+            NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_abc",
+            RESEND_API_KEY: "re_test_123",
+          }),
+        })
+      ).status
+    ).toBe(503);
+
+    // sk_test_ blocked -> 503
+    expect(
+      (
+        await handleSendPost(makeReq(valid), {
+          getAuth: proAuth,
+          getEnv: () => ({
+            CLERK_SECRET_KEY: "sk_test_abc",
+            RESEND_API_KEY: "re_test_123",
+          }),
+        })
+      ).status
+    ).toBe(503);
+
+    // Missing RESEND_API_KEY -> 503
+    expect(
+      (
+        await handleSendPost(makeReq(valid), {
+          getAuth: proAuth,
+          getEnv: () => ({
+            NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+          }),
+        })
+      ).status
+    ).toBe(503);
+
+    // Step 6: live mode sends with locked server `from`
+    let capturedPayload;
+    const liveOk = await handleSendPost(makeReq(valid), {
+      getAuth: proAuth,
+      getEnv: () => ({
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+        RESEND_API_KEY: "re_live_123",
+        HUSTLEMAIL_DOMAIN: "mail.hustlelaunch.com",
+      }),
+      sendEmail: async (_key, payload) => {
+        capturedPayload = payload;
+        return { data: { id: "email_123" }, error: null };
+      },
+    });
+    expect(liveOk.status).toBe(200);
+    expect(liveOk.headers.get("cache-control")).toBe("no-store, private");
+    expect(capturedPayload.from).toBe("HustleMail <noreply@mail.hustlelaunch.com>");
+    expect(capturedPayload.attachments[0].contentType).toBe("application/pdf");
+    expect((await liveOk.json()).id).toBe("email_123");
+
+    // Step 6: ALLOW_TEST_BILLING_SEND="true" allows test-mode send
+    const allowTestOk = await handleSendPost(makeReq(valid), {
+      getAuth: proAuth,
+      getEnv: () => ({
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_abc",
+        ALLOW_TEST_BILLING_SEND: "true",
+        RESEND_API_KEY: "re_test_123",
+      }),
+      sendEmail: async () => ({ data: { id: "email_test" }, error: null }),
+    });
+    expect(allowTestOk.status).toBe(200);
+
+    // Step 6: upstream Resend error -> generic 502 (no raw upstream text leaked)
+    const upstreamErr = await handleSendPost(makeReq(valid), {
+      getAuth: proAuth,
+      getEnv: () => ({
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+        RESEND_API_KEY: "re_live_123",
+      }),
+      sendEmail: async () => ({
+        data: null,
+        error: { message: "INTERNAL_SECRET_UPSTREAM_DETAIL" },
+      }),
+    });
+    expect(upstreamErr.status).toBe(502);
+    const err502Body = await upstreamErr.json();
+    expect(err502Body.error).toBe("Failed to deliver email");
+    expect(JSON.stringify(err502Body)).not.toContain("INTERNAL_SECRET_UPSTREAM_DETAIL");
+
+    // Step 6: thrown exception -> generic 500 (no error message leaked)
+    const thrownErr = await handleSendPost(makeReq(valid), {
+      getAuth: proAuth,
+      getEnv: () => ({
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+        RESEND_API_KEY: "re_live_123",
+      }),
+      sendEmail: async () => {
+        throw new Error("SECRET_STACK_DETAIL");
+      },
+    });
+    expect(thrownErr.status).toBe(500);
+    expect(JSON.stringify(await thrownErr.json())).not.toContain("SECRET_STACK_DETAIL");
+  });
+});
+
+describe("POST /api/webhooks/clerk Svix verification and billing event parsing", () => {
+  const testSecret = `whsec_${Buffer.from("0123456789abcdef0123456789abcdef").toString("base64")}`;
+  const wrongSecret = `whsec_${Buffer.alloc(32, 0x41).toString("base64")}`;
+
+  function makeSignedRequest(payloadObj, secret = testSecret, mutateBody, dateOverride) {
+    const payload = JSON.stringify(payloadObj);
+    const wh = new Webhook(secret);
+    const msgId = "msg_test_123";
+    const stampDate = dateOverride ?? new Date();
+    const signature = wh.sign(msgId, stampDate, payload);
+    const timestamp = Math.floor(stampDate.getTime() / 1000).toString();
+    return new NextRequest("https://mail.hustlelaunch.com/api/webhooks/clerk", {
+      method: "POST",
+      headers: {
+        "svix-id": msgId,
+        "svix-timestamp": timestamp,
+        "svix-signature": signature,
+      },
+      body: mutateBody ? mutateBody(payload) : payload,
+    });
+  }
+
+  test("returns 500 when secret missing and 400 on missing headers, tampered body, wrong secret, or stale timestamp", async () => {
+    const reqMissingSecret = makeSignedRequest({ type: "subscription.created", data: {} });
+    expect(
+      (await handleClerkWebhookPost(reqMissingSecret, { getSecret: () => undefined })).status
+    ).toBe(500);
+
+    const reqNoHeaders = new NextRequest(
+      "https://mail.hustlelaunch.com/api/webhooks/clerk",
+      { method: "POST", body: "{}" }
+    );
+    expect(
+      (await handleClerkWebhookPost(reqNoHeaders, { getSecret: () => testSecret })).status
+    ).toBe(400);
+
+    const reqTampered = makeSignedRequest(
+      { type: "subscription.active", data: { id: "sub_1" } },
+      testSecret,
+      (p) => p.replace("sub_1", "sub_2")
+    );
+    expect(
+      (await handleClerkWebhookPost(reqTampered, { getSecret: () => testSecret })).status
+    ).toBe(400);
+
+    const reqWrongSecret = makeSignedRequest(
+      { type: "subscription.active", data: { id: "sub_1" } },
+      wrongSecret
+    );
+    expect(
+      (await handleClerkWebhookPost(reqWrongSecret, { getSecret: () => testSecret })).status
+    ).toBe(400);
+
+    // Replay protection: validly signed request with >5-minute-old svix-timestamp -> 400
+    const staleDate = new Date(Date.now() - 10 * 60 * 1000);
+    const reqStale = makeSignedRequest(
+      { type: "subscription.active", data: { id: "sub_1" } },
+      testSecret,
+      undefined,
+      staleDate
+    );
+    expect(
+      (await handleClerkWebhookPost(reqStale, { getSecret: () => testSecret })).status
+    ).toBe(400);
+  });
+
+  test("accepts valid Svix-signed events and honors canceled/expired/ended/pastDue semantics", async () => {
+    const now = Date.now();
+    const future = now + 86_400_000;
+    const past = now - 86_400_000;
+    const logs = [];
+
+    const activeReq = makeSignedRequest({
+      type: "subscription.active",
+      data: {
+        id: "sub_1",
+        status: "active",
+        payer: { user_id: "user_1", email: "hidden@example.com" },
+        items: [
+          { id: "si_free", status: "active", plan: { slug: "free_user" } },
+          { id: "si_pro", status: "active", plan: { slug: "pro" }, period_end: future },
+        ],
+      },
+    });
+    const activeRes = await handleClerkWebhookPost(activeReq, {
+      getSecret: () => testSecret,
+      logger: (_msg, meta) => logs.push(meta),
+    });
+    expect(activeRes.status).toBe(200);
+    const activeJson = await activeRes.json();
+    expect(activeJson.planSlug).toBe("pro");
+    expect(activeJson.entitledPro).toBe(true);
+    expect(JSON.stringify(logs)).not.toContain("hidden@example.com");
+
+    // Top-level subscription.pastDue overrides active Pro item
+    const subPastDue = parseClerkBillingWebhookEvent(
+      {
+        type: "subscription.pastDue",
+        data: {
+          id: "sub_1",
+          status: "past_due",
+          items: [{ id: "si_pro", status: "active", plan: { slug: "pro" }, period_end: future }],
+          payer: { user_id: "user_1" },
+        },
+      },
+      now
+    );
+    expect(subPastDue.status).toBe("past_due");
+    expect(subPastDue.entitledPro).toBe(false);
+
+    // Canceled retains access until period_end, revokes once past
+    const canceledFuture = parseClerkBillingWebhookEvent(
+      {
+        type: "subscriptionItem.canceled",
+        data: {
+          id: "si_pro",
+          status: "canceled",
+          plan: { slug: "pro" },
+          period_end: future,
+          canceled_at: now,
+          payer: { user_id: "user_1" },
+        },
+      },
+      now
+    );
+    expect(canceledFuture.entitledPro).toBe(true);
+
+    const canceledPast = parseClerkBillingWebhookEvent(
+      {
+        type: "subscriptionItem.canceled",
+        data: {
+          id: "si_pro",
+          status: "canceled",
+          plan: { slug: "pro" },
+          period_end: past,
+          canceled_at: past - 1000,
+          payer: { user_id: "user_1" },
+        },
+      },
+      now
+    );
+    expect(canceledPast.entitledPro).toBe(false);
+
+    // Ended, expired, and pastDue revoke Pro access
+    for (const [type, status] of [
+      ["subscriptionItem.ended", "ended"],
+      ["subscriptionItem.expired", "expired"],
+      ["subscriptionItem.pastDue", "past_due"],
+    ]) {
+      const parsed = parseClerkBillingWebhookEvent(
+        {
+          type,
+          data: {
+            id: "si_pro",
+            status,
+            plan: { slug: "pro" },
+            payer: { user_id: "user_1" },
+          },
+        },
+        now
+      );
+      expect(parsed.entitledPro).toBe(false);
+    }
+  });
+});
+
+describe("GET /api/dns/[domain] hardening & anchored verification", () => {
+  test("requires authentication, never calls resolver on 401/400, rejects SSRF/reserved/overlength domains, and sets private cache headers", async () => {
+    const throwingResolver = {
+      resolveMx: async () => {
+        throw new Error("Resolver should never be called");
+      },
+      resolveTxt: async () => {
+        throw new Error("Resolver should never be called");
+      },
+      resolveCname: async () => {
+        throw new Error("Resolver should never be called");
+      },
+    };
+
+    const req = new NextRequest("https://mail.hustlelaunch.com/api/dns/hustlelaunch.com");
+    const unauth = await handleDnsGet(req, "hustlelaunch.com", {
+      getAuth: async () => ({ userId: null }),
+      resolver: throwingResolver,
+    });
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("cache-control")).toBe("no-store, private");
+    expect(unauth.headers.get("vary")).toBe("Cookie, Authorization");
+
+    const invalidDomains = [
+      "localhost",
+      "sub.localhost",
+      "foo.local",
+      "foo.localdomain",
+      "foo.internal",
+      "foo.corp",
+      "foo.intranet",
+      "foo.private",
+      "1.0.0.127.in-addr.arpa",
+      "127.0.0.1",
+      "::1",
+      "bad..com",
+      `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(60)}.com`, // > 231 chars
+    ];
+    for (const bad of invalidDomains) {
+      expect(isValidPublicDomain(bad)).toBe(false);
+      const badRes = await handleDnsGet(req, bad, {
+        getAuth: async () => ({ userId: "user_1" }),
+        resolver: throwingResolver,
+      });
+      expect(badRes.status).toBe(400);
+      expect(badRes.headers.get("cache-control")).toBe("no-store, private");
+    }
+    expect(isValidPublicDomain("hustlelaunch.com")).toBe(true);
+  });
+
+  test("rejects spoofed substring DNS records, passes exact anchored records, and handles DMARC pending & SERVFAIL", async () => {
+    const req = new NextRequest("https://mail.hustlelaunch.com/api/dns/acme.com");
+
+    // Spoofed substring records must FAIL
+    const spoofedRes = await handleDnsGet(req, "acme.com", {
+      getAuth: async () => ({ userId: "user_1" }),
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com.evil.com" }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com.evil.com ~all"]];
+          if (host === "hustlemail._domainkey.acme.com") return [["not-dkim"]];
+          const err = new Error("ENODATA");
+          err.code = "ENODATA";
+          throw err;
+        },
+        resolveCname: async () => ["mail.hustlelaunch.com.evil.com"],
+      },
+    });
+    expect(spoofedRes.status).toBe(200);
+    expect(spoofedRes.headers.get("cache-control")).toBe("no-store, private");
+    const spoofed = await spoofedRes.json();
+    expect(spoofed.verified).toBe(false);
+    expect(spoofed.checks.find((c) => c.type === "MX").status).toBe("fail");
+    expect(spoofed.checks.find((c) => c.type === "TXT (SPF)").status).toBe("fail");
+    expect(spoofed.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("fail");
+    expect(spoofed.checks.find((c) => c.type === "TXT (DMARC)").status).toBe("pending");
+    expect(spoofed.checks.find((c) => c.type === "CNAME").status).toBe("fail");
+
+    // Exact anchored records PASS (even while optional DMARC is pending)
+    const validRes = await handleDnsGet(req, "acme.com", {
+      getAuth: async () => ({ userId: "user_1" }),
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com." }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 ", "include:_spf.resend.com ~all"]];
+          if (host === "hustlemail._domainkey.acme.com") return [["v=DKIM1; k=rsa; p=ABC"]];
+          const err = new Error("ENODATA");
+          err.code = "ENODATA";
+          throw err;
+        },
+        resolveCname: async () => ["mail.hustlelaunch.com."],
+      },
+    });
+    expect(validRes.status).toBe(200);
+    const valid = await validRes.json();
+    expect(valid.verified).toBe(true);
+    expect(valid.checks.find((c) => c.type === "MX").status).toBe("pass");
+    expect(valid.checks.find((c) => c.type === "TXT (SPF)").status).toBe("pass");
+    expect(valid.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("pass");
+    expect(valid.checks.find((c) => c.type === "TXT (DMARC)").status).toBe("pending");
+    expect(valid.checks.find((c) => c.type === "CNAME").status).toBe("pass");
+
+    // SERVFAIL / TIMEOUT marks affected checks failed cleanly
+    const errRes = await handleDnsGet(req, "acme.com", {
+      getAuth: async () => ({ userId: "user_1" }),
+      resolver: {
+        resolveMx: async () => {
+          const e = new Error("SERVFAIL");
+          e.code = "SERVFAIL";
+          throw e;
+        },
+        resolveTxt: async () => {
+          const e = new Error("TIMEOUT");
+          e.code = "TIMEOUT";
+          throw e;
+        },
+        resolveCname: async () => {
+          const e = new Error("TIMEOUT");
+          e.code = "TIMEOUT";
+          throw e;
+        },
+      },
+    });
+    expect(errRes.status).toBe(200);
+    const errData = await errRes.json();
+    expect(errData.verified).toBe(false);
+    expect(errData.checks.find((c) => c.type === "MX").actualValue).toContain("DNS server failed");
+    expect(errData.checks.find((c) => c.type === "TXT (DMARC)").status).toBe("fail");
+  });
+});

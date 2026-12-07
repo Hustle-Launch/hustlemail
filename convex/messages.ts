@@ -1,127 +1,88 @@
 /**
  * Message-specific queries and mutations.
- * Real-time message operations with filtering and threading support.
+ * Bounded zero-filter index queries, lossless native pagination,
+ * and incremental O(1) counter/daily rollup updates.
  */
 
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
-import { mutation, query, internalMutation } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
+import { requireMailboxAccess, requireMessageAccess } from "./lib/auth";
 import {
-  requireMailboxAccess,
-  requireMessageAccess,
-} from "./lib/auth";
+  countMailboxUnread,
+  getThreadMessages,
+  listMailboxMessages,
+  listMailboxMessagesPaginated,
+  searchMailboxMessages,
+} from "./lib/messages";
+import {
+  applyDailySpamDelta,
+  applyMessageCounterDelta,
+  recordDailyMessageStat,
+} from "./lib/stats";
 
-/**
- * Lists messages for a mailbox with real-time subscription.
- * @param mailboxId - The mailbox to fetch messages from.
- * @param limit - Maximum number of messages to return.
- * @param cursor - Optional cursor for pagination.
- * @param filter - Filter type (all, unread, starred, archived, spam, trash).
- * @returns Array of filtered messages sorted by date descending.
- */
+const filterValidator = v.union(
+  v.literal("all"),
+  v.literal("unread"),
+  v.literal("starred"),
+  v.literal("archived"),
+  v.literal("spam"),
+  v.literal("trash")
+);
+
 export const list = query({
   args: {
     mailboxId: v.id("mailboxes"),
     limit: v.optional(v.number()),
     cursor: v.optional(v.number()),
-    filter: v.optional(
-      v.union(
-        v.literal("all"),
-        v.literal("unread"),
-        v.literal("starred"),
-        v.literal("archived"),
-        v.literal("spam"),
-        v.literal("trash")
-      )
-    ),
+    filter: v.optional(filterValidator),
   },
   handler: async (ctx, args) => {
-    // Verify user has access to this mailbox
     await requireMailboxAccess(ctx, args.mailboxId);
-
-    const limit = args.limit ?? 50;
-    const filter = args.filter ?? "all";
-
-    let q = ctx.db
-      .query("messages")
-      .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
-      .order("desc");
-
-    // Apply filters
-    const messages = await q.collect();
-    
-    let filtered = messages;
-    switch (filter) {
-      case "unread":
-        filtered = messages.filter((m) => !m.isRead && !m.isArchived && !m.isSpam && !m.isTrashed);
-        break;
-      case "starred":
-        filtered = messages.filter((m) => m.isStarred && !m.isTrashed);
-        break;
-      case "archived":
-        filtered = messages.filter((m) => m.isArchived && !m.isTrashed);
-        break;
-      case "spam":
-        filtered = messages.filter((m) => m.isSpam && !m.isTrashed);
-        break;
-      case "trash":
-        filtered = messages.filter((m) => m.isTrashed);
-        break;
-      default:
-        filtered = messages.filter((m) => !m.isArchived && !m.isSpam && !m.isTrashed);
-    }
-
-    return filtered.slice(0, limit);
+    return await listMailboxMessages(ctx, {
+      mailboxId: args.mailboxId,
+      folder: args.filter ?? "all",
+      limit: args.limit,
+      cursor: args.cursor,
+    });
   },
 });
 
-/**
- * Retrieves a single message by ID.
- * @param id - The message ID.
- * @returns The message or null if not found.
- * @throws Error if user doesn't have access to the message's mailbox.
- */
+export const listPaginated = query({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    filter: v.optional(filterValidator),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, args) => {
+    await requireMailboxAccess(ctx, args.mailboxId);
+    return await listMailboxMessagesPaginated(ctx, {
+      mailboxId: args.mailboxId,
+      folder: args.filter ?? "all",
+      paginationOpts: args.paginationOpts,
+    });
+  },
+});
+
 export const get = query({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
-    // Verify user has access to this message's mailbox
     const { message } = await requireMessageAccess(ctx, args.id);
     return message;
   },
 });
 
-/**
- * Retrieves all messages in a thread.
- * @param threadId - The thread ID to fetch messages for.
- * @param mailboxId - The mailbox to verify access for.
- * @returns Array of messages in the thread sorted by date ascending.
- */
 export const getThread = query({
   args: {
     threadId: v.string(),
     mailboxId: v.id("mailboxes"),
   },
   handler: async (ctx, args) => {
-    // Verify user has access to this mailbox
     await requireMailboxAccess(ctx, args.mailboxId);
-
-    const messages = await ctx.db
-      .query("messages")
-      .withIndex("by_thread", (q) => q.eq("threadId", args.threadId))
-      .order("asc")
-      .collect();
-
-    // Only return messages from the specified mailbox
-    return messages.filter((m) => m.mailboxId === args.mailboxId);
+    return await getThreadMessages(ctx, args.mailboxId, args.threadId);
   },
 });
 
-/**
- * Searches messages by subject within a mailbox.
- * @param mailboxId - The mailbox to search in.
- * @param query - The search query string.
- * @param limit - Maximum number of results.
- * @returns Array of matching messages.
- */
 export const search = query({
   args: {
     mailboxId: v.id("mailboxes"),
@@ -129,36 +90,11 @@ export const search = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    // Verify user has access to this mailbox
     await requireMailboxAccess(ctx, args.mailboxId);
-
-    const results = await ctx.db
-      .query("messages")
-      .withSearchIndex("search_messages", (q) =>
-        q.search("subject", args.query).eq("mailboxId", args.mailboxId)
-      )
-      .take(args.limit ?? 20);
-
-    return results;
+    return await searchMailboxMessages(ctx, args);
   },
 });
 
-/**
- * Creates a new message (called by SMTP ingress).
- * This is an internal mutation - not callable by users directly.
- * @param domainId - The domain ID.
- * @param mailboxId - The destination mailbox ID.
- * @param messageId - RFC 5322 Message-ID.
- * @param from - Sender address object.
- * @param to - Array of recipient address objects.
- * @param subject - Email subject.
- * @param bodyText - Plain text body.
- * @param bodyHtml - HTML body.
- * @param attachments - Array of attachment metadata.
- * @param date - Email date timestamp.
- * @param isSpam - Whether the message was flagged as spam.
- * @returns The ID of the created message.
- */
 export const create = internalMutation({
   args: {
     domainId: v.id("domains"),
@@ -208,26 +144,28 @@ export const create = internalMutation({
     spamReason: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    // Generate snippet from body
     const snippet = (args.bodyText || args.bodyHtml || "")
-      .replace(/<[^>]*>/g, "") // Strip HTML
+      .replace(/<[^>]*>/g, "")
       .slice(0, 150)
       .trim();
 
-    // Determine thread ID from references or in-reply-to
+    // Mailbox-scoped indexed lookup for threading (no full-table scan or cross-tenant link)
     let threadId = args.messageId;
     if (args.inReplyTo) {
-      // Find the original message's thread
+      const replyToId = args.inReplyTo;
       const original = await ctx.db
         .query("messages")
-        .filter((q) => q.eq(q.field("messageId"), args.inReplyTo))
+        .withIndex("by_mailbox_message_id", (q) =>
+          q.eq("mailboxId", args.mailboxId).eq("messageId", replyToId)
+        )
         .first();
       if (original?.threadId) {
         threadId = original.threadId;
       }
     }
 
-    const messageId = await ctx.db.insert("messages", {
+    const receivedAt = Date.now();
+    const newDoc = {
       domainId: args.domainId,
       mailboxId: args.mailboxId,
       messageId: args.messageId,
@@ -254,117 +192,92 @@ export const create = internalMutation({
       spamScore: args.spamScore,
       spamReason: args.spamReason,
       date: args.date,
-      receivedAt: Date.now(),
-    });
+      receivedAt,
+      statsRecorded: true,
+    };
+
+    const messageId = await ctx.db.insert("messages", newDoc);
+    await applyMessageCounterDelta(ctx, null, newDoc);
+    await recordDailyMessageStat(ctx, newDoc);
 
     return messageId;
   },
 });
 
-/**
- * Marks a message as read or unread.
- * @param id - The message ID.
- * @param isRead - Whether the message is read.
- */
 export const markRead = mutation({
   args: {
     id: v.id("messages"),
     isRead: v.boolean(),
   },
   handler: async (ctx, args) => {
-    // Verify user has access to this message (readonly is fine for marking read)
-    await requireMessageAccess(ctx, args.id);
+    const { message } = await requireMessageAccess(ctx, args.id);
     await ctx.db.patch(args.id, { isRead: args.isRead });
+    await applyMessageCounterDelta(ctx, message, {
+      ...message,
+      isRead: args.isRead,
+    });
   },
 });
 
-/**
- * Toggles the starred status of a message.
- * @param id - The message ID.
- */
 export const toggleStar = mutation({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
-    // Verify user has access (member or owner for modifications)
     const { message } = await requireMessageAccess(ctx, args.id, "member");
     await ctx.db.patch(args.id, { isStarred: !message.isStarred });
   },
 });
 
-/**
- * Archives a message.
- * @param id - The message ID.
- */
 export const archive = mutation({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
-    // Verify user has member access
-    await requireMessageAccess(ctx, args.id, "member");
+    const { message } = await requireMessageAccess(ctx, args.id, "member");
     await ctx.db.patch(args.id, { isArchived: true });
+    await applyMessageCounterDelta(ctx, message, {
+      ...message,
+      isArchived: true,
+    });
   },
 });
 
-/**
- * Moves a message to trash.
- * @param id - The message ID.
- */
 export const trash = mutation({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
-    // Verify user has member access
-    await requireMessageAccess(ctx, args.id, "member");
+    const { message } = await requireMessageAccess(ctx, args.id, "member");
     await ctx.db.patch(args.id, { isTrashed: true });
+    await applyMessageCounterDelta(ctx, message, {
+      ...message,
+      isTrashed: true,
+    });
   },
 });
 
-/**
- * Marks a message as spam.
- * @param id - The message ID.
- */
 export const markSpam = mutation({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
-    // Verify user has member access
-    await requireMessageAccess(ctx, args.id, "member");
+    const { message } = await requireMessageAccess(ctx, args.id, "member");
+    const updated = { ...message, isSpam: true };
     await ctx.db.patch(args.id, { isSpam: true });
+    await applyMessageCounterDelta(ctx, message, updated);
+    await applyDailySpamDelta(ctx, message, updated);
   },
 });
 
-/**
- * Updates the labels on a message.
- * @param id - The message ID.
- * @param labels - Array of label strings to set.
- */
 export const updateLabels = mutation({
   args: {
     id: v.id("messages"),
     labels: v.array(v.string()),
   },
   handler: async (ctx, args) => {
-    // Verify user has member access
     await requireMessageAccess(ctx, args.id, "member");
     await ctx.db.patch(args.id, { labels: args.labels });
   },
 });
 
-/**
- * Gets the unread message count for a mailbox.
- * @param mailboxId - The mailbox ID.
- * @returns The count of unread, non-archived, non-spam, non-trashed messages.
- */
 export const unreadCount = query({
   args: { mailboxId: v.id("mailboxes") },
   handler: async (ctx, args) => {
-    // Verify user has access to this mailbox
     await requireMailboxAccess(ctx, args.mailboxId);
-
-    const messages = await ctx.db
-      .query("messages")
-      .withIndex("by_mailbox_unread", (q) =>
-        q.eq("mailboxId", args.mailboxId).eq("isRead", false)
-      )
-      .collect();
-
-    return messages.filter((m) => !m.isArchived && !m.isSpam && !m.isTrashed).length;
+    const counts = await countMailboxUnread(ctx, args.mailboxId);
+    return counts.inbox;
   },
 });

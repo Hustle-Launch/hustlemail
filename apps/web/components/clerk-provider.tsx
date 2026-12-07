@@ -1,0 +1,96 @@
+/**
+ * Persistent Clerk provider mounted ONCE in app/(app)/layout.tsx.
+ * Isolated in its own "use client" module with ZERO convex/* imports so
+ * /sign-in and /sign-up never download Convex realtime SDKs.
+ */
+
+"use client";
+
+import { createContext, useContext } from "react";
+import { ClerkProvider } from "@clerk/nextjs";
+import { dark } from "@clerk/themes";
+
+/** Indicates whether ClerkProvider is mounted in the current React tree. */
+export const ClerkEnabledContext = createContext<boolean>(false);
+
+export function useClerkEnabled(): boolean {
+  return useContext(ClerkEnabledContext);
+}
+
+/**
+ * Shared WCAG 2.1 AA dark appearance for Clerk SignIn, SignUp, UserButton,
+ * PricingTable, and Checkout Drawer. Sets modern @clerk/themes v2 keys
+ * (colorPrimaryForeground, colorForeground, colorMutedForeground, colorInput,
+ * colorInputForeground) alongside legacy aliases so primary buttons keep
+ * #ffffff on #4f46e5 (6.29:1) and links keep indigo-300 on #18181b (8.89:1).
+ */
+export const clerkDarkAppearance = {
+  baseTheme: dark,
+  variables: {
+    colorPrimary: "#4f46e5",
+    colorPrimaryForeground: "#ffffff",
+    colorBackground: "#18181b",
+    colorForeground: "#fafafa",
+    colorMutedForeground: "#a1a1aa",
+    colorInput: "#09090b",
+    colorInputForeground: "#fafafa",
+    colorInputBackground: "#09090b",
+    colorInputText: "#fafafa",
+    colorText: "#fafafa",
+    colorTextSecondary: "#a1a1aa",
+    colorTextOnPrimaryBackground: "#ffffff",
+    colorNeutral: "#fafafa",
+    colorDanger: "#f87171",
+    borderRadius: "0.75rem",
+  },
+  elements: {
+    card: "bg-zinc-900 border border-zinc-800 shadow-xl",
+    drawerRoot: "bg-zinc-900 border border-zinc-800 text-zinc-100",
+    drawerContent: "bg-zinc-900 text-zinc-100",
+    modalContent: "bg-zinc-900 border border-zinc-800 text-zinc-100",
+    footerActionLink: "text-indigo-300 hover:text-indigo-200",
+    formFieldAction: "text-indigo-300 hover:text-indigo-200",
+    formResendCodeLink: "text-indigo-300 hover:text-indigo-200",
+    backLink: "text-indigo-300 hover:text-indigo-200",
+    identityPreviewEditButton: "text-indigo-300 hover:text-indigo-200",
+    pricingTableCard:
+      "bg-zinc-900 border border-zinc-800 rounded-2xl text-zinc-100",
+    pricingTableCardTitle: "text-white font-semibold",
+    pricingTableCardDescription: "text-zinc-400",
+    pricingTableCardFee: "text-white font-bold",
+    pricingTableCardFeePeriod: "text-zinc-400",
+    pricingTableCardFeaturesListItemTitle: "text-zinc-300",
+    pricingTableCardFooterButton:
+      "bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-xl",
+  },
+};
+
+/**
+ * Persistent Clerk provider mounted once in app/(app)/layout.tsx.
+ * Gracefully degrades with ClerkEnabledContext=false when publishableKey is unset (e.g. CI builds).
+ */
+export function ClerkAppProvider({ children }: { children: React.ReactNode }) {
+  const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+
+  if (!publishableKey) {
+    return (
+      <ClerkEnabledContext.Provider value={false}>
+        {children}
+      </ClerkEnabledContext.Provider>
+    );
+  }
+
+  return (
+    <ClerkProvider
+      publishableKey={publishableKey}
+      signInUrl="/sign-in"
+      signUpUrl="/sign-up"
+      afterSignOutUrl="/"
+      appearance={clerkDarkAppearance}
+    >
+      <ClerkEnabledContext.Provider value={true}>
+        {children}
+      </ClerkEnabledContext.Provider>
+    </ClerkProvider>
+  );
+}

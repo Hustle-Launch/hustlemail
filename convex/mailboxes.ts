@@ -1,47 +1,37 @@
 /**
  * Mailbox management queries and mutations.
- * Handles CRUD operations for email addresses within domains.
+ * Bounded queries, O(1) unread counter initialization, and scheduled batch cleanup.
  */
 
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import {
   requireCurrentUser,
-  requireMailboxAccess,
   requireDomainOwnership,
+  requireMailboxAccess,
 } from "./lib/auth";
+import { MAX_ACCESS_RECORDS, MAX_MAILBOXES_PER_DOMAIN } from "./lib/limits";
+import { initMailboxCounter } from "./lib/stats";
 
-/**
- * Lists all mailboxes for a domain.
- * @param domainId - The domain ID to list mailboxes for.
- * @returns Array of mailboxes.
- */
 export const listByDomain = query({
   args: { domainId: v.id("domains") },
   handler: async (ctx, args) => {
-    // Verify user owns this domain
     await requireDomainOwnership(ctx, args.domainId);
 
     return await ctx.db
       .query("mailboxes")
       .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
-      .collect();
+      .take(MAX_MAILBOXES_PER_DOMAIN);
   },
 });
 
-/**
- * Retrieves a mailbox by name within a domain.
- * @param domainId - The domain ID.
- * @param name - The mailbox name (local part of email).
- * @returns The mailbox or null if not found.
- */
 export const getByName = query({
   args: {
     domainId: v.id("domains"),
     name: v.string(),
   },
   handler: async (ctx, args) => {
-    // Verify user owns this domain
     await requireDomainOwnership(ctx, args.domainId);
 
     return await ctx.db
@@ -53,35 +43,23 @@ export const getByName = query({
   },
 });
 
-/**
- * Retrieves a mailbox by ID.
- * @param id - The mailbox ID.
- * @returns The mailbox or null if not found.
- */
 export const get = query({
   args: { id: v.id("mailboxes") },
   handler: async (ctx, args) => {
-    // Verify user has access to this mailbox
-    await requireMailboxAccess(ctx, args.id);
-
-    return await ctx.db.get(args.id);
+    const { mailbox } = await requireMailboxAccess(ctx, args.id);
+    return mailbox;
   },
 });
 
-/**
- * Lists all mailboxes the current user has access to.
- * @returns Array of mailboxes with access roles.
- */
 export const listForUser = query({
   args: {},
   handler: async (ctx) => {
-    // Get current authenticated user
     const user = await requireCurrentUser(ctx);
 
     const access = await ctx.db
       .query("mailboxAccess")
       .withIndex("by_user", (q) => q.eq("userId", user._id))
-      .collect();
+      .take(MAX_ACCESS_RECORDS);
 
     const mailboxes = await Promise.all(
       access.map(async (a) => {
@@ -90,19 +68,10 @@ export const listForUser = query({
       })
     );
 
-    return mailboxes.filter(Boolean);
+    return mailboxes.filter((m): m is NonNullable<typeof m> => m !== null);
   },
 });
 
-/**
- * Creates a new mailbox within a domain.
- * @param domainId - The domain ID.
- * @param name - The mailbox name (local part of email).
- * @param displayName - Optional display name.
- * @param type - The mailbox type (personal, shared, alias).
- * @param forwardTo - Optional array of forwarding addresses for aliases.
- * @returns The ID of the newly created mailbox.
- */
 export const create = mutation({
   args: {
     domainId: v.id("domains"),
@@ -112,10 +81,8 @@ export const create = mutation({
     forwardTo: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    // Verify user owns this domain
     const { user } = await requireDomainOwnership(ctx, args.domainId);
 
-    // Check if mailbox already exists
     const existing = await ctx.db
       .query("mailboxes")
       .withIndex("by_domain_name", (q) =>
@@ -136,7 +103,8 @@ export const create = mutation({
       createdAt: Date.now(),
     });
 
-    // Grant owner access to the creator
+    await initMailboxCounter(ctx, mailboxId, args.domainId);
+
     if (user) {
       await ctx.db.insert("mailboxAccess", {
         mailboxId,
@@ -150,13 +118,6 @@ export const create = mutation({
   },
 });
 
-/**
- * Updates mailbox properties.
- * @param id - The mailbox ID to update.
- * @param displayName - Optional new display name.
- * @param type - Optional new type.
- * @param forwardTo - Optional new forwarding addresses.
- */
 export const update = mutation({
   args: {
     id: v.id("mailboxes"),
@@ -167,7 +128,6 @@ export const update = mutation({
     forwardTo: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    // Verify user has owner access
     await requireMailboxAccess(ctx, args.id, "owner");
 
     const { id, ...updates } = args;
@@ -175,48 +135,19 @@ export const update = mutation({
   },
 });
 
-/**
- * Deletes a mailbox and all associated messages and access records.
- * @param id - The mailbox ID to delete.
- */
 export const remove = mutation({
   args: { id: v.id("mailboxes") },
   handler: async (ctx, args) => {
-    // Verify user has owner access
     await requireMailboxAccess(ctx, args.id, "owner");
 
-    // Delete all messages in mailbox
-    const messages = await ctx.db
-      .query("messages")
-      .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.id))
-      .collect();
-
-    for (const message of messages) {
-      await ctx.db.delete(message._id);
-    }
-
-    // Delete access records
-    const access = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.id))
-      .collect();
-
-    for (const a of access) {
-      await ctx.db.delete(a._id);
-    }
-
-    // Delete mailbox
     await ctx.db.delete(args.id);
+    await ctx.scheduler.runAfter(0, internal.cleanup.purgeMailboxData, {
+      mailboxId: args.id,
+      deleteMessages: true,
+    });
   },
 });
 
-/**
- * Grants a user access to a mailbox.
- * @param mailboxId - The mailbox ID.
- * @param userId - The user ID to grant access to.
- * @param role - The access role (owner, member, readonly).
- * @returns The access record ID.
- */
 export const grantAccess = mutation({
   args: {
     mailboxId: v.id("mailboxes"),
@@ -224,10 +155,13 @@ export const grantAccess = mutation({
     role: v.union(v.literal("owner"), v.literal("member"), v.literal("readonly")),
   },
   handler: async (ctx, args) => {
-    // Verify current user has owner access
-    await requireMailboxAccess(ctx, args.mailboxId, "owner");
+    const { mailbox } = await requireMailboxAccess(ctx, args.mailboxId, "owner");
 
-    // Check if access already exists
+    const targetUser = await ctx.db.get(args.userId);
+    if (!targetUser) {
+      throw new Error("User not found");
+    }
+
     const existing = await ctx.db
       .query("mailboxAccess")
       .withIndex("by_user_mailbox", (q) =>
@@ -236,9 +170,37 @@ export const grantAccess = mutation({
       .first();
 
     if (existing) {
-      // Update existing access
       await ctx.db.patch(existing._id, { role: args.role });
       return existing._id;
+    }
+
+    // Only allow granting additional mailbox access to existing members of the same domain
+    // (or the domain owner); external users must join via consent-based invitations.
+    const domain = await ctx.db.get(mailbox.domainId);
+    const isDomainOwner = Boolean(domain && targetUser.clerkId === domain.ownerId);
+
+    if (!isDomainOwner) {
+      const domainMailboxes = await ctx.db
+        .query("mailboxes")
+        .withIndex("by_domain", (q) => q.eq("domainId", mailbox.domainId))
+        .take(MAX_MAILBOXES_PER_DOMAIN);
+
+      const memberships = await Promise.all(
+        domainMailboxes.map((mb) =>
+          ctx.db
+            .query("mailboxAccess")
+            .withIndex("by_user_mailbox", (q) =>
+              q.eq("userId", args.userId).eq("mailboxId", mb._id)
+            )
+            .first()
+        )
+      );
+
+      if (!memberships.some(Boolean)) {
+        throw new Error(
+          "Unauthorized: Use mailbox invitations to onboard users outside this domain"
+        );
+      }
     }
 
     return await ctx.db.insert("mailboxAccess", {
@@ -250,18 +212,12 @@ export const grantAccess = mutation({
   },
 });
 
-/**
- * Revokes a user's access to a mailbox.
- * @param mailboxId - The mailbox ID.
- * @param userId - The user ID to revoke access from.
- */
 export const revokeAccess = mutation({
   args: {
     mailboxId: v.id("mailboxes"),
     userId: v.id("users"),
   },
   handler: async (ctx, args) => {
-    // Verify current user has owner access
     await requireMailboxAccess(ctx, args.mailboxId, "owner");
 
     const access = await ctx.db

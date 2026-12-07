@@ -1,91 +1,77 @@
 /**
  * Convex mutations for modifying data.
- * All mutations require authentication and enforce ownership checks.
+ * All public mutations require authentication, enforce role/ownership checks,
+ * maintain O(1) mailbox counters incrementally, and schedule bounded cleanup.
  */
 
 import { v } from "convex/values";
-import { mutation } from "./_generated/server";
-import { requireMailboxAccess } from "./lib/auth";
+import { internalMutation, mutation } from "./_generated/server";
+import { internal } from "./_generated/api";
+import {
+  requireDomainOwnership,
+  requireIdentity,
+  requireMailboxAccess,
+  requireMessageAccess,
+  requireVerifiedIdentityEmail,
+} from "./lib/auth";
+import {
+  applyDailySpamDelta,
+  applyMessageCounterDelta,
+  initMailboxCounter,
+} from "./lib/stats";
 
-/**
- * Generates a random selector string for DKIM.
- * @returns A unique selector prefixed with 'hustlemail'.
- */
 function generateSelector(): string {
-  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  let result = 'hustlemail';
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let result = "hustlemail";
   for (let i = 0; i < 8; i++) {
     result += chars.charAt(Math.floor(Math.random() * chars.length));
   }
   return result;
 }
 
-/**
- * Creates a new domain for the authenticated user.
- * @param name - The domain name to register.
- * @returns The ID of the newly created domain.
- */
 export const createDomain = mutation({
   args: {
     name: v.string(),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
+    const identity = await requireIdentity(ctx);
+    const normalizedName = args.name.trim().toLowerCase();
 
-    // Check if domain already exists
     const existing = await ctx.db
       .query("domains")
-      .withIndex("by_name", (q) => q.eq("name", args.name))
+      .withIndex("by_name", (q) => q.eq("name", normalizedName))
       .first();
 
     if (existing) {
       throw new Error("Domain already registered");
     }
 
-    // DKIM keys will be generated via a Node.js action when domain is verified
-    // For now, use placeholders
     const dkimSelector = generateSelector();
 
-    const domainId = await ctx.db.insert("domains", {
-      name: args.name,
+    return await ctx.db.insert("domains", {
+      name: normalizedName,
       ownerId: identity.subject,
       status: "pending",
       dkimSelector,
-      dkimPublicKey: "pending", // Generated when domain is verified
-      dkimPrivateKey: "pending", // Generated when domain is verified
+      dkimPublicKey: "pending",
+      dkimPrivateKey: "pending",
       spfRecord: "v=spf1 include:_spf.resend.com ~all",
-      dmarcRecord: `v=DMARC1; p=none; rua=mailto:dmarc@${args.name}`,
+      dmarcRecord: `v=DMARC1; p=none; rua=mailto:dmarc@${normalizedName}`,
       config: {
         spamThreshold: 0.7,
         largeFileStrategy: "bounce",
-        maxAttachmentSize: 25 * 1024 * 1024, // 25MB
+        maxAttachmentSize: 25 * 1024 * 1024,
       },
       createdAt: Date.now(),
     });
-
-    return domainId;
   },
 });
 
-/**
- * Verifies domain DNS configuration.
- * @param domainId - The domain ID to verify.
- * @returns Success status.
- */
 export const verifyDomain = mutation({
   args: { domainId: v.id("domains") },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
+    await requireDomainOwnership(ctx, args.domainId);
 
-    const domain = await ctx.db.get(args.domainId);
-    if (!domain || domain.ownerId !== identity.subject) {
-      throw new Error("Domain not found");
-    }
-
-    // In production, we'd verify DNS records here
-    // For now, just mark as active
     await ctx.db.patch(args.domainId, {
       status: "active",
       verifiedAt: Date.now(),
@@ -95,15 +81,6 @@ export const verifyDomain = mutation({
   },
 });
 
-/**
- * Creates a new mailbox within a domain.
- * @param domainId - The domain to create the mailbox in.
- * @param name - The mailbox name (local part of email).
- * @param displayName - Optional display name.
- * @param type - The mailbox type (personal, shared, alias).
- * @param forwardTo - Optional array of forwarding addresses.
- * @returns The ID of the newly created mailbox.
- */
 export const createMailbox = mutation({
   args: {
     domainId: v.id("domains"),
@@ -117,15 +94,8 @@ export const createMailbox = mutation({
     forwardTo: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
+    const { user } = await requireDomainOwnership(ctx, args.domainId);
 
-    const domain = await ctx.db.get(args.domainId);
-    if (!domain || domain.ownerId !== identity.subject) {
-      throw new Error("Domain not found");
-    }
-
-    // Check if mailbox already exists
     const existing = await ctx.db
       .query("mailboxes")
       .withIndex("by_domain_name", (q) =>
@@ -146,11 +116,7 @@ export const createMailbox = mutation({
       createdAt: Date.now(),
     });
 
-    // Give the creator access
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
-      .first();
+    await initMailboxCounter(ctx, mailboxId, args.domainId);
 
     if (user) {
       await ctx.db.insert("mailboxAccess", {
@@ -165,16 +131,10 @@ export const createMailbox = mutation({
   },
 });
 
-/**
- * Deletes a mailbox and all associated access records.
- * @param mailboxId - The mailbox ID to delete.
- * @returns Success status.
- */
 export const deleteMailbox = mutation({
   args: { mailboxId: v.id("mailboxes") },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
+    const identity = await requireIdentity(ctx);
 
     const mailbox = await ctx.db.get(args.mailboxId);
     if (!mailbox) throw new Error("Mailbox not found");
@@ -184,170 +144,111 @@ export const deleteMailbox = mutation({
       throw new Error("Not authorized");
     }
 
-    // Delete all access records
-    const access = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
-      .collect();
-
-    for (const a of access) {
-      await ctx.db.delete(a._id);
-    }
-
-    // Delete the mailbox (messages remain for audit)
+    // Delete mailbox first, then drain access/stats/queue in bounded batches
+    // (messages remain preserved for audit, matching existing semantics).
     await ctx.db.delete(args.mailboxId);
+    await ctx.scheduler.runAfter(0, internal.cleanup.purgeMailboxData, {
+      mailboxId: args.mailboxId,
+      deleteMessages: false,
+    });
 
     return { success: true };
   },
 });
 
-/**
- * Marks a message as read or unread.
- * @param messageId - The message ID to update.
- * @param isRead - Whether the message is read.
- * @returns Success status.
- */
 export const markAsRead = mutation({
   args: {
     messageId: v.id("messages"),
     isRead: v.boolean(),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
+    const { message } = await requireMessageAccess(ctx, args.messageId);
     await ctx.db.patch(args.messageId, { isRead: args.isRead });
+    await applyMessageCounterDelta(ctx, message, {
+      ...message,
+      isRead: args.isRead,
+    });
     return { success: true };
   },
 });
 
-/**
- * Toggles the starred status of a message.
- * @param messageId - The message ID to toggle.
- * @returns Success status and new starred state.
- */
 export const toggleStar = mutation({
   args: { messageId: v.id("messages") },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
-    const message = await ctx.db.get(args.messageId);
-    if (!message) throw new Error("Message not found");
-
+    const { message } = await requireMessageAccess(ctx, args.messageId, "member");
     await ctx.db.patch(args.messageId, { isStarred: !message.isStarred });
     return { success: true, isStarred: !message.isStarred };
   },
 });
 
-/**
- * Archives a message.
- * @param messageId - The message ID to archive.
- * @returns Success status.
- */
 export const archiveMessage = mutation({
   args: { messageId: v.id("messages") },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
+    const { message } = await requireMessageAccess(ctx, args.messageId, "member");
     await ctx.db.patch(args.messageId, { isArchived: true });
+    await applyMessageCounterDelta(ctx, message, {
+      ...message,
+      isArchived: true,
+    });
     return { success: true };
   },
 });
 
-/**
- * Moves a message to trash.
- * @param messageId - The message ID to trash.
- * @returns Success status.
- */
 export const trashMessage = mutation({
   args: { messageId: v.id("messages") },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
+    const { message } = await requireMessageAccess(ctx, args.messageId, "member");
     await ctx.db.patch(args.messageId, { isTrashed: true });
+    await applyMessageCounterDelta(ctx, message, {
+      ...message,
+      isTrashed: true,
+    });
     return { success: true };
   },
 });
 
-/**
- * Permanently deletes a message (must be in trash first).
- * @param messageId - The message ID to delete.
- * @returns Success status.
- */
 export const deleteMessage = mutation({
   args: { messageId: v.id("messages") },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
+    const { message } = await requireMessageAccess(ctx, args.messageId, "member");
 
-    const message = await ctx.db.get(args.messageId);
-    if (!message) throw new Error("Message not found");
-
-    // Only allow deletion if already trashed
     if (!message.isTrashed) {
       throw new Error("Message must be in trash to delete permanently");
     }
 
     await ctx.db.delete(args.messageId);
+    await applyMessageCounterDelta(ctx, message, null);
     return { success: true };
   },
 });
 
-/**
- * Marks a message as spam or not spam.
- * @param messageId - The message ID to update.
- * @param isSpam - Whether the message is spam.
- * @returns Success status.
- */
 export const markAsSpam = mutation({
   args: {
     messageId: v.id("messages"),
     isSpam: v.boolean(),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
+    const { message } = await requireMessageAccess(ctx, args.messageId, "member");
+    const updated = { ...message, isSpam: args.isSpam };
     await ctx.db.patch(args.messageId, { isSpam: args.isSpam });
+    await applyMessageCounterDelta(ctx, message, updated);
+    await applyDailySpamDelta(ctx, message, updated);
     return { success: true };
   },
 });
 
-/**
- * Updates the labels on a message.
- * @param messageId - The message ID to update.
- * @param labels - Array of label strings.
- * @returns Success status.
- */
 export const updateLabels = mutation({
   args: {
     messageId: v.id("messages"),
     labels: v.array(v.string()),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
+    await requireMessageAccess(ctx, args.messageId, "member");
     await ctx.db.patch(args.messageId, { labels: args.labels });
     return { success: true };
   },
 });
 
-/**
- * Queues an outbound email for sending.
- * @param mailboxId - The mailbox to send from.
- * @param to - Array of recipient addresses.
- * @param cc - Optional CC addresses.
- * @param bcc - Optional BCC addresses.
- * @param subject - Email subject.
- * @param bodyText - Plain text body.
- * @param bodyHtml - HTML body.
- * @param attachments - Optional attachments.
- * @returns The queue ID.
- */
 export const queueOutboundEmail = mutation({
   args: {
     mailboxId: v.id("mailboxes"),
@@ -368,16 +269,35 @@ export const queueOutboundEmail = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    // Verify user has member access to send from this mailbox
-    const { user } = await requireMailboxAccess(ctx, args.mailboxId, "member");
+    const { identity, user, mailbox } = await requireMailboxAccess(
+      ctx,
+      args.mailboxId,
+      "member"
+    );
 
-    const mailbox = await ctx.db.get(args.mailboxId);
-    if (!mailbox) throw new Error("Mailbox not found");
+    let senderUserId = user?._id;
+    if (!senderUserId) {
+      const verifiedEmail =
+        typeof identity.email === "string" &&
+        identity.email.trim().length > 0 &&
+        identity.emailVerified !== false
+          ? identity.email.trim().toLowerCase()
+          : `${identity.subject}@users.hustlemail.local`;
+      senderUserId = await ctx.db.insert("users", {
+        clerkId: identity.subject,
+        email: verifiedEmail,
+        name:
+          typeof identity.name === "string" && identity.name.length > 0
+            ? identity.name
+            : "User",
+        createdAt: Date.now(),
+      });
+    }
 
-    const queueId = await ctx.db.insert("outboundQueue", {
+    return await ctx.db.insert("outboundQueue", {
       domainId: mailbox.domainId,
       mailboxId: args.mailboxId,
-      userId: user._id,
+      userId: senderUserId,
       to: args.to,
       cc: args.cc,
       bcc: args.bcc,
@@ -388,19 +308,9 @@ export const queueOutboundEmail = mutation({
       status: "pending",
       createdAt: Date.now(),
     });
-
-    return queueId;
   },
 });
 
-/**
- * Syncs user data from Clerk (called by webhook or on first access).
- * @param clerkId - The Clerk user ID.
- * @param email - User's email address.
- * @param name - User's display name.
- * @param avatarUrl - Optional avatar URL.
- * @returns The user ID.
- */
 export const syncUser = mutation({
   args: {
     clerkId: v.string(),
@@ -409,38 +319,45 @@ export const syncUser = mutation({
     avatarUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx);
+    if (args.clerkId !== identity.subject) {
+      throw new Error("Unauthorized: Cannot sync another user");
+    }
+
+    const verifiedEmail = requireVerifiedIdentityEmail(identity);
+    const normalizedEmail = args.email.trim().toLowerCase();
+    if (normalizedEmail !== verifiedEmail) {
+      throw new Error("Unauthorized: Email must match authenticated user");
+    }
+
     const existing = await ctx.db
       .query("users")
-      .withIndex("by_clerk_id", (q) => q.eq("clerkId", args.clerkId))
+      .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
       .first();
 
     if (existing) {
       await ctx.db.patch(existing._id, {
-        email: args.email,
+        email: verifiedEmail,
         name: args.name,
         avatarUrl: args.avatarUrl,
       });
       return existing._id;
     }
 
-    const userId = await ctx.db.insert("users", {
-      clerkId: args.clerkId,
-      email: args.email,
+    return await ctx.db.insert("users", {
+      clerkId: identity.subject,
+      email: verifiedEmail,
       name: args.name,
       avatarUrl: args.avatarUrl,
       createdAt: Date.now(),
     });
-
-    return userId;
   },
 });
 
 /**
- * Invites a user to access a mailbox.
- * @param mailboxId - The mailbox to grant access to.
- * @param email - The invitee's email address.
- * @param role - The access role (member or readonly).
- * @returns Success status.
+ * Creates a pending consent-based mailbox invitation without querying global users
+ * or immediately injecting into another tenant's mailboxAccess (prevents cross-tenant
+ * user enumeration and unconsented mailbox injection).
  */
 export const inviteUserToMailbox = mutation({
   args: {
@@ -449,79 +366,124 @@ export const inviteUserToMailbox = mutation({
     role: v.union(v.literal("member"), v.literal("readonly")),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
+    const { identity, mailbox } = await requireMailboxAccess(
+      ctx,
+      args.mailboxId,
+      "owner"
+    );
 
-    const mailbox = await ctx.db.get(args.mailboxId);
-    if (!mailbox) throw new Error("Mailbox not found");
+    const normalizedEmail = args.email.trim().toLowerCase();
+    if (!normalizedEmail || !normalizedEmail.includes("@")) {
+      throw new Error("Valid email address required");
+    }
 
-    // Check if inviter has owner access
-    const inviter = await ctx.db
-      .query("users")
-      .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
-      .first();
-
-    if (!inviter) throw new Error("User not found");
-
-    const inviterAccess = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_user_mailbox", (q) =>
-        q.eq("userId", inviter._id).eq("mailboxId", args.mailboxId)
+    const existingInvite = await ctx.db
+      .query("mailboxInvitations")
+      .withIndex("by_mailbox_email", (q) =>
+        q.eq("mailboxId", args.mailboxId).eq("email", normalizedEmail)
       )
       .first();
 
-    if (!inviterAccess || inviterAccess.role !== "owner") {
-      throw new Error("Not authorized to invite users");
-    }
-
-    // Find or create the invitee
-    let invitee = await ctx.db
-      .query("users")
-      .withIndex("by_email", (q) => q.eq("email", args.email))
-      .first();
-
-    if (!invitee) {
-      // Create placeholder user
-      const userId = await ctx.db.insert("users", {
-        clerkId: `pending_${args.email}`,
-        email: args.email,
-        name: args.email.split("@")[0],
+    if (existingInvite) {
+      await ctx.db.patch(existingInvite._id, {
+        role: args.role,
+        status: "pending",
+        invitedByClerkId: identity.subject,
         createdAt: Date.now(),
       });
-      invitee = await ctx.db.get(userId);
+      return { success: true, invitationId: existingInvite._id, pending: true };
     }
 
-    if (!invitee) throw new Error("Failed to create user");
-
-    // Check if already has access
-    const existingAccess = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_user_mailbox", (q) =>
-        q.eq("userId", invitee!._id).eq("mailboxId", args.mailboxId)
-      )
-      .first();
-
-    if (existingAccess) {
-      throw new Error("User already has access to this mailbox");
-    }
-
-    // Grant access
-    await ctx.db.insert("mailboxAccess", {
-      userId: invitee._id,
+    const invitationId = await ctx.db.insert("mailboxInvitations", {
+      domainId: mailbox.domainId,
       mailboxId: args.mailboxId,
+      email: normalizedEmail,
       role: args.role,
+      invitedByClerkId: identity.subject,
+      status: "pending",
       createdAt: Date.now(),
     });
 
-    return { success: true };
+    return { success: true, invitationId, pending: true };
   },
 });
 
 /**
- * Update DKIM keys for a domain (called from dkimActions only).
- * Stores encrypted private key — never plaintext.
+ * Explicit consent acceptance of a pending mailbox invitation by the invited user.
+ * Requires a JWT-verified email matching the invitation email.
  */
-export const updateDomainDKIM = mutation({
+export const acceptMailboxInvitation = mutation({
+  args: {
+    invitationId: v.id("mailboxInvitations"),
+  },
+  handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx);
+    const verifiedEmail = requireVerifiedIdentityEmail(identity);
+
+    const invitation = await ctx.db.get(args.invitationId);
+    if (!invitation || invitation.status !== "pending") {
+      throw new Error("Invitation not found or already accepted");
+    }
+
+    if (invitation.email !== verifiedEmail) {
+      throw new Error("Unauthorized: Invitation email does not match user");
+    }
+
+    const [domain, mailbox] = await Promise.all([
+      ctx.db.get(invitation.domainId),
+      ctx.db.get(invitation.mailboxId),
+    ]);
+    if (!domain || !mailbox) {
+      throw new Error("Invitation target mailbox no longer exists");
+    }
+
+    let user = await ctx.db
+      .query("users")
+      .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
+      .first();
+
+    if (!user) {
+      const userId = await ctx.db.insert("users", {
+        clerkId: identity.subject,
+        email: verifiedEmail,
+        name:
+          typeof identity.name === "string" && identity.name.length > 0
+            ? identity.name
+            : verifiedEmail.split("@")[0],
+        createdAt: Date.now(),
+      });
+      user = await ctx.db.get(userId);
+    }
+
+    if (!user) throw new Error("Failed to resolve user");
+
+    const existingAccess = await ctx.db
+      .query("mailboxAccess")
+      .withIndex("by_user_mailbox", (q) =>
+        q.eq("userId", user!._id).eq("mailboxId", invitation.mailboxId)
+      )
+      .first();
+
+    if (existingAccess) {
+      await ctx.db.patch(existingAccess._id, { role: invitation.role });
+    } else {
+      await ctx.db.insert("mailboxAccess", {
+        userId: user._id,
+        mailboxId: invitation.mailboxId,
+        role: invitation.role,
+        createdAt: Date.now(),
+      });
+    }
+
+    await ctx.db.patch(invitation._id, { status: "accepted" });
+    return { success: true, mailboxId: invitation.mailboxId };
+  },
+});
+
+/**
+ * Internal mutation for updating DKIM keys (callable only from internal dkimActions).
+ */
+export const updateDomainDKIM = internalMutation({
   args: {
     domainId: v.id("domains"),
     selector: v.string(),
@@ -529,18 +491,15 @@ export const updateDomainDKIM = mutation({
     encryptedPrivateKey: v.string(),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Unauthenticated");
-
     const domain = await ctx.db.get(args.domainId);
-    if (!domain || domain.ownerId !== identity.subject) {
-      throw new Error("Domain not found or unauthorized");
+    if (!domain) {
+      throw new Error("Domain not found");
     }
 
     await ctx.db.patch(args.domainId, {
       dkimSelector: args.selector,
       dkimPublicKey: args.publicKey,
-      dkimPrivateKey: args.encryptedPrivateKey, // AES-256-GCM encrypted
+      dkimPrivateKey: args.encryptedPrivateKey,
     });
   },
 });

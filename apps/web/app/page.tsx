@@ -1,17 +1,20 @@
 /**
- * Homepage route - renders the marketing landing page.
- * Public page with no auth requirements.
+ * Homepage route - renders the public marketing landing page.
+ * Completely outside Clerk middleware for fast, indexable static SSR.
  * @module app/page
  */
 
 import LandingPage from "@/components/marketing/landing-page";
+import { createPageMetadata } from "@/lib/seo";
 
-/**
- * Home page component.
- * @returns The landing page for marketing.
- */
+export const metadata = createPageMetadata({
+  title: "HustleMail - Email Infrastructure in Your Repo",
+  description:
+    "Email infrastructure that lives in your GitHub repo. Config as code with mail.config.ts, unlimited mailboxes, Free Forever BYO keys or $8/mo Pro managed.",
+  path: "/",
+  useRawTitle: true,
+});
+
 export default function HomePage() {
-  // Marketing page - no auth check needed
-  // Signed-in users can click "Dashboard" in nav
   return <LandingPage />;
 }

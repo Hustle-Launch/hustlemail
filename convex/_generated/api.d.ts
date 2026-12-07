@@ -8,12 +8,18 @@
  * @module
  */
 
+import type * as cleanup from "../cleanup.js";
 import type * as dkimActions from "../dkimActions.js";
 import type * as domains from "../domains.js";
 import type * as http from "../http.js";
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_cleanup from "../lib/cleanup.js";
 import type * as lib_dkim_stub from "../lib/dkim_stub.js";
-import type * as lib_encryption_stub from "../lib/encryption_stub.js";
+import type * as lib_limits from "../lib/limits.js";
+import type * as lib_messages from "../lib/messages.js";
+import type * as lib_queries from "../lib/queries.js";
+import type * as lib_stats from "../lib/stats.js";
+import type * as lib_svix from "../lib/svix.js";
 import type * as mailboxes from "../mailboxes.js";
 import type * as messages from "../messages.js";
 import type * as mutations from "../mutations.js";
@@ -27,12 +33,18 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  cleanup: typeof cleanup;
   dkimActions: typeof dkimActions;
   domains: typeof domains;
   http: typeof http;
   "lib/auth": typeof lib_auth;
+  "lib/cleanup": typeof lib_cleanup;
   "lib/dkim_stub": typeof lib_dkim_stub;
-  "lib/encryption_stub": typeof lib_encryption_stub;
+  "lib/limits": typeof lib_limits;
+  "lib/messages": typeof lib_messages;
+  "lib/queries": typeof lib_queries;
+  "lib/stats": typeof lib_stats;
+  "lib/svix": typeof lib_svix;
   mailboxes: typeof mailboxes;
   messages: typeof messages;
   mutations: typeof mutations;

@@ -1,0 +1,116 @@
+/**
+ * Public Terms of Service page (static, outside Clerk middleware).
+ * @module app/terms/page
+ */
+
+import { Mail } from "lucide-react";
+import { createPageMetadata } from "@/lib/seo";
+
+export const metadata = createPageMetadata({
+  title: "Terms of Service",
+  description:
+    "Terms of Service governing HustleMail accounts, Pro subscriptions, and acceptable email use.",
+  path: "/terms",
+});
+
+export default function TermsPage() {
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-lg focus:bg-accent-600 focus:px-4 focus:py-2 focus:text-white"
+      >
+        Skip to main content
+      </a>
+
+      <header className="border-b border-white/10 bg-black/60 backdrop-blur-xl">
+        <nav
+          aria-label="Primary"
+          className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between"
+        >
+          <a href="/" className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center">
+              <Mail className="w-4 h-4 text-white" aria-hidden="true" />
+            </div>
+            <span className="text-xl font-bold text-white">HustleMail</span>
+          </a>
+          <a
+            href="/pricing"
+            className="text-sm text-zinc-300 hover:text-white transition-colors"
+          >
+            Pricing
+          </a>
+        </nav>
+      </header>
+
+      <main id="main-content" className="flex-1 max-w-4xl mx-auto w-full px-6 py-16 space-y-8">
+        <div>
+          <h1 className="text-3xl md:text-4xl font-bold text-white mb-3">
+            Terms of Service
+          </h1>
+          <p className="text-sm text-zinc-400">Effective Date: December 2026</p>
+        </div>
+
+        <section className="space-y-3 text-zinc-300 leading-relaxed">
+          <h2 className="text-xl font-semibold text-white">1. Service Overview</h2>
+          <p>
+            HustleMail provides developer email infrastructure configured via{" "}
+            <code>mail.config.ts</code>. You may use the Free Forever (BYO keys)
+            tier, subscribe to Pro ($8/month) for managed infrastructure, or
+            self-host the open-source codebase under the MIT License.
+          </p>
+        </section>
+
+        <section className="space-y-3 text-zinc-300 leading-relaxed">
+          <h2 className="text-xl font-semibold text-white">2. Subscriptions &amp; Billing</h2>
+          <p>
+            Paid Pro subscriptions renew monthly until canceled. You can cancel
+            at any time from your Billing dashboard; access continues through
+            the end of the current paid billing period.
+          </p>
+        </section>
+
+        <section className="space-y-3 text-zinc-300 leading-relaxed">
+          <h2 className="text-xl font-semibold text-white">3. Acceptable Use</h2>
+          <p>
+            You may only configure domains you own or are authorized to manage.
+            Sending unsolicited bulk spam, phishing, malware, or abusive traffic
+            through managed HustleMail infrastructure is strictly prohibited and
+            may result in immediate suspension.
+          </p>
+        </section>
+
+        <section className="space-y-3 text-zinc-300 leading-relaxed">
+          <h2 className="text-xl font-semibold text-white">4. Contact</h2>
+          <p>
+            Questions about these terms? Email{" "}
+            <a
+              href="mailto:support@hustlelaunch.com"
+              className="text-accent-300 underline hover:text-white"
+            >
+              support@hustlelaunch.com
+            </a>
+            .
+          </p>
+        </section>
+      </main>
+
+      <footer className="border-t border-white/10 py-8">
+        <div className="max-w-4xl mx-auto px-6 flex items-center justify-between text-sm text-zinc-400">
+          <span>© {new Date().getFullYear()} HustleMail</span>
+          <div className="flex items-center gap-6">
+            <a href="/" className="hover:text-white transition-colors">
+              Home
+            </a>
+            <a href="/pricing" className="hover:text-white transition-colors">
+              Pricing
+            </a>
+            <a href="/privacy" className="hover:text-white transition-colors">
+              Privacy
+            </a>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

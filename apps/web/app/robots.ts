@@ -1,21 +1,17 @@
 /**
  * Robots.txt configuration for search engine crawling.
+ * Disallows API, private app routes, and Clerk auth routes (without trailing-slash gaps).
  * @module app/robots
  */
 
 import type { MetadataRoute } from "next";
 
-/**
- * Generates the robots.txt rules.
- * Allows public pages, disallows API and private routes.
- * @returns Robots configuration object.
- */
 export default function robots(): MetadataRoute.Robots {
   return {
     rules: {
       userAgent: "*",
       allow: "/",
-      disallow: ["/api/", "/mail/", "/dashboard/"],
+      disallow: ["/api/", "/mail", "/dashboard", "/sign-in", "/sign-up"],
     },
     sitemap: "https://mail.hustlelaunch.com/sitemap.xml",
   };

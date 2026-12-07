@@ -7,10 +7,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "echo 'No linter configured'",
+    "test": "bun test",
     "test:indexability": "bun test proxy.test.js"
   },
   "dependencies": {
     "@clerk/nextjs": "^6.37.0",
+    "@clerk/themes": "^2.4.0",
     "lucide-react": "^0.468.0",
     "@radix-ui/react-avatar": "^1.1.0",
     "@radix-ui/react-dialog": "^1.1.0",
@@ -28,7 +30,7 @@
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.0",
     "cmdk": "^1.0.0",
-    "convex": "^1.31.0",
+    "convex": "^1.31.7",
     "framer-motion": "^11.15.0",
     "next": "16.1.6",
     "next-themes": "^0.4.0",

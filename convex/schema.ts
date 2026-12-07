@@ -1,6 +1,7 @@
 /**
  * Convex database schema for hustlemail.
- * Defines all tables, indexes, and search indexes for the email system.
+ * Defines all tables, composite zero-filter indexes, denormalized counters/rollups,
+ * and search indexes for bounded-egress email operations.
  */
 
 import { defineSchema, defineTable } from "convex/server";
@@ -19,7 +20,7 @@ export default defineSchema({
     ),
     dkimSelector: v.string(),
     dkimPublicKey: v.string(),
-    dkimPrivateKey: v.string(), // Encrypted
+    dkimPrivateKey: v.string(), // Encrypted — never exposed via public queries
     spfRecord: v.string(),
     dmarcRecord: v.string(),
     config: v.object({
@@ -75,6 +76,21 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_mailbox", ["mailboxId"])
     .index("by_user_mailbox", ["userId", "mailboxId"]),
+
+  /** Pending consent-based mailbox invitations (prevents cross-tenant enumeration & unconsented injection). */
+  mailboxInvitations: defineTable({
+    domainId: v.id("domains"),
+    mailboxId: v.id("mailboxes"),
+    email: v.string(),
+    role: v.union(v.literal("member"), v.literal("readonly")),
+    invitedByClerkId: v.string(),
+    status: v.union(v.literal("pending"), v.literal("accepted")),
+    createdAt: v.number(),
+  })
+    .index("by_domain", ["domainId"])
+    .index("by_mailbox", ["mailboxId"])
+    .index("by_email", ["email"])
+    .index("by_mailbox_email", ["mailboxId", "email"]),
 
   /** Email messages stored in the system. */
   messages: defineTable({
@@ -138,21 +154,113 @@ export default defineSchema({
     spamScore: v.optional(v.number()),
     spamReason: v.optional(v.string()),
     // Sender authentication results (SPF/DKIM)
-    spfResult: v.optional(v.string()),   // "pass" | "fail" | "softfail" | "neutral" | "none" | "temperror" | "permerror"
-    dkimResult: v.optional(v.string()),  // "pass" | "fail" | "none" — best result across all signatures
-    authHeaders: v.optional(v.string()), // Raw Authentication-Results header for audit
+    spfResult: v.optional(v.string()),
+    dkimResult: v.optional(v.string()),
+    authHeaders: v.optional(v.string()),
     // Timestamps
     date: v.number(), // Email Date header
     receivedAt: v.number(), // When we received it
+    // Denormalized rollup idempotency marker (set atomically by messages.create and backfillStatsBatch)
+    statsRecorded: v.optional(v.boolean()),
   })
     .index("by_mailbox", ["mailboxId", "receivedAt"])
     .index("by_mailbox_unread", ["mailboxId", "isRead", "receivedAt"])
     .index("by_thread", ["threadId", "receivedAt"])
     .index("by_domain", ["domainId", "receivedAt"])
+    // Zero-filter mailbox-scoped composite indexes (15 total, well under 32 limit)
+    .index("by_mailbox_inbox", [
+      "mailboxId",
+      "isArchived",
+      "isTrashed",
+      "isSpam",
+      "isSent",
+      "receivedAt",
+    ])
+    .index("by_mailbox_active", [
+      "mailboxId",
+      "isArchived",
+      "isTrashed",
+      "isSpam",
+      "receivedAt",
+    ])
+    .index("by_mailbox_unread_inbox", [
+      "mailboxId",
+      "isRead",
+      "isArchived",
+      "isTrashed",
+      "isSpam",
+      "isSent",
+      "receivedAt",
+    ])
+    .index("by_mailbox_unread_spam", [
+      "mailboxId",
+      "isRead",
+      "isSpam",
+      "isTrashed",
+      "receivedAt",
+    ])
+    .index("by_mailbox_sent", ["mailboxId", "isSent", "isTrashed", "receivedAt"])
+    .index("by_mailbox_starred", [
+      "mailboxId",
+      "isStarred",
+      "isTrashed",
+      "receivedAt",
+    ])
+    .index("by_mailbox_archived", [
+      "mailboxId",
+      "isArchived",
+      "isTrashed",
+      "receivedAt",
+    ])
+    .index("by_mailbox_spam", ["mailboxId", "isSpam", "isTrashed", "receivedAt"])
+    .index("by_mailbox_trashed", ["mailboxId", "isTrashed", "receivedAt"])
+    .index("by_mailbox_thread", ["mailboxId", "threadId", "receivedAt"])
+    .index("by_mailbox_message_id", ["mailboxId", "messageId"])
     .searchIndex("search_messages", {
       searchField: "subject",
       filterFields: ["mailboxId", "isArchived", "isSpam", "isTrashed"],
     }),
+
+  /** Lightweight O(1) unread counters per mailbox. */
+  mailboxCounters: defineTable({
+    mailboxId: v.id("mailboxes"),
+    domainId: v.id("domains"),
+    unreadInbox: v.number(),
+    unreadSpam: v.number(),
+    updatedAt: v.number(),
+    backfillPending: v.optional(v.boolean()),
+  })
+    .index("by_mailbox", ["mailboxId"])
+    .index("by_domain", ["domainId"]),
+
+  /** Lightweight UTC daily rollups at domain grain (<= 7 docs per weekly query). */
+  domainDailyStats: defineTable({
+    domainId: v.id("domains"),
+    day: v.string(), // UTC "YYYY-MM-DD"
+    received: v.number(),
+    sent: v.number(),
+    spam: v.number(),
+    topSenderDomains: v.array(
+      v.object({
+        domain: v.string(),
+        count: v.number(),
+      })
+    ), // Capped at MAX_TRACKED_SENDER_DOMAINS (50)
+    updatedAt: v.number(),
+  }).index("by_domain_day", ["domainId", "day"]),
+
+  /** Lightweight UTC daily rollups at mailbox grain (<= 7 docs per weekly query). */
+  mailboxDailyStats: defineTable({
+    domainId: v.id("domains"),
+    mailboxId: v.id("mailboxes"),
+    day: v.string(), // UTC "YYYY-MM-DD"
+    received: v.number(),
+    sent: v.number(),
+    spam: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_mailbox_day", ["mailboxId", "day"])
+    .index("by_domain", ["domainId"]),
 
   /** Spam evaluations for debugging and tuning. */
   spamEvaluations: defineTable({
@@ -196,14 +304,15 @@ export default defineSchema({
     sentAt: v.optional(v.number()),
   })
     .index("by_status", ["status", "createdAt"])
-    .index("by_domain", ["domainId", "createdAt"]),
+    .index("by_domain", ["domainId", "createdAt"])
+    .index("by_mailbox", ["mailboxId", "createdAt"]),
 
   /** Activity log for audit trails. */
   activityLog: defineTable({
     domainId: v.id("domains"),
     userId: v.optional(v.id("users")),
-    action: v.string(), // "message.received", "message.sent", "mailbox.created", etc.
-    details: v.string(), // JSON string with action-specific data
+    action: v.string(),
+    details: v.string(),
     ipAddress: v.optional(v.string()),
     userAgent: v.optional(v.string()),
     createdAt: v.number(),

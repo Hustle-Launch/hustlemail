@@ -6,7 +6,13 @@
 
 "use client";
 
-import { motion, useScroll, useTransform } from "framer-motion";
+import {
+  MotionConfig,
+  motion,
+  useReducedMotion,
+  useScroll,
+  useTransform,
+} from "framer-motion";
 import {
   Github,
   Zap,
@@ -64,17 +70,20 @@ const HERO_TERMINAL_STEPS = [
  * @returns The animated terminal React element.
  */
 function AnimatedTerminal() {
+  const prefersReducedMotion = useReducedMotion();
   const [currentStep, setCurrentStep] = useState(0);
   const [showCursor, setShowCursor] = useState(true);
 
   useEffect(() => {
+    if (prefersReducedMotion) return;
     const interval = setInterval(() => {
       setShowCursor((prev) => !prev);
     }, 530);
     return () => clearInterval(interval);
-  }, []);
+  }, [prefersReducedMotion]);
 
   useEffect(() => {
+    if (prefersReducedMotion) return;
     if (currentStep < HERO_TERMINAL_STEPS.length - 1) {
       const timer = setTimeout(() => {
         setCurrentStep((prev) => prev + 1);
@@ -86,36 +95,40 @@ function AnimatedTerminal() {
       }, 3000);
       return () => clearTimeout(timer);
     }
-  }, [currentStep]);
+  }, [currentStep, prefersReducedMotion]);
+
+  const activeStep = prefersReducedMotion
+    ? HERO_TERMINAL_STEPS.length - 1
+    : currentStep;
 
   return (
     <div className="w-full max-w-lg">
       <div className="rounded-xl overflow-hidden border border-white/10 bg-black/60 backdrop-blur-xl shadow-2xl">
         <div className="flex items-center gap-2 px-3 py-2 bg-white/5 border-b border-white/5">
-          <div className="flex gap-1.5">
+          <div className="flex gap-1.5" aria-hidden="true">
             <div className="w-2.5 h-2.5 rounded-full bg-red-500/80" />
             <div className="w-2.5 h-2.5 rounded-full bg-yellow-500/80" />
             <div className="w-2.5 h-2.5 rounded-full bg-green-500/80" />
           </div>
-          <span className="text-xs text-zinc-500 ml-2 font-mono">
+          <span className="text-xs text-zinc-400 ml-2 font-mono">
             ~/projects
           </span>
         </div>
         <div className="p-3 font-mono text-xs min-h-[380px]">
-          {HERO_TERMINAL_STEPS.slice(0, currentStep + 1).map((step, index) => (
+          {HERO_TERMINAL_STEPS.slice(0, activeStep + 1).map((step, index) => (
             <motion.div
               key={index}
-              initial={{ opacity: 0, y: 5 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 5 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
               className="mb-1"
             >
               {step.command && (
                 <div className="flex items-center gap-2">
-                  <span className="text-green-400">❯</span>
+                  <span className="text-green-400" aria-hidden="true">❯</span>
                   <span className="text-zinc-100">{step.command}</span>
-                  {index === currentStep && showCursor && (
-                    <span className="w-2 h-4 bg-white/80 animate-pulse" />
+                  {!prefersReducedMotion && index === activeStep && showCursor && (
+                    <span className="w-2 h-4 bg-white/80 animate-pulse" aria-hidden="true" />
                   )}
                 </div>
               )}
@@ -222,17 +235,20 @@ const SCALE_STEPS = [
  * @returns The animated terminal component.
  */
 function AnimatedGrowthTerminal({ steps }: { steps: typeof DAY1_STEPS }) {
+  const prefersReducedMotion = useReducedMotion();
   const [currentStep, setCurrentStep] = useState(0);
   const [showCursor, setShowCursor] = useState(true);
 
   useEffect(() => {
+    if (prefersReducedMotion) return;
     const interval = setInterval(() => {
       setShowCursor((prev) => !prev);
     }, 530);
     return () => clearInterval(interval);
-  }, []);
+  }, [prefersReducedMotion]);
 
   useEffect(() => {
+    if (prefersReducedMotion) return;
     if (currentStep < steps.length - 1) {
       const timer = setTimeout(() => {
         setCurrentStep((prev) => prev + 1);
@@ -244,36 +260,38 @@ function AnimatedGrowthTerminal({ steps }: { steps: typeof DAY1_STEPS }) {
       }, 3000);
       return () => clearTimeout(timer);
     }
-  }, [currentStep, steps]);
+  }, [currentStep, steps, prefersReducedMotion]);
+
+  const activeStep = prefersReducedMotion ? steps.length - 1 : currentStep;
 
   return (
     <div className="w-full max-w-2xl mx-auto">
       <div className="rounded-xl overflow-hidden border border-white/10 bg-black/60 backdrop-blur-xl shadow-2xl">
         <div className="flex items-center gap-2 px-4 py-3 bg-white/5 border-b border-white/5">
-          <div className="flex gap-1.5">
+          <div className="flex gap-1.5" aria-hidden="true">
             <div className="w-3 h-3 rounded-full bg-red-500/80" />
             <div className="w-3 h-3 rounded-full bg-yellow-500/80" />
             <div className="w-3 h-3 rounded-full bg-green-500/80" />
           </div>
-          <span className="text-xs text-zinc-500 ml-2 font-mono">
+          <span className="text-xs text-zinc-400 ml-2 font-mono">
             ~/t3-chat-web
           </span>
         </div>
         <div className="p-4 font-mono text-sm min-h-[480px] overflow-x-auto">
-          {steps.slice(0, currentStep + 1).map((step, index) => (
+          {steps.slice(0, activeStep + 1).map((step, index) => (
             <motion.div
               key={index}
-              initial={{ opacity: 0, y: 5 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 5 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
               className="mb-2"
             >
               {step.command && (
                 <div className="flex items-center gap-2">
-                  <span className="text-green-400">❯</span>
+                  <span className="text-green-400" aria-hidden="true">❯</span>
                   <span className="text-zinc-100">{step.command}</span>
-                  {index === currentStep && showCursor && (
-                    <span className="w-2 h-4 bg-white/80 animate-pulse" />
+                  {!prefersReducedMotion && index === activeStep && showCursor && (
+                    <span className="w-2 h-4 bg-white/80 animate-pulse" aria-hidden="true" />
                   )}
                 </div>
               )}
@@ -342,7 +360,7 @@ function FeatureCard({
       className="p-6 rounded-2xl border border-white/5 bg-white/[0.02]"
     >
       <div className="w-12 h-12 rounded-xl bg-accent-500/10 flex items-center justify-center mb-4">
-        <Icon className="w-6 h-6 text-accent-400" />
+        <Icon className="w-6 h-6 text-accent-400" aria-hidden="true" />
       </div>
       <h3 className="text-lg font-semibold text-white mb-2">{title}</h3>
       <p className="text-zinc-400 text-sm leading-relaxed">{description}</p>
@@ -371,6 +389,8 @@ function PricingCard({
   highlighted = false,
   delay = 0,
   cta = "Get Started",
+  href = "/sign-up",
+  external = false,
 }: {
   name: string;
   price: string;
@@ -380,45 +400,56 @@ function PricingCard({
   highlighted?: boolean;
   delay?: number;
   cta?: string;
+  href?: string;
+  external?: boolean;
 }) {
+  const isHttpExternal = external && /^https?:\/\//i.test(href);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true }}
       transition={{ duration: 0.5, delay }}
-      className={`relative p-8 rounded-2xl ${
+      className={`relative p-8 rounded-2xl flex flex-col ${
         highlighted
-          ? "border-2 border-accent-500/50 bg-accent-950/20"
+          ? "border-2 border-accent-500/60 bg-accent-950/20"
           : "border border-white/10 bg-white/[0.02]"
       }`}
     >
       {highlighted && (
-        <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 bg-accent-500 rounded-full text-xs font-medium text-white">
+        <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 bg-accent-600 rounded-full text-xs font-medium text-white">
           Most Popular
         </div>
       )}
       <div className="mb-6">
         <h3 className="text-xl font-semibold text-white mb-1">{name}</h3>
-        <p className="text-zinc-500 text-sm">{description}</p>
+        <p className="text-zinc-400 text-sm">{description}</p>
       </div>
       <div className="mb-6">
         <span className="text-4xl font-bold text-white">{price}</span>
-        <span className="text-zinc-500 ml-2">{period}</span>
+        <span className="text-zinc-400 ml-2">{period}</span>
       </div>
-      <ul className="space-y-3 mb-8">
+      <ul className="space-y-3 mb-8 flex-1">
         {features.map((feature, index) => (
           <li key={index} className="flex items-start gap-3 text-sm">
-            <Check className="w-5 h-5 text-accent-400 shrink-0 mt-0.5" />
+            <Check
+              className="w-5 h-5 text-accent-400 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
             <span className="text-zinc-300">{feature}</span>
           </li>
         ))}
       </ul>
       <a
-        href="/sign-up"
+        href={href}
+        aria-label={`${cta} — ${name} plan${isHttpExternal ? " (opens in a new tab)" : ""}`}
+        {...(isHttpExternal
+          ? { target: "_blank", rel: "noopener noreferrer" }
+          : {})}
         className={`block w-full py-3 px-4 rounded-xl font-medium transition-all text-center ${
           highlighted
-            ? "bg-accent-500 text-white hover:bg-accent-600"
+            ? "bg-accent-600 text-white hover:bg-accent-700"
             : "bg-white/5 text-white hover:bg-white/10 border border-white/10"
         }`}
       >
@@ -449,11 +480,14 @@ function GrowthStage({
 }) {
   return (
     <button
+      type="button"
+      data-stage={stage}
+      aria-pressed={active}
       onClick={onClick}
       className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
         active
-          ? "bg-accent-500 text-white"
-          : "bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-white"
+          ? "bg-accent-600 text-white"
+          : "bg-white/5 text-zinc-300 hover:bg-white/10 hover:text-white"
       }`}
     >
       {label}
@@ -468,6 +502,7 @@ function GrowthStage({
  */
 export default function LandingPage() {
   const heroRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = useReducedMotion();
   const { scrollYProgress } = useScroll({
     target: heroRef,
     offset: ["start start", "end start"],
@@ -479,9 +514,10 @@ export default function LandingPage() {
     "mvp",
   );
 
-  // Mouse tracking for hero background gradient
+  // Mouse tracking for hero background gradient (disabled under prefers-reduced-motion)
   const [mousePos, setMousePos] = useState({ x: 0, y: 50 });
   const handleHeroMouseMove = (e: React.MouseEvent<HTMLElement>) => {
+    if (prefersReducedMotion) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * 100;
     const y = ((e.clientY - rect.top) / rect.height) * 100;
@@ -489,16 +525,27 @@ export default function LandingPage() {
   };
 
   return (
-    <main className="relative overflow-x-hidden">
+    <MotionConfig reducedMotion="user">
+    <div className="relative overflow-x-hidden">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[60] focus:rounded-lg focus:bg-accent-600 focus:px-4 focus:py-2 focus:text-white"
+      >
+        Skip to main content
+      </a>
+
       {/* NAVIGATION */}
-      <nav className="fixed top-0 left-0 right-0 z-50 border-b border-white/5 bg-black/50 backdrop-blur-xl">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-500 to-purple-500 flex items-center justify-center">
-              <Mail className="w-4 h-4 text-white" />
+      <header className="fixed top-0 left-0 right-0 z-50 border-b border-white/5 bg-black/60 backdrop-blur-xl">
+        <nav
+          aria-label="Primary"
+          className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between"
+        >
+          <a href="/" className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center">
+              <Mail className="w-4 h-4 text-white" aria-hidden="true" />
             </div>
             <span className="text-xl font-bold text-white">HustleMail</span>
-          </div>
+          </a>
           <div className="hidden md:flex items-center gap-8">
             <a
               href="#how-it-works"
@@ -522,20 +569,21 @@ export default function LandingPage() {
           <div className="flex items-center gap-3">
             <a
               href="/sign-in"
-              className="text-sm text-zinc-400 hover:text-white transition-colors hidden sm:block"
+              className="text-sm text-zinc-300 hover:text-white transition-colors"
             >
               Sign In
             </a>
             <a
               href="/sign-up"
-              className="px-4 py-2 bg-accent-500 hover:bg-accent-600 text-white text-sm font-medium rounded-lg transition-colors"
+              className="px-4 py-2 bg-accent-600 hover:bg-accent-700 text-white text-sm font-medium rounded-lg transition-colors"
             >
               Get Started
             </a>
           </div>
-        </div>
-      </nav>
+        </nav>
+      </header>
 
+      <main id="main-content">
       {/* HERO SECTION - fits above fold at 720p */}
       <section
         ref={heroRef}
@@ -543,6 +591,7 @@ export default function LandingPage() {
         className="relative overflow-hidden min-h-dvh flex items-center pt-20 pb-8 lg:pt-24 lg:pb-12"
       >
         <motion.div
+          aria-hidden="true"
           className="absolute w-full h-full inset-0 -z-1 overflow-hidden text-[6em] opacity-20 mask-no-repeat translate-x-20 translate-y-20 blur-[3px] pointer-events-none"
           style={{
             maskImage: `radial-gradient(circle at ${mousePos.x}% ${mousePos.y}%, white 12%, transparent 70%)`,
@@ -570,7 +619,7 @@ export const mail = {
           </code>
         </motion.div>
         <motion.div
-          style={{ opacity: heroOpacity, y: heroY }}
+          style={prefersReducedMotion ? undefined : { opacity: heroOpacity, y: heroY }}
           className="w-full max-w-7xl mx-auto px-6"
         >
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-8 lg:gap-12">
@@ -582,7 +631,7 @@ export const mail = {
                 transition={{ duration: 0.5 }}
                 className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent-500/10 border border-accent-500/20 text-accent-400 text-sm mb-4"
               >
-                <Sparkles className="w-4 h-4" />
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
                 Infrastructure for founders
               </motion.div>
 
@@ -616,7 +665,7 @@ export const mail = {
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.5, delay: 0.25 }}
-                className="text-base text-zinc-500"
+                className="text-base text-zinc-400"
               >
                 From MVP to IPO, your mail.config.ts grows with you.
               </motion.p>
@@ -640,20 +689,30 @@ export const mail = {
                 className="flex flex-col sm:flex-row gap-3 justify-center lg:justify-end mt-4"
               >
                 <a
-                  href="https://github.com/michaelmonetized/hustlemail"
+                  href="https://github.com/Hustle-Launch/hustlemail"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-white/5 hover:bg-white/10 text-white font-semibold rounded-xl border border-white/10 transition-all"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-white/5 hover:bg-white/10 text-white font-semibold rounded-xl border border-white/10 transition-all"
                 >
-                  <Github className="w-5 h-5" />
+                  <Github className="w-5 h-5" aria-hidden="true" />
                   View Source
+                  <span className="sr-only"> (opens in a new tab)</span>
+                </a>
+                <a
+                  href="/sign-up?plan=pro"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-white/5 hover:bg-white/10 text-white font-semibold rounded-xl border border-accent-500/50 transition-all"
+                >
+                  Pro ($8/mo)
                 </a>
                 <a
                   href="/sign-up"
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-accent-500 hover:bg-accent-600 text-white font-semibold rounded-xl transition-all group"
+                  className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-accent-600 hover:bg-accent-700 text-white font-semibold rounded-xl transition-all group"
                 >
                   Start Free Forever
-                  <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                  <ArrowRight
+                    className="w-5 h-5 group-hover:translate-x-1 transition-transform"
+                    aria-hidden="true"
+                  />
                 </a>
               </motion.div>
             </div>
@@ -695,8 +754,8 @@ export const mail = {
             />
             <FeatureCard
               icon={DollarSign}
-              title="Hosted free forever"
-              description="Use our managed hosting at zero cost — or truly own the stack with self-hosted OSS."
+              title="Free forever (BYO keys)"
+              description="Bring your own Resend, Convex, and OpenRouter keys at $0/mo — or upgrade to $8/mo Pro when you want managed infrastructure."
               delay={0.1}
             />
             <FeatureCard
@@ -727,6 +786,7 @@ export const mail = {
         className="py-32 relative overflow-hidden min-h-dvh flex flex-col items-center justify-center"
       >
         <motion.div
+          aria-hidden="true"
           className="absolute w-full h-full inset-0 -z-1 overflow-hidden text-[8em] opacity-30 mask-[radial-gradient(circle_at_left_center,white_12%,transparent_70%)] mask-no-repeat -translate-x-20 blur-[4px] pointer-events-none"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 0.3, y: 0 }}
@@ -767,6 +827,8 @@ export const mail = {
 
           {/* Stage selector */}
           <motion.div
+            role="group"
+            aria-label="Growth stages"
             initial={{ opacity: 0, y: 20 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true }}
@@ -806,7 +868,7 @@ export const mail = {
             initial={{ opacity: 0 }}
             whileInView={{ opacity: 1 }}
             viewport={{ once: true }}
-            className="text-center text-zinc-500 mt-8"
+            className="text-center text-zinc-400 mt-8"
           >
             Update routes, push, done. With Okta/WorkOS connected, new hires
             auto-appear in your users table.
@@ -850,27 +912,29 @@ export const mail = {
                 "Community support",
               ]}
               cta="Start Free"
+              href="/sign-up"
               delay={0}
             />
 
-            {/* Simple */}
+            {/* Pro */}
             <PricingCard
-              name="Simple"
+              name="Pro"
               price="$8"
-              period="/domain/month"
-              description="Managed infrastructure"
+              period="/month"
+              description="Managed infrastructure (1 managed domain)"
               features={[
-                "Unlimited mailboxes",
-                "Unlimited routes & rules",
+                "1 managed domain included",
+                "Unlimited mailboxes, routes & rules",
                 "Managed Convex instance",
-                "Managed SMTP/IMAP",
+                "Managed SMTP ingress & Web Mail",
                 "Managed spam AI",
                 "Managed Resend (outbound)",
                 "Shared Resend IP pool †",
                 "Email support",
               ]}
               highlighted
-              cta="Get Started"
+              cta="Upgrade to Pro"
+              href="/sign-up?plan=pro"
               delay={0.1}
             />
 
@@ -881,8 +945,8 @@ export const mail = {
               period="/domain/month"
               description="White glove service"
               features={[
-                "Everything in Simple",
-                "Dedicated SMTP/IMAP",
+                "Everything in Pro",
+                "Dedicated SMTP (IMAP Phase 2 roadmap)",
                 "Dedicated IP warming † (roadmap)",
                 "1TB file bandwidth/mo",
                 "Migration assistance",
@@ -891,6 +955,7 @@ export const mail = {
                 "Priority Slack support",
               ]}
               cta="Contact Us"
+              href="mailto:support@hustlelaunch.com?subject=HustleMail%20Managed%20Tier"
               delay={0.2}
             />
 
@@ -903,7 +968,7 @@ export const mail = {
               features={[
                 "Full source code",
                 "SMTP ingress server",
-                "IMAP proxy server",
+                "IMAP proxy (Phase 2 roadmap)",
                 "Web mail client",
                 "Spam eval pipeline",
                 "CLI tooling",
@@ -911,6 +976,8 @@ export const mail = {
                 "Community support",
               ]}
               cta="View on GitHub"
+              href="https://github.com/Hustle-Launch/hustlemail"
+              external
               delay={0.3}
             />
           </div>
@@ -922,8 +989,8 @@ export const mail = {
             viewport={{ once: true }}
             className="mt-8 max-w-3xl mx-auto"
           >
-            <p className="text-center text-xs text-zinc-500 leading-relaxed px-4">
-              † <strong className="text-zinc-400">Outbound delivery note:</strong> Simple tier outbound is currently routed through Resend&apos;s shared IP infrastructure. Resend is a transactional email API — shared pools mean your deliverability can be affected by other senders on the same IPs. No inbox-placement guarantee is made for the Simple tier.
+            <p className="text-center text-xs text-zinc-400 leading-relaxed px-4">
+              † <strong className="text-zinc-200">Outbound delivery note:</strong> Pro tier outbound is currently routed through Resend&apos;s shared IP infrastructure. Resend is a transactional email API — shared pools mean your deliverability can be affected by other senders on the same IPs. No inbox-placement guarantee is made for the Pro tier.
               {" "}Managed tier dedicated IP warming (Postfix/Haraka on isolated Fly.io machines with per-domain PTR records) is on the roadmap and not yet live. We will update this page when it ships. If guaranteed deliverability is critical today, contact us before signing up.
             </p>
           </motion.div>
@@ -937,7 +1004,7 @@ export const mail = {
           >
             <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-8">
               <div className="flex items-center gap-3 mb-4">
-                <Key className="w-6 h-6 text-accent-400" />
+                <Key className="w-6 h-6 text-accent-400" aria-hidden="true" />
                 <h3 className="text-lg font-semibold text-white">
                   What&apos;s &quot;Bring Your Own Keys&quot;?
                 </h3>
@@ -950,38 +1017,38 @@ export const mail = {
               <div className="grid sm:grid-cols-2 gap-4 text-sm">
                 <div className="flex items-center gap-3">
                   <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center">
-                    <Mail className="w-4 h-4 text-zinc-400" />
+                    <Mail className="w-4 h-4 text-zinc-400" aria-hidden="true" />
                   </div>
                   <div>
                     <div className="text-white font-medium">Resend</div>
-                    <div className="text-zinc-500">Outbound email sending</div>
+                    <div className="text-zinc-400">Outbound email sending</div>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center">
-                    <Bot className="w-4 h-4 text-zinc-400" />
+                    <Bot className="w-4 h-4 text-zinc-400" aria-hidden="true" />
                   </div>
                   <div>
                     <div className="text-white font-medium">OpenRouter</div>
-                    <div className="text-zinc-500">AI spam filtering</div>
+                    <div className="text-zinc-400">AI spam filtering</div>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center">
-                    <Server className="w-4 h-4 text-zinc-400" />
+                    <Server className="w-4 h-4 text-zinc-400" aria-hidden="true" />
                   </div>
                   <div>
                     <div className="text-white font-medium">Convex</div>
-                    <div className="text-zinc-500">Real-time backend</div>
+                    <div className="text-zinc-400">Real-time backend</div>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center">
-                    <Shield className="w-4 h-4 text-zinc-400" />
+                    <Shield className="w-4 h-4 text-zinc-400" aria-hidden="true" />
                   </div>
                   <div>
                     <div className="text-white font-medium">Uploadthing</div>
-                    <div className="text-zinc-500">Large file storage</div>
+                    <div className="text-zinc-400">Large file storage</div>
                   </div>
                 </div>
               </div>
@@ -1017,7 +1084,7 @@ export const mail = {
                 className="inline-flex items-center justify-center gap-2 px-8 py-4 bg-white text-black font-semibold rounded-xl hover:bg-zinc-100 transition-all group"
               >
                 Start Free Forever
-                <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" aria-hidden="true" />
               </a>
             </div>
           </motion.div>
@@ -1044,9 +1111,9 @@ export const mail = {
 
             {/* Bio */}
             <div className="text-center md:text-left">
-              <h3 className="text-xl font-semibold text-white mb-2">
+              <h2 className="text-xl font-semibold text-white mb-2">
                 Michael Hurley
-              </h3>
+              </h2>
               <p className="text-zinc-400 mb-4">
                 Founder of HurleyUS, SWE and serial entrepreneur based in WNC.
                 Principal at Hustle Launch.
@@ -1056,74 +1123,86 @@ export const mail = {
                   href="https://x.com/michaelh_rley"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-zinc-500 hover:text-white transition-colors"
+                  aria-label="Michael Hurley on X (opens in a new tab)"
+                  className="text-zinc-400 hover:text-white transition-colors"
                   title="@michaelh_rley"
                 >
-                  <Twitter className="w-5 h-5" />
+                  <Twitter className="w-5 h-5" aria-hidden="true" />
                 </a>
                 <a
                   href="https://x.com/hustlelaunch"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-zinc-500 hover:text-accent-400 transition-colors"
+                  aria-label="Hustle Launch on X (opens in a new tab)"
+                  className="text-zinc-400 hover:text-accent-400 transition-colors"
                   title="@hustlelaunch"
                 >
-                  <Rocket className="w-5 h-5" />
+                  <Rocket className="w-5 h-5" aria-hidden="true" />
                 </a>
                 <a
-                  href="https://github.com/michaelmonetized"
+                  href="https://github.com/Hustle-Launch/hustlemail"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-zinc-500 hover:text-white transition-colors"
-                  title="michaelmonetized"
+                  aria-label="HustleMail on GitHub (opens in a new tab)"
+                  className="text-zinc-400 hover:text-white transition-colors"
+                  title="Hustle-Launch/hustlemail"
                 >
-                  <Github className="w-5 h-5" />
+                  <Github className="w-5 h-5" aria-hidden="true" />
                 </a>
               </div>
             </div>
           </motion.div>
         </div>
       </section>
+      </main>
 
       {/* FOOTER */}
       <footer className="border-t border-white/5 py-12">
         <div className="max-w-7xl mx-auto px-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-500 to-purple-500 flex items-center justify-center">
-                <Mail className="w-4 h-4 text-white" />
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center">
+                <Mail className="w-4 h-4 text-white" aria-hidden="true" />
               </div>
               <span className="text-xl font-bold text-white">HustleMail</span>
             </div>
-            <p className="text-sm text-zinc-500">
+            <p className="text-sm text-zinc-400">
               © {new Date().getFullYear()} HustleMail. Infrastructure for
               founders.
             </p>
             <div className="flex items-center gap-6">
               <a
+                href="/pricing"
+                className="text-sm text-zinc-400 hover:text-white transition-colors"
+              >
+                Pricing
+              </a>
+              <a
                 href="/privacy"
-                className="text-sm text-zinc-500 hover:text-white transition-colors"
+                className="text-sm text-zinc-400 hover:text-white transition-colors"
               >
                 Privacy
               </a>
               <a
                 href="/terms"
-                className="text-sm text-zinc-500 hover:text-white transition-colors"
+                className="text-sm text-zinc-400 hover:text-white transition-colors"
               >
                 Terms
               </a>
               <a
-                href="https://github.com/michaelmonetized/hustlemail"
+                href="https://github.com/Hustle-Launch/hustlemail"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-zinc-500 hover:text-white transition-colors"
+                aria-label="HustleMail source on GitHub (opens in a new tab)"
+                className="text-zinc-400 hover:text-white transition-colors"
               >
-                <Github className="w-5 h-5" />
+                <Github className="w-5 h-5" aria-hidden="true" />
               </a>
             </div>
           </div>
         </div>
       </footer>
-    </main>
+    </div>
+    </MotionConfig>
   );
 }

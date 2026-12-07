@@ -109,7 +109,7 @@ You're not paying for mailbox count. You're paying for a different product categ
 | Tier | Price | What You Get |
 |------|-------|--------------|
 | **Free** | $0/mo | BYO API keys (Resend, Convex, OpenRouter) |
-| **Simple** | $8/mo/domain | Managed infra, unlimited mailboxes, real-time sync, git-based config deploys |
+| **Pro** | $8/mo | Managed infra (1 managed domain, unlimited mailboxes), real-time sync, git-based config deploys |
 | **Managed** | $80/mo/domain | White-glove onboarding, DNS/auth setup, migration help, deliverability tuning, priority incident response |
 | **Self-Hosted** | Free (OSS) | Run everything yourself |
 

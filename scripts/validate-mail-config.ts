@@ -16,7 +16,7 @@ const hash = createHash("sha256").update(fileContent).digest("hex");
 
 try {
   const mod = await import(pathToFileURL(configPath).href);
-  const rawConfig = mod.default ?? mod.config;
+  const rawConfig = mod.default ?? mod.config ?? mod.mail;
   const parsed = parseMailConfig(rawConfig);
 
   console.log("mail.config.ts valid");

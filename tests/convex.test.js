@@ -1,0 +1,1044 @@
+import { describe, expect, test } from "bun:test";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  requireDomainOwnership,
+  requireMailboxAccess,
+  requireMessageAccess,
+  requireVerifiedIdentityEmail,
+  resolveMailboxAccess,
+} from "../convex/lib/auth";
+import {
+  MAX_UNREAD_SCAN,
+  MESSAGE_DELETE_BATCH_SIZE,
+  clampLimit,
+  sanitizeSenderDomain,
+  toMessageSummary,
+  toSafeDomain,
+  toSafeMember,
+} from "../convex/lib/limits";
+import {
+  applyDailySpamDelta,
+  applyMessageCounterDelta,
+  mergeTopSenderDomain,
+  readSingleMailboxUnreadCounts,
+} from "../convex/lib/stats";
+import {
+  getDomainHandler,
+  getMessageHandler,
+  listDomainsHandler,
+  listMailboxesHandler,
+  listMessagesHandler,
+  listUsersHandler,
+} from "../convex/lib/queries";
+import {
+  backfillStatsStep,
+  purgeDomainDataBatch,
+  purgeMailboxDataBatch,
+} from "../convex/lib/cleanup";
+import { handleResendWebhookRequest } from "../convex/lib/svix";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "..");
+const CONVEX_DIR = path.join(REPO_ROOT, "convex");
+
+function listTsFiles(dir) {
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "_generated") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listTsFiles(full));
+    } else if (entry.name.endsWith(".ts")) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+function stripComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/.*$/gm, "");
+}
+
+describe("Convex static egress & security invariants", () => {
+  test("zero .collect() calls remain across convex/**/*.ts and all messages queries are indexed", () => {
+    const files = listTsFiles(CONVEX_DIR);
+    expect(files.length).toBeGreaterThan(10);
+
+    for (const file of files) {
+      const code = stripComments(fs.readFileSync(file, "utf8"));
+      expect(code).not.toMatch(/\.collect\s*\(/);
+
+      // Every ctx.db.query("messages") must chain .withIndex( or .withSearchIndex(
+      const msgQueryMatches = [...code.matchAll(/ctx\.db\s*\.query\(\s*["']messages["']\s*\)/g)];
+      for (const m of msgQueryMatches) {
+        const after = code.slice(m.index, m.index + 240);
+        expect(after).toMatch(/\.with(?:Search)?Index\s*\(/);
+      }
+    }
+  });
+
+  test("root convex/auth.config.ts has fallback, apps/web/convex & encryption_stub are removed, sensitive queries are internal, and dkim_stub has no PEM", () => {
+    const authConfig = fs.readFileSync(path.join(CONVEX_DIR, "auth.config.ts"), "utf8");
+    expect(authConfig).toContain("CLERK_FRONTEND_API_URL");
+    expect(authConfig).toContain("CLERK_JWT_ISSUER_DOMAIN");
+    expect(authConfig).toContain("satisfies AuthConfig");
+    expect(authConfig).toContain('"convex"');
+    expect(fs.existsSync(path.join(REPO_ROOT, "apps/web/convex"))).toBe(false);
+    expect(fs.existsSync(path.join(CONVEX_DIR, "lib/encryption_stub.ts"))).toBe(false);
+
+    const queriesSrc = fs.readFileSync(path.join(CONVEX_DIR, "queries.ts"), "utf8");
+    expect(queriesSrc).toMatch(/export const getAllDomains = internalQuery\(/);
+    expect(queriesSrc).toMatch(/export const getAllMailboxes = internalQuery\(/);
+
+    const domainsSrc = fs.readFileSync(path.join(CONVEX_DIR, "domains.ts"), "utf8");
+    expect(domainsSrc).toMatch(/export const getById = internalQuery\(/);
+    expect(domainsSrc).toMatch(/export const getByName = internalQuery\(/);
+
+    const usersSrc = fs.readFileSync(path.join(CONVEX_DIR, "users.ts"), "utf8");
+    expect(usersSrc).toMatch(/export const getByEmail = internalQuery\(/);
+
+    const dkimStubSrc = fs.readFileSync(path.join(CONVEX_DIR, "lib/dkim_stub.ts"), "utf8");
+    expect(dkimStubSrc).not.toContain("BEGIN RSA PRIVATE KEY");
+  });
+});
+
+describe("Convex limit, projection, and sanitization helpers", () => {
+  test("clampLimit handles negative, zero, NaN, Infinity, floats, and oversized values", () => {
+    expect(clampLimit(undefined, 50, 100)).toBe(50);
+    expect(clampLimit(0, 50, 100)).toBe(1);
+    expect(clampLimit(-5, 50, 100)).toBe(1);
+    expect(clampLimit(Number.NaN, 50, 100)).toBe(50);
+    expect(clampLimit(Number.POSITIVE_INFINITY, 50, 100)).toBe(50);
+    expect(clampLimit(Number.NEGATIVE_INFINITY, 50, 100)).toBe(50);
+    expect(clampLimit(12.7, 50, 100)).toBe(12);
+    expect(clampLimit(999999, 50, 100)).toBe(100);
+  });
+
+  test("toMessageSummary, toSafeDomain, and toSafeMember strip heavy/sensitive fields", () => {
+    const summary = toMessageSummary({
+      _id: "m1",
+      subject: "Hello",
+      snippet: "Preview",
+      bodyHtml: "<h1>Huge HTML</h1>",
+      bodyText: "Huge text",
+      authHeaders: "raw",
+      references: ["<r1>"],
+    });
+    expect("bodyHtml" in summary).toBe(false);
+    expect("bodyText" in summary).toBe(false);
+    expect("authHeaders" in summary).toBe(false);
+    expect("references" in summary).toBe(false);
+    expect(summary.subject).toBe("Hello");
+
+    const safeDomain = toSafeDomain({
+      _id: "d1",
+      name: "acme.com",
+      dkimPrivateKey: "secret-key",
+    });
+    expect("dkimPrivateKey" in safeDomain).toBe(false);
+    expect(safeDomain.name).toBe("acme.com");
+
+    const safeMember = toSafeMember({
+      _id: "u1",
+      clerkId: "user_secret_123",
+      email: "a@acme.com",
+      name: "Alice",
+    });
+    expect("clerkId" in safeMember).toBe(false);
+    expect(safeMember.email).toBe("a@acme.com");
+  });
+
+  test("mergeTopSenderDomain caps entries at 50 and sanitizeSenderDomain rejects invalid/unsafe domains", () => {
+    expect(sanitizeSenderDomain("alice@Example.COM")).toBe("example.com");
+    expect(sanitizeSenderDomain("bad@$evil.com")).toBeNull();
+    expect(sanitizeSenderDomain("bad@_evil.com")).toBeNull();
+
+    let list = [];
+    for (let i = 0; i < 65; i++) {
+      list = mergeTopSenderDomain(list, `sender${i}.com`);
+    }
+    expect(list.length).toBe(50);
+  });
+});
+
+/**
+ * In-memory fake Convex QueryCtx / MutationCtx whose .collect() ALWAYS throws.
+ * Supports .take(), .first(), and .paginate() for complete handler testing.
+ */
+function createFakeCtx(initialTables, identity = null) {
+  const tables = new Map();
+  let seq = 1;
+  for (const [name, docs] of Object.entries(initialTables)) {
+    tables.set(
+      name,
+      docs.map((d) => ({ ...d }))
+    );
+  }
+  const scheduled = [];
+  const readsByTable = new Map();
+
+  function recordReads(tableName, count) {
+    readsByTable.set(tableName, (readsByTable.get(tableName) ?? 0) + count);
+  }
+
+  function findDoc(id) {
+    for (const rows of tables.values()) {
+      const hit = rows.find((r) => r._id === id);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function queryBuilder(tableName) {
+    const predicates = [];
+    let desc = false;
+
+    const api = {
+      withIndex(_indexName, cb) {
+        const range = {
+          eq(field, val) {
+            predicates.push((doc) => doc[field] === val);
+            return range;
+          },
+          gte(field, val) {
+            predicates.push((doc) => doc[field] >= val);
+            return range;
+          },
+          lte(field, val) {
+            predicates.push((doc) => doc[field] <= val);
+            return range;
+          },
+          lt(field, val) {
+            predicates.push((doc) => doc[field] < val);
+            return range;
+          },
+        };
+        if (cb) cb(range);
+        return api;
+      },
+      order(dir) {
+        desc = dir === "desc";
+        return api;
+      },
+      collect() {
+        throw new Error("FORBIDDEN: .collect() called in Convex query/mutation!");
+      },
+      async take(n) {
+        const rows = (tables.get(tableName) ?? []).filter((d) =>
+          predicates.every((fn) => fn(d))
+        );
+        const ordered = desc ? [...rows].reverse() : rows;
+        const sliced = ordered.slice(0, n);
+        recordReads(tableName, sliced.length);
+        return sliced;
+      },
+      async first() {
+        const rows = await api.take(1);
+        return rows[0] ?? null;
+      },
+      async paginate({ numItems, cursor }) {
+        const rows = (tables.get(tableName) ?? []).filter((d) =>
+          predicates.every((fn) => fn(d))
+        );
+        const ordered = desc ? [...rows].reverse() : rows;
+        const start = cursor ? Number.parseInt(cursor, 10) : 0;
+        const page = ordered.slice(start, start + numItems);
+        recordReads(tableName, page.length);
+        const nextIdx = start + page.length;
+        const isDone = nextIdx >= ordered.length;
+        return {
+          page,
+          isDone,
+          continueCursor: isDone ? "" : String(nextIdx),
+        };
+      },
+    };
+    return api;
+  }
+
+  return {
+    scheduled,
+    tables,
+    readsByTable,
+    auth: {
+      async getUserIdentity() {
+        return identity;
+      },
+    },
+    scheduler: {
+      async runAfter(delay, ref, args) {
+        scheduled.push({ delay, ref, args });
+      },
+    },
+    db: {
+      query: queryBuilder,
+      async get(id) {
+        return findDoc(id);
+      },
+      async insert(tableName, doc) {
+        const rows = tables.get(tableName) ?? [];
+        const _id = `${tableName}_${seq++}`;
+        rows.push({ _id, ...doc });
+        tables.set(tableName, rows);
+        return _id;
+      },
+      async patch(id, patchObj) {
+        const doc = findDoc(id);
+        if (!doc) throw new Error(`Not found: ${id}`);
+        Object.assign(doc, patchObj);
+      },
+      async delete(id) {
+        for (const [t, rows] of tables.entries()) {
+          const idx = rows.findIndex((r) => r._id === id);
+          if (idx >= 0) {
+            rows.splice(idx, 1);
+            tables.set(t, rows);
+            return;
+          }
+        }
+      },
+    },
+  };
+}
+
+describe("Convex RBAC, cross-tenant denial, and fail-closed auth (convex/lib/auth.ts)", () => {
+  const baseTables = () => ({
+    domains: [
+      { _id: "dom_1", name: "acme.com", ownerId: "clerk_owner", dkimPrivateKey: "SECRET_1" },
+      { _id: "dom_2", name: "victim.com", ownerId: "clerk_victim", dkimPrivateKey: "SECRET_2" },
+    ],
+    mailboxes: [
+      { _id: "mb_1", domainId: "dom_1", name: "support", type: "shared" },
+      { _id: "mb_2", domainId: "dom_2", name: "ceo", type: "personal" },
+      { _id: "mb_orphan", domainId: "dom_deleted", name: "ghost", type: "shared" },
+    ],
+    users: [
+      { _id: "usr_readonly", clerkId: "clerk_readonly", email: "ro@acme.com", name: "RO" },
+      { _id: "usr_member", clerkId: "clerk_member", email: "mem@acme.com", name: "Mem" },
+      { _id: "usr_outsider", clerkId: "clerk_outsider", email: "out@evil.com", name: "Out" },
+    ],
+    mailboxAccess: [
+      { _id: "acc_1", userId: "usr_readonly", mailboxId: "mb_1", role: "readonly" },
+      { _id: "acc_2", userId: "usr_member", mailboxId: "mb_1", role: "member" },
+      { _id: "acc_orphan", userId: "usr_member", mailboxId: "mb_orphan", role: "member" },
+    ],
+    messages: [
+      { _id: "msg_1", domainId: "dom_1", mailboxId: "mb_1", subject: "Acme" },
+      { _id: "msg_2", domainId: "dom_2", mailboxId: "mb_2", subject: "Victim" },
+    ],
+  });
+
+  test("enforces cross-tenant denial, RBAC roles, deleted-domain fail-closed, and verified email claim", async () => {
+    const outsiderCtx = createFakeCtx(baseTables(), { subject: "clerk_outsider" });
+    await expect(requireMailboxAccess(outsiderCtx, "mb_1")).rejects.toThrow("Unauthorized");
+    await expect(requireMessageAccess(outsiderCtx, "msg_1")).rejects.toThrow("Unauthorized");
+    await expect(requireDomainOwnership(outsiderCtx, "dom_1")).rejects.toThrow("Unauthorized");
+
+    const readonlyCtx = createFakeCtx(baseTables(), { subject: "clerk_readonly" });
+    const roRead = await requireMailboxAccess(readonlyCtx, "mb_1");
+    expect(roRead.role).toBe("readonly");
+    await expect(requireMailboxAccess(readonlyCtx, "mb_1", "member")).rejects.toThrow("Member access required");
+    await expect(requireMailboxAccess(readonlyCtx, "mb_1", "owner")).rejects.toThrow("Owner access required");
+    await expect(requireMessageAccess(readonlyCtx, "msg_1", "member")).rejects.toThrow("Member access required");
+
+    const memberCtx = createFakeCtx(baseTables(), { subject: "clerk_member" });
+    const memWrite = await requireMailboxAccess(memberCtx, "mb_1", "member");
+    expect(memWrite.role).toBe("member");
+    await expect(requireMailboxAccess(memberCtx, "mb_1", "owner")).rejects.toThrow("Owner access required");
+
+    // Deleted parent domain MUST fail closed even if mailboxAccess still exists during staged purge
+    const deletedDomainAccess = await resolveMailboxAccess(memberCtx, "clerk_member", "mb_orphan");
+    expect(deletedDomainAccess.allowed).toBe(false);
+    expect(deletedDomainAccess.role).toBeNull();
+
+    // Fail-closed verified email helper
+    expect(() => requireVerifiedIdentityEmail({})).toThrow("Verified email claim required");
+    expect(() =>
+      requireVerifiedIdentityEmail({ email: "a@b.com", emailVerified: false })
+    ).toThrow("Verified email claim required");
+    expect(
+      requireVerifiedIdentityEmail({ email: "  Alice@Acme.COM ", emailVerified: true })
+    ).toBe("alice@acme.com");
+  });
+});
+
+describe("Convex behavioral tests against .collect()-throwing fake ctx", () => {
+  test("listDomains, getDomain, listMailboxes (Branch 1 & 2), and listUsers strip dkimPrivateKey & clerkId and enforce tenant isolation", async () => {
+    const tables = () => ({
+      domains: [
+        {
+          _id: "dom_1",
+          name: "acme.com",
+          ownerId: "clerk_owner",
+          dkimPrivateKey: "SUPER_SECRET_KEY",
+        },
+        {
+          _id: "dom_2",
+          name: "other.com",
+          ownerId: "clerk_other",
+          dkimPrivateKey: "OTHER_SECRET_KEY",
+        },
+      ],
+      mailboxes: [
+        { _id: "mb_1", domainId: "dom_1", name: "support", type: "shared" },
+        { _id: "mb_2", domainId: "dom_2", name: "hello", type: "shared" },
+      ],
+      users: [
+        {
+          _id: "usr_mem",
+          clerkId: "clerk_member_secret",
+          email: "mem@acme.com",
+          name: "Member",
+          createdAt: 1,
+        },
+      ],
+      mailboxAccess: [
+        { _id: "acc_1", userId: "usr_mem", mailboxId: "mb_1", role: "member" },
+      ],
+      mailboxCounters: [
+        { _id: "cnt_1", mailboxId: "mb_1", domainId: "dom_1", unreadInbox: 7, unreadSpam: 2 },
+      ],
+      domainDailyStats: [
+        {
+          _id: "dds_1",
+          domainId: "dom_1",
+          day: "2026-12-06",
+          received: 4,
+          sent: 2,
+          spam: 1,
+          topSenderDomains: [{ domain: "github.com", count: 4 }],
+        },
+      ],
+      mailboxDailyStats: [
+        {
+          _id: "mds_1",
+          domainId: "dom_1",
+          mailboxId: "mb_1",
+          day: "2026-12-06",
+          received: 4,
+          sent: 2,
+          spam: 1,
+        },
+      ],
+    });
+
+    const ownerCtx = createFakeCtx(tables(), { subject: "clerk_owner" });
+    const domains = await listDomainsHandler(ownerCtx, { sinceDay: "2026-12-01" });
+    expect(domains.length).toBe(1);
+    expect("dkimPrivateKey" in domains[0]).toBe(false);
+    expect(domains[0].messagesThisWeek).toBe(7);
+
+    // getDomain strips dkimPrivateKey for owner, returns null for other tenant
+    const ownDom = await getDomainHandler(ownerCtx, { domainId: "dom_1" });
+    expect(ownDom?.name).toBe("acme.com");
+    expect("dkimPrivateKey" in ownDom).toBe(false);
+    expect(await getDomainHandler(ownerCtx, { domainId: "dom_2" })).toBeNull();
+
+    // Branch 2: Owner lists domain mailboxes — strips dkimPrivateKey and member clerkId
+    const ownMailboxes = await listMailboxesHandler(ownerCtx, {
+      domainId: "dom_1",
+      sinceDay: "2026-12-01",
+    });
+    expect(ownMailboxes.length).toBe(1);
+    expect("dkimPrivateKey" in ownMailboxes[0].domain).toBe(false);
+    expect(ownMailboxes[0].unreadCount).toBe(7);
+    expect(ownMailboxes[0].messagesThisWeek).toBe(7);
+    expect(ownMailboxes[0].members.length).toBe(1);
+    expect("clerkId" in ownMailboxes[0].members[0]).toBe(false);
+
+    // listUsers strips clerkId
+    const domainUsers = await listUsersHandler(ownerCtx, { domainId: "dom_1" });
+    expect(domainUsers.length).toBe(1);
+    expect("clerkId" in domainUsers[0]).toBe(false);
+
+    // Branch 1: explicit mailboxAccess user lists own accessible mailboxes — strips dkimPrivateKey
+    const memberCtx = createFakeCtx(tables(), { subject: "clerk_member_secret" });
+    const memberMailboxes = await listMailboxesHandler(memberCtx, {});
+    expect(memberMailboxes.length).toBe(1);
+    expect("dkimPrivateKey" in memberMailboxes[0].domain).toBe(false);
+    expect(memberMailboxes[0].role).toBe("member");
+
+    // Cross-tenant IDOR denial
+    expect(
+      await listMailboxesHandler(ownerCtx, { domainId: "dom_2", sinceDay: "2026-12-01" })
+    ).toEqual([]);
+
+    // Unauthenticated returns [] gracefully
+    const unauthCtx = createFakeCtx({ domains: [] }, null);
+    expect(await listDomainsHandler(unauthCtx, {})).toEqual([]);
+  });
+
+  test("listMessagesHandler & getMessageHandler strip heavy bodies on lists, enforce cross-tenant denial, and isolate threads per mailbox", async () => {
+    const tables = () => ({
+      domains: [
+        { _id: "dom_1", name: "acme.com", ownerId: "clerk_owner" },
+        { _id: "dom_other", name: "other.com", ownerId: "clerk_other" },
+      ],
+      mailboxes: [
+        { _id: "mb_1", domainId: "dom_1", name: "support" },
+        { _id: "mb_other", domainId: "dom_other", name: "victim" },
+      ],
+      users: [], // No synced Convex user doc — domain owner MUST still be authorized.
+      mailboxAccess: [],
+      messages: [
+        {
+          _id: "msg_1",
+          domainId: "dom_1",
+          mailboxId: "mb_1",
+          threadId: "shared_thread",
+          subject: "Hello",
+          snippet: "Short preview",
+          bodyHtml: "<div>500KB HTML</div>",
+          bodyText: "500KB text",
+          authHeaders: "DKIM-Signature: ...",
+          references: ["<ref1>"],
+          isArchived: false,
+          isTrashed: false,
+          isSpam: false,
+          isSent: false,
+          receivedAt: 100,
+        },
+        {
+          _id: "msg_2",
+          domainId: "dom_1",
+          mailboxId: "mb_1",
+          threadId: "shared_thread",
+          subject: "Re: Hello",
+          snippet: "Reply preview",
+          bodyHtml: "<div>Reply HTML</div>",
+          isArchived: false,
+          isTrashed: false,
+          isSpam: false,
+          isSent: false,
+          receivedAt: 200,
+        },
+        {
+          _id: "msg_leak",
+          domainId: "dom_other",
+          mailboxId: "mb_other",
+          threadId: "shared_thread",
+          subject: "Secret",
+          bodyHtml: "<div>Leak</div>",
+          isArchived: false,
+          isTrashed: false,
+          isSpam: false,
+          isSent: false,
+          receivedAt: 300,
+        },
+      ],
+    });
+
+    const ownerCtx = createFakeCtx(tables(), { subject: "clerk_owner" });
+
+    // Behavioral listMessagesHandler strips all 4 heavy fields without .collect()
+    const listed = await listMessagesHandler(ownerCtx, {
+      mailboxId: "mb_1",
+      folder: "inbox",
+      limit: 10,
+    });
+    expect(listed.length).toBe(2);
+    for (const row of listed) {
+      expect("bodyHtml" in row).toBe(false);
+      expect("bodyText" in row).toBe(false);
+      expect("authHeaders" in row).toBe(false);
+      expect("references" in row).toBe(false);
+    }
+
+    // Cross-tenant listMessagesHandler returns []
+    expect(
+      await listMessagesHandler(ownerCtx, { mailboxId: "mb_other", folder: "inbox" })
+    ).toEqual([]);
+
+    // getMessage authorizes owner and isolates threads strictly to mb_1
+    const res = await getMessageHandler(ownerCtx, { messageId: "msg_1" });
+    expect(res).not.toBeNull();
+    expect(res.thread.map((m) => m._id)).toEqual(["msg_1", "msg_2"]);
+
+    // Cross-tenant getMessage returns null
+    expect(await getMessageHandler(ownerCtx, { messageId: "msg_leak" })).toBeNull();
+  });
+
+  test("unread count cap, true negative counter clamping, and daily spam reclassification delta", async () => {
+    const msgs = [];
+    for (let i = 0; i < 105; i++) {
+      msgs.push({
+        _id: `m_${i}`,
+        domainId: "dom_1",
+        mailboxId: "mb_1",
+        isRead: false,
+        isArchived: false,
+        isTrashed: false,
+        isSpam: false,
+        isSent: false,
+        receivedAt: Date.UTC(2026, 11, 6, 12, 0, i),
+      });
+    }
+    const ctx = createFakeCtx({
+      mailboxCounters: [],
+      messages: msgs,
+      domainDailyStats: [
+        {
+          _id: "dds_1",
+          domainId: "dom_1",
+          day: "2026-12-06",
+          received: 5,
+          sent: 0,
+          spam: 0,
+          topSenderDomains: [],
+          updatedAt: 0,
+        },
+      ],
+      mailboxDailyStats: [
+        {
+          _id: "mds_1",
+          domainId: "dom_1",
+          mailboxId: "mb_1",
+          day: "2026-12-06",
+          received: 5,
+          sent: 0,
+          spam: 0,
+          updatedAt: 0,
+        },
+      ],
+    });
+
+    const counts = await readSingleMailboxUnreadCounts(ctx, "mb_1");
+    expect(counts.inbox).toBe(MAX_UNREAD_SCAN);
+    expect(counts.capped).toBe(true);
+
+    // Seed counter at 1 -> decrement to 0 -> force negative delta (-1) -> must clamp at 0
+    await ctx.db.insert("mailboxCounters", {
+      mailboxId: "mb_1",
+      domainId: "dom_1",
+      unreadInbox: 1,
+      unreadSpam: 0,
+      updatedAt: 0,
+    });
+    await applyMessageCounterDelta(ctx, msgs[0], { ...msgs[0], isRead: true });
+    expect((await readSingleMailboxUnreadCounts(ctx, "mb_1")).inbox).toBe(0);
+    // Second negative delta on already-0 counter exercises Math.max(0, 0 + (-1))
+    await applyMessageCounterDelta(ctx, msgs[0], { ...msgs[0], isRead: true });
+    const after = await readSingleMailboxUnreadCounts(ctx, "mb_1");
+    expect(after.inbox).toBe(0);
+    expect(after.capped).toBe(false);
+
+    // Unrecorded legacy message must be a no-op in applyDailySpamDelta (deferred to backfill)
+    await applyDailySpamDelta(ctx, msgs[0], { ...msgs[0], isSpam: true });
+    expect(ctx.tables.get("domainDailyStats")[0].received).toBe(5);
+    expect(ctx.tables.get("domainDailyStats")[0].spam).toBe(0);
+
+    // Recorded message: reclassify received -> spam updates domainDailyStats and mailboxDailyStats
+    const recordedMsg = { ...msgs[0], statsRecorded: true };
+    await applyDailySpamDelta(ctx, recordedMsg, { ...recordedMsg, isSpam: true });
+    expect(ctx.tables.get("domainDailyStats")[0].received).toBe(4);
+    expect(ctx.tables.get("domainDailyStats")[0].spam).toBe(1);
+    expect(ctx.tables.get("mailboxDailyStats")[0].received).toBe(4);
+    expect(ctx.tables.get("mailboxDailyStats")[0].spam).toBe(1);
+
+    // Re-applying same state is a no-op
+    await applyDailySpamDelta(
+      ctx,
+      { ...recordedMsg, isSpam: true },
+      { ...recordedMsg, isSpam: true }
+    );
+    expect(ctx.tables.get("domainDailyStats")[0].spam).toBe(1);
+  });
+
+  test("purgeDomainDataBatch & purgeMailboxDataBatch bound message/outbound deletes to <= 15 and drain invitations", async () => {
+    const msgs = [];
+    for (let i = 0; i < 20; i++) {
+      msgs.push({ _id: `msg_${i}`, domainId: "dom_del", mailboxId: "mb_1" });
+    }
+    const outbound = [];
+    for (let i = 0; i < 20; i++) {
+      outbound.push({ _id: `out_${i}`, domainId: "dom_del", mailboxId: "mb_1" });
+    }
+    const ctx = createFakeCtx({
+      messages: msgs,
+      spamEvaluations: [],
+      outboundQueue: outbound,
+      activityLog: [],
+      domainDailyStats: [],
+      mailboxDailyStats: [],
+      mailboxCounters: [],
+      mailboxInvitations: [{ _id: "inv_1", domainId: "dom_del", mailboxId: "mb_1" }],
+      mailboxes: [],
+      mailboxAccess: [],
+    });
+
+    const step1 = await purgeDomainDataBatch(
+      ctx,
+      { domainId: "dom_del" },
+      "internal.cleanup.purgeDomainData"
+    );
+    expect(step1.done).toBe(false);
+    expect(step1.stage).toBe("messages");
+    expect(step1.deleted).toBe(MESSAGE_DELETE_BATCH_SIZE);
+    expect(ctx.tables.get("messages").length).toBe(5);
+    expect(ctx.scheduled.length).toBe(1);
+
+    // Mailbox purge with deleteMessages: true caps at 15 messages
+    const mbCtx = createFakeCtx({
+      messages: Array.from({ length: 18 }, (_, i) => ({
+        _id: `m_${i}`,
+        domainId: "dom_1",
+        mailboxId: "mb_del",
+      })),
+      spamEvaluations: [],
+      outboundQueue: Array.from({ length: 18 }, (_, i) => ({
+        _id: `o_${i}`,
+        domainId: "dom_1",
+        mailboxId: "mb_del",
+      })),
+      mailboxDailyStats: [],
+      mailboxCounters: [{ _id: "c_1", mailboxId: "mb_del", domainId: "dom_1" }],
+      mailboxInvitations: [{ _id: "i_1", mailboxId: "mb_del", domainId: "dom_1" }],
+      mailboxAccess: [{ _id: "a_1", mailboxId: "mb_del", userId: "u_1" }],
+    });
+
+    const mbDelStep = await purgeMailboxDataBatch(
+      mbCtx,
+      { mailboxId: "mb_del", deleteMessages: true },
+      "internal.cleanup.purgeMailboxData"
+    );
+    expect(mbDelStep.stage).toBe("messages");
+    expect(mbDelStep.deleted).toBe(MESSAGE_DELETE_BATCH_SIZE);
+    expect(mbCtx.tables.get("messages").length).toBe(3);
+
+    // Mailbox purge with deleteMessages: false preserves messages and caps outboundQueue at 15
+    const preserveStep = await purgeMailboxDataBatch(
+      mbCtx,
+      { mailboxId: "mb_del", deleteMessages: false },
+      "internal.cleanup.purgeMailboxData"
+    );
+    expect(preserveStep.stage).toBe("outboundQueue");
+    expect(preserveStep.deleted).toBe(MESSAGE_DELETE_BATCH_SIZE);
+    expect(mbCtx.tables.get("messages").length).toBe(3);
+  });
+
+  test("backfillStatsStep is strictly bounded, prevents pre-bootstrapped 2x counter double-counting, handles concurrent mid-backfill mutations, and is idempotent", async () => {
+    const ctx = createFakeCtx({
+      domains: [{ _id: "dom_1", name: "acme.com", ownerId: "clerk_owner" }],
+      mailboxes: [
+        { _id: "mb_1", domainId: "dom_1", name: "support" },
+        { _id: "mb_large", domainId: "dom_1", name: "highvol" },
+      ],
+      mailboxCounters: [
+        // Pre-bootstrapped live counter > 100 (backfillPending falsy):
+        // MUST NOT be truncated to 100 AND MUST NOT double-count unrecorded legacy unread messages!
+        { _id: "cnt_large", mailboxId: "mb_large", domainId: "dom_1", unreadInbox: 250, unreadSpam: 12, updatedAt: 1 },
+      ],
+      domainDailyStats: [],
+      mailboxDailyStats: [],
+      messages: [
+        {
+          _id: "msg_legacy_1",
+          domainId: "dom_1",
+          mailboxId: "mb_1",
+          from: { address: "a@github.com" },
+          isRead: false,
+          isArchived: false,
+          isTrashed: false,
+          isSpam: false,
+          isSent: false,
+          receivedAt: Date.UTC(2026, 11, 6, 10, 0, 0),
+        },
+        {
+          // Legacy read message on mb_1 that gets flipped to unread mid-backfill
+          _id: "msg_legacy_flip_unread",
+          domainId: "dom_1",
+          mailboxId: "mb_1",
+          from: { address: "d@github.com" },
+          isRead: true,
+          isArchived: false,
+          isTrashed: false,
+          isSpam: false,
+          isSent: false,
+          receivedAt: Date.UTC(2026, 11, 6, 10, 30, 0),
+        },
+        {
+          // Unrecorded legacy unread message on pre-bootstrapped mb_large (already counted in 250!)
+          _id: "msg_legacy_on_bootstrapped",
+          domainId: "dom_1",
+          mailboxId: "mb_large",
+          from: { address: "e@github.com" },
+          isRead: false,
+          isArchived: false,
+          isTrashed: false,
+          isSpam: false,
+          isSent: false,
+          receivedAt: Date.UTC(2026, 11, 6, 10, 45, 0),
+        },
+        {
+          // Already recorded live message must be skipped (no double-count)
+          _id: "msg_live_already",
+          domainId: "dom_1",
+          mailboxId: "mb_large",
+          from: { address: "b@github.com" },
+          isRead: false,
+          isArchived: false,
+          isTrashed: false,
+          isSpam: false,
+          isSent: false,
+          receivedAt: Date.UTC(2026, 11, 6, 11, 0, 0),
+          statsRecorded: true,
+        },
+        {
+          // Retained audit message of deleted mailbox: updates domainDailyStats, NOT mailboxDailyStats
+          _id: "msg_deleted_mb",
+          domainId: "dom_1",
+          mailboxId: "mb_deleted",
+          from: { address: "c@stripe.com" },
+          isRead: false,
+          isArchived: false,
+          isTrashed: false,
+          isSpam: false,
+          isSent: false,
+          receivedAt: Date.UTC(2026, 11, 6, 12, 0, 0),
+        },
+      ],
+    });
+
+    // Stage 1: mailboxes — MUST read 0 messages docs, sets backfillPending=true ONLY on new mb_1
+    const s1 = await backfillStatsStep(
+      ctx,
+      { stage: "mailboxes", cursor: null },
+      "internal.cleanup.backfillStatsBatch"
+    );
+    expect(s1.stage).toBe("mailboxes");
+    expect(ctx.readsByTable.get("messages") ?? 0).toBe(0);
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_1").backfillPending
+    ).toBe(true);
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_large").backfillPending
+    ).toBeUndefined();
+
+    // Concurrent mid-backfill mutations on unrecorded legacy messages on mb_1:
+    // 1. Flip msg_legacy_flip_unread from read -> unread (should defer to messages stage, NOT +1 now)
+    const flipDoc = ctx.tables.get("messages").find((m) => m._id === "msg_legacy_flip_unread");
+    const flipBefore = { ...flipDoc };
+    flipDoc.isRead = false;
+    await applyMessageCounterDelta(ctx, flipBefore, flipDoc);
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_1").unreadInbox
+    ).toBe(0);
+
+    // 2. Concurrent live insert (statsRecorded: true) during backfill increments immediately!
+    const liveMsg = {
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      from: { address: "live@github.com" },
+      isRead: false,
+      isArchived: false,
+      isTrashed: false,
+      isSpam: false,
+      isSent: false,
+      receivedAt: Date.UTC(2026, 11, 6, 13, 0, 0),
+      statsRecorded: true,
+    };
+    await ctx.db.insert("messages", liveMsg);
+    await applyMessageCounterDelta(ctx, null, liveMsg);
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_1").unreadInbox
+    ).toBe(1);
+
+    // Stage 2: messages — processes 4 unrecorded messages and schedules finalize
+    const s2 = await backfillStatsStep(
+      ctx,
+      { stage: "messages", cursor: null },
+      "internal.cleanup.backfillStatsBatch"
+    );
+    expect(s2.stage).toBe("messages");
+    expect(s2.processed).toBe(4);
+    expect(s2.isDone).toBe(false);
+    expect(ctx.tables.get("domainDailyStats")[0].received).toBe(4);
+    // Only mb_1 & mb_large, NOT mb_deleted
+    expect(ctx.tables.get("mailboxDailyStats").length).toBe(2);
+    // mb_1 exact unread count: 1 live + msg_legacy_1 + msg_legacy_flip_unread = 3 (zero drift!)
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_1").unreadInbox
+    ).toBe(3);
+    // Pre-bootstrapped mb_large MUST stay 250 (NOT 251!)
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_large").unreadInbox
+    ).toBe(250);
+
+    // Stage 3: finalize — clears backfillPending on mb_1 with 0 message reads
+    const msgReadsBeforeFinalize = ctx.readsByTable.get("messages") ?? 0;
+    const s3 = await backfillStatsStep(
+      ctx,
+      { stage: "finalize", cursor: null },
+      "internal.cleanup.backfillStatsBatch"
+    );
+    expect(s3.stage).toBe("finalize");
+    expect(s3.processed).toBe(1);
+    expect(s3.isDone).toBe(true);
+    expect(ctx.readsByTable.get("messages") ?? 0).toBe(msgReadsBeforeFinalize);
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_1").backfillPending
+    ).toBe(false);
+
+    // Re-running ALL stages a second time MUST be a strict no-op (zero double-counting!)
+    await backfillStatsStep(ctx, { stage: "mailboxes", cursor: null }, "internal.cleanup.backfillStatsBatch");
+    const rerun = await backfillStatsStep(ctx, { stage: "messages", cursor: null }, "internal.cleanup.backfillStatsBatch");
+    const rerunFinal = await backfillStatsStep(ctx, { stage: "finalize", cursor: null }, "internal.cleanup.backfillStatsBatch");
+    expect(rerun.processed).toBe(0);
+    expect(rerunFinal.processed).toBe(0);
+    expect(ctx.tables.get("domainDailyStats")[0].received).toBe(4);
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_1").unreadInbox
+    ).toBe(3);
+    expect(
+      ctx.tables.get("mailboxCounters").find((c) => c.mailboxId === "mb_large").unreadInbox
+    ).toBe(250);
+  });
+});
+
+describe("Convex WebCrypto Svix HMAC-SHA256 verification (convex/lib/svix.ts)", () => {
+  const rawKey = Buffer.from("0123456789abcdef0123456789abcdef");
+  const secret = `whsec_${rawKey.toString("base64")}`;
+
+  function sign(id, ts, body, keyBuf = rawKey) {
+    return crypto
+      .createHmac("sha256", keyBuf)
+      .update(`${id}.${ts}.${body}`)
+      .digest("base64");
+  }
+
+  test("fails closed on missing secret, missing headers, tampered body, wrong secret, stale/non-numeric timestamp, non-v1, malformed secret, and JSON null", async () => {
+    const now = 1_700_000_000;
+    const body = JSON.stringify({ type: "email.received", data: {} });
+    const sig = sign("msg_1", String(now), body);
+
+    const makeReq = (headers, rawBody = body) =>
+      new Request("https://convex.site/webhooks/resend", {
+        method: "POST",
+        headers,
+        body: rawBody,
+      });
+
+    // Missing secret -> 503
+    expect(
+      (
+        await handleResendWebhookRequest(
+          makeReq({ "svix-id": "msg_1", "svix-timestamp": String(now), "svix-signature": `v1,${sig}` }),
+          undefined,
+          now
+        )
+      ).status
+    ).toBe(503);
+
+    // Missing headers -> 400
+    expect((await handleResendWebhookRequest(makeReq({}), secret, now)).status).toBe(400);
+
+    // Tampered body -> 401
+    expect(
+      (
+        await handleResendWebhookRequest(
+          makeReq(
+            { "svix-id": "msg_1", "svix-timestamp": String(now), "svix-signature": `v1,${sig}` },
+            JSON.stringify({ type: "email.bounced" })
+          ),
+          secret,
+          now
+        )
+      ).status
+    ).toBe(401);
+
+    // Wrong secret -> 401
+    const wrongSig = sign("msg_1", String(now), body, Buffer.from("ffffffffffffffffffffffffffffffff"));
+    expect(
+      (
+        await handleResendWebhookRequest(
+          makeReq({ "svix-id": "msg_1", "svix-timestamp": String(now), "svix-signature": `v1,${wrongSig}` }),
+          secret,
+          now
+        )
+      ).status
+    ).toBe(401);
+
+    // Stale (>300s), future (>300s), and non-numeric timestamps -> 401
+    for (const badTs of [String(now - 301), String(now + 301), "not-a-timestamp"]) {
+      expect(
+        (
+          await handleResendWebhookRequest(
+            makeReq({
+              "svix-id": "msg_1",
+              "svix-timestamp": badTs,
+              "svix-signature": `v1,${sign("msg_1", badTs, body)}`,
+            }),
+            secret,
+            now
+          )
+        ).status
+      ).toBe(401);
+    }
+
+    // Non-v1 signature version -> 401
+    expect(
+      (
+        await handleResendWebhookRequest(
+          makeReq({ "svix-id": "msg_1", "svix-timestamp": String(now), "svix-signature": `v2,${sig}` }),
+          secret,
+          now
+        )
+      ).status
+    ).toBe(401);
+
+    // Malformed base64 secret -> 401 (never uncaught 500)
+    expect(
+      (
+        await handleResendWebhookRequest(
+          makeReq({ "svix-id": "msg_1", "svix-timestamp": String(now), "svix-signature": `v1,${sig}` }),
+          "whsec_***not-valid-base64***",
+          now
+        )
+      ).status
+    ).toBe(401);
+
+    // Validly signed JSON `null` body -> 400 (never TypeError 500)
+    const nullSig = sign("msg_null", String(now), "null");
+    expect(
+      (
+        await handleResendWebhookRequest(
+          makeReq(
+            { "svix-id": "msg_null", "svix-timestamp": String(now), "svix-signature": `v1,${nullSig}` },
+            "null"
+          ),
+          secret,
+          now
+        )
+      ).status
+    ).toBe(400);
+
+    // Valid single-sig -> 200
+    expect(
+      (
+        await handleResendWebhookRequest(
+          makeReq({ "svix-id": "msg_1", "svix-timestamp": String(now), "svix-signature": `v1,${sig}` }),
+          secret,
+          now
+        )
+      ).status
+    ).toBe(200);
+
+    // Valid multi-sig header -> 200
+    expect(
+      (
+        await handleResendWebhookRequest(
+          makeReq({
+            "svix-id": "msg_1",
+            "svix-timestamp": String(now),
+            "svix-signature": `v1,${wrongSig} v1,${sig}`,
+          }),
+          secret,
+          now
+        )
+      ).status
+    ).toBe(200);
+  });
+});

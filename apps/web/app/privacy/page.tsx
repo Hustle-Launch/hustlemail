@@ -1,0 +1,116 @@
+/**
+ * Public Privacy Policy page (static, outside Clerk middleware).
+ * @module app/privacy/page
+ */
+
+import { Mail } from "lucide-react";
+import { createPageMetadata } from "@/lib/seo";
+
+export const metadata = createPageMetadata({
+  title: "Privacy Policy",
+  description:
+    "How HustleMail handles account, billing, domain configuration, and email data.",
+  path: "/privacy",
+});
+
+export default function PrivacyPage() {
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-lg focus:bg-accent-600 focus:px-4 focus:py-2 focus:text-white"
+      >
+        Skip to main content
+      </a>
+
+      <header className="border-b border-white/10 bg-black/60 backdrop-blur-xl">
+        <nav
+          aria-label="Primary"
+          className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between"
+        >
+          <a href="/" className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center">
+              <Mail className="w-4 h-4 text-white" aria-hidden="true" />
+            </div>
+            <span className="text-xl font-bold text-white">HustleMail</span>
+          </a>
+          <a
+            href="/pricing"
+            className="text-sm text-zinc-300 hover:text-white transition-colors"
+          >
+            Pricing
+          </a>
+        </nav>
+      </header>
+
+      <main id="main-content" className="flex-1 max-w-4xl mx-auto w-full px-6 py-16 space-y-8">
+        <div>
+          <h1 className="text-3xl md:text-4xl font-bold text-white mb-3">
+            Privacy Policy
+          </h1>
+          <p className="text-sm text-zinc-400">Effective Date: December 2026</p>
+        </div>
+
+        <section className="space-y-3 text-zinc-300 leading-relaxed">
+          <h2 className="text-xl font-semibold text-white">1. Data We Process</h2>
+          <p>
+            HustleMail stores the account information you provide via Clerk
+            authentication, the domain and mailbox configuration you create, and
+            email messages processed through your configured mailboxes.
+          </p>
+        </section>
+
+        <section className="space-y-3 text-zinc-300 leading-relaxed">
+          <h2 className="text-xl font-semibold text-white">2. Subprocessors</h2>
+          <p>
+            Managed HustleMail infrastructure uses Clerk (authentication and
+            billing), Convex (real-time database storage), Resend (outbound
+            email delivery), and Vercel (web application hosting). On the Free
+            Forever (BYO keys) and Self-Hosted tiers, you connect and control
+            your own provider accounts directly.
+          </p>
+        </section>
+
+        <section className="space-y-3 text-zinc-300 leading-relaxed">
+          <h2 className="text-xl font-semibold text-white">3. Retention &amp; Deletion</h2>
+          <p>
+            We do not sell your data or use your email content for advertising.
+            Deleting a domain, mailbox, or account removes associated records
+            from our active database.
+          </p>
+        </section>
+
+        <section className="space-y-3 text-zinc-300 leading-relaxed">
+          <h2 className="text-xl font-semibold text-white">4. Contact</h2>
+          <p>
+            For privacy or data-deletion requests, email{" "}
+            <a
+              href="mailto:support@hustlelaunch.com"
+              className="text-accent-300 underline hover:text-white"
+            >
+              support@hustlelaunch.com
+            </a>
+            .
+          </p>
+        </section>
+      </main>
+
+      <footer className="border-t border-white/10 py-8">
+        <div className="max-w-4xl mx-auto px-6 flex items-center justify-between text-sm text-zinc-400">
+          <span>© {new Date().getFullYear()} HustleMail</span>
+          <div className="flex items-center gap-6">
+            <a href="/" className="hover:text-white transition-colors">
+              Home
+            </a>
+            <a href="/pricing" className="hover:text-white transition-colors">
+              Pricing
+            </a>
+            <a href="/terms" className="hover:text-white transition-colors">
+              Terms
+            </a>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

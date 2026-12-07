@@ -5,6 +5,7 @@
     "dev": "turbo dev",
     "build": "turbo build",
     "lint": "turbo lint",
+    "test": "bun --cwd apps/web test && bun test tests",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "config:validate": "bun run scripts/validate-mail-config.ts"
   },

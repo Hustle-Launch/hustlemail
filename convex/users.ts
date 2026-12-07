@@ -1,61 +1,54 @@
 /**
  * User management queries and mutations.
- * Handles user CRUD operations and Clerk synchronization.
+ * Strictly enforces self-only authentication on public functions,
+ * restricts email lookup to internalQuery, and schedules bounded access cleanup.
  */
 
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalQuery, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { requireIdentity, requireVerifiedIdentityEmail } from "./lib/auth";
 
-/**
- * Retrieves a user by their Clerk ID.
- * @param clerkId - The Clerk user ID.
- * @returns The user or null if not found.
- */
 export const getByClerkId = query({
   args: { clerkId: v.string() },
   handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx);
+    if (args.clerkId !== identity.subject) {
+      throw new Error("Unauthorized: Cannot access another user");
+    }
+
     return await ctx.db
       .query("users")
-      .withIndex("by_clerk_id", (q) => q.eq("clerkId", args.clerkId))
+      .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
       .first();
   },
 });
 
 /**
- * Retrieves a user by their email address.
- * @param email - The user's email address.
- * @returns The user or null if not found.
+ * Internal user lookup by email (never exposed publicly to prevent enumeration).
  */
-export const getByEmail = query({
+export const getByEmail = internalQuery({
   args: { email: v.string() },
   handler: async (ctx, args) => {
     return await ctx.db
       .query("users")
-      .withIndex("by_email", (q) => q.eq("email", args.email))
+      .withIndex("by_email", (q) => q.eq("email", args.email.trim().toLowerCase()))
       .first();
   },
 });
 
-/**
- * Retrieves a user by their ID.
- * @param id - The user ID.
- * @returns The user or null if not found.
- */
 export const get = query({
   args: { id: v.id("users") },
   handler: async (ctx, args) => {
-    return await ctx.db.get(args.id);
+    const identity = await requireIdentity(ctx);
+    const user = await ctx.db.get(args.id);
+    if (!user || user.clerkId !== identity.subject) {
+      return null;
+    }
+    return user;
   },
 });
 
-/**
- * Creates or updates a user (upsert on Clerk sign-in).
- * @param clerkId - The Clerk user ID.
- * @param email - User's email address.
- * @param name - User's display name.
- * @param avatarUrl - Optional avatar URL.
- * @returns The user ID.
- */
 export const upsert = mutation({
   args: {
     clerkId: v.string(),
@@ -64,25 +57,34 @@ export const upsert = mutation({
     avatarUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx);
+    if (args.clerkId !== identity.subject) {
+      throw new Error("Unauthorized: Cannot upsert another user");
+    }
+
+    const verifiedEmail = requireVerifiedIdentityEmail(identity);
+    const normalizedEmail = args.email.trim().toLowerCase();
+    if (normalizedEmail !== verifiedEmail) {
+      throw new Error("Unauthorized: Email must match authenticated user");
+    }
+
     const existing = await ctx.db
       .query("users")
-      .withIndex("by_clerk_id", (q) => q.eq("clerkId", args.clerkId))
+      .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
       .first();
 
     if (existing) {
-      // Update existing user
       await ctx.db.patch(existing._id, {
-        email: args.email,
+        email: verifiedEmail,
         name: args.name,
         avatarUrl: args.avatarUrl,
       });
       return existing._id;
     }
 
-    // Create new user
     return await ctx.db.insert("users", {
-      clerkId: args.clerkId,
-      email: args.email,
+      clerkId: identity.subject,
+      email: verifiedEmail,
       name: args.name,
       avatarUrl: args.avatarUrl,
       createdAt: Date.now(),
@@ -90,12 +92,6 @@ export const upsert = mutation({
   },
 });
 
-/**
- * Updates a user's profile information.
- * @param id - The user ID to update.
- * @param name - Optional new name.
- * @param avatarUrl - Optional new avatar URL.
- */
 export const update = mutation({
   args: {
     id: v.id("users"),
@@ -103,29 +99,29 @@ export const update = mutation({
     avatarUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx);
+    const user = await ctx.db.get(args.id);
+    if (!user || user.clerkId !== identity.subject) {
+      throw new Error("Unauthorized: Cannot update another user");
+    }
+
     const { id, ...updates } = args;
     await ctx.db.patch(id, updates);
   },
 });
 
-/**
- * Deletes a user and revokes all mailbox access.
- * @param id - The user ID to delete.
- */
 export const remove = mutation({
   args: { id: v.id("users") },
   handler: async (ctx, args) => {
-    // Revoke all mailbox access
-    const access = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_user", (q) => q.eq("userId", args.id))
-      .collect();
-
-    for (const a of access) {
-      await ctx.db.delete(a._id);
+    const identity = await requireIdentity(ctx);
+    const user = await ctx.db.get(args.id);
+    if (!user || user.clerkId !== identity.subject) {
+      throw new Error("Unauthorized: Cannot delete another user");
     }
 
-    // Delete user
     await ctx.db.delete(args.id);
+    await ctx.scheduler.runAfter(0, internal.cleanup.purgeUserAccess, {
+      userId: args.id,
+    });
   },
 });

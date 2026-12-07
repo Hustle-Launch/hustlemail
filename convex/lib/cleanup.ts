@@ -1,0 +1,431 @@
+/**
+ * Pure testable single-budget-per-invocation cascade cleanup helpers.
+ * Wrapped by internalMutation definitions in convex/cleanup.ts.
+ * Parent documents are deleted first by the authenticated entry mutation;
+ * each scheduled step drains ONE stage within safe Convex read/write limits.
+ */
+
+import { FunctionReference } from "convex/server";
+import { MutationCtx } from "../_generated/server";
+import { Id } from "../_generated/dataModel";
+import {
+  DELETE_BATCH_SIZE,
+  MESSAGE_DELETE_BATCH_SIZE,
+  SPAM_EVAL_DELETE_BATCH,
+} from "./limits";
+import {
+  incrementMailboxCounterForMessage,
+  recordDailyMessageStat,
+} from "./stats";
+
+export async function purgeDomainDataBatch(
+  ctx: MutationCtx,
+  args: { domainId: Id<"domains"> },
+  nextRef: FunctionReference<"mutation", "internal", { domainId: Id<"domains"> }>
+): Promise<{ done: boolean; stage: string; deleted: number }> {
+  // Stage 1: Drain messages (<= 15 per invocation -> safe under 16 MiB BytesRead)
+  const messages = await ctx.db
+    .query("messages")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+
+  if (messages.length > 0) {
+    let deleted = 0;
+
+    for (const msg of messages) {
+      const evals = await ctx.db
+        .query("spamEvaluations")
+        .withIndex("by_message", (q) => q.eq("messageId", msg._id))
+        .take(SPAM_EVAL_DELETE_BATCH);
+
+      for (const ev of evals) {
+        await ctx.db.delete(ev._id);
+        deleted++;
+      }
+
+      if (evals.length < SPAM_EVAL_DELETE_BATCH) {
+        await ctx.db.delete(msg._id);
+        deleted++;
+      }
+    }
+
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "messages", deleted };
+  }
+
+  // Stage 2: Drain outboundQueue via by_domain (<= 15 per invocation since rows store bodyHtml/bodyText)
+  const outbound = await ctx.db
+    .query("outboundQueue")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+  if (outbound.length > 0) {
+    for (const item of outbound) await ctx.db.delete(item._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "outboundQueue", deleted: outbound.length };
+  }
+
+  // Stage 3: Drain activityLog via by_domain
+  const logs = await ctx.db
+    .query("activityLog")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (logs.length > 0) {
+    for (const log of logs) await ctx.db.delete(log._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "activityLog", deleted: logs.length };
+  }
+
+  // Stage 4: Drain domainDailyStats
+  const domainStats = await ctx.db
+    .query("domainDailyStats")
+    .withIndex("by_domain_day", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (domainStats.length > 0) {
+    for (const s of domainStats) await ctx.db.delete(s._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "domainDailyStats", deleted: domainStats.length };
+  }
+
+  // Stage 5: Drain mailboxDailyStats
+  const mbStats = await ctx.db
+    .query("mailboxDailyStats")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (mbStats.length > 0) {
+    for (const s of mbStats) await ctx.db.delete(s._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "mailboxDailyStats", deleted: mbStats.length };
+  }
+
+  // Stage 6: Drain mailboxCounters
+  const counters = await ctx.db
+    .query("mailboxCounters")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (counters.length > 0) {
+    for (const c of counters) await ctx.db.delete(c._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "mailboxCounters", deleted: counters.length };
+  }
+
+  // Stage 6b: Drain mailboxInvitations via by_domain
+  const invitations = await ctx.db
+    .query("mailboxInvitations")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (invitations.length > 0) {
+    for (const inv of invitations) await ctx.db.delete(inv._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "mailboxInvitations",
+      deleted: invitations.length,
+    };
+  }
+
+  // Stage 7: Drain mailboxAccess + mailboxes within a SINGLE total budget (<= 100 ops)
+  const mailboxes = await ctx.db
+    .query("mailboxes")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+
+  if (mailboxes.length > 0) {
+    let budget = DELETE_BATCH_SIZE;
+    let deleted = 0;
+
+    for (const mb of mailboxes) {
+      if (budget <= 0) break;
+      const accessRows = await ctx.db
+        .query("mailboxAccess")
+        .withIndex("by_mailbox", (q) => q.eq("mailboxId", mb._id))
+        .take(budget);
+
+      for (const a of accessRows) {
+        await ctx.db.delete(a._id);
+        budget--;
+        deleted++;
+      }
+
+      // Only delete the mailbox doc once its mailboxAccess rows are completely drained
+      if (accessRows.length === 0 && budget > 0) {
+        await ctx.db.delete(mb._id);
+        budget--;
+        deleted++;
+      }
+    }
+
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "mailboxes", deleted };
+  }
+
+  return { done: true, stage: "complete", deleted: 0 };
+}
+
+export async function purgeMailboxDataBatch(
+  ctx: MutationCtx,
+  args: { mailboxId: Id<"mailboxes">; deleteMessages: boolean },
+  nextRef: FunctionReference<
+    "mutation",
+    "internal",
+    { mailboxId: Id<"mailboxes">; deleteMessages: boolean }
+  >
+): Promise<{ done: boolean; stage: string; deleted: number }> {
+  // Stage 1 (optional): Drain messages + spamEvaluations via by_mailbox
+  if (args.deleteMessages) {
+    const messages = await ctx.db
+      .query("messages")
+      .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+      .take(MESSAGE_DELETE_BATCH_SIZE);
+
+    if (messages.length > 0) {
+      let deleted = 0;
+      for (const msg of messages) {
+        const evals = await ctx.db
+          .query("spamEvaluations")
+          .withIndex("by_message", (q) => q.eq("messageId", msg._id))
+          .take(SPAM_EVAL_DELETE_BATCH);
+
+        for (const ev of evals) {
+          await ctx.db.delete(ev._id);
+          deleted++;
+        }
+
+        if (evals.length < SPAM_EVAL_DELETE_BATCH) {
+          await ctx.db.delete(msg._id);
+          deleted++;
+        }
+      }
+
+      await ctx.scheduler.runAfter(0, nextRef, args);
+      return { done: false, stage: "messages", deleted };
+    }
+  }
+
+  // Stage 2: Drain outboundQueue via by_mailbox (<= 15 per invocation since rows store bodyHtml/bodyText)
+  const outbound = await ctx.db
+    .query("outboundQueue")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+  if (outbound.length > 0) {
+    for (const item of outbound) await ctx.db.delete(item._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "outboundQueue", deleted: outbound.length };
+  }
+
+  // Stage 3: Drain mailboxDailyStats
+  const mbStats = await ctx.db
+    .query("mailboxDailyStats")
+    .withIndex("by_mailbox_day", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(DELETE_BATCH_SIZE);
+  if (mbStats.length > 0) {
+    for (const s of mbStats) await ctx.db.delete(s._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "mailboxDailyStats", deleted: mbStats.length };
+  }
+
+  // Stage 4: Drain mailboxCounters
+  const counters = await ctx.db
+    .query("mailboxCounters")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(DELETE_BATCH_SIZE);
+  if (counters.length > 0) {
+    for (const c of counters) await ctx.db.delete(c._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "mailboxCounters", deleted: counters.length };
+  }
+
+  // Stage 4b: Drain mailboxInvitations
+  const invitations = await ctx.db
+    .query("mailboxInvitations")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(DELETE_BATCH_SIZE);
+  if (invitations.length > 0) {
+    for (const inv of invitations) await ctx.db.delete(inv._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "mailboxInvitations",
+      deleted: invitations.length,
+    };
+  }
+
+  // Stage 5: Drain mailboxAccess
+  const accessRows = await ctx.db
+    .query("mailboxAccess")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(DELETE_BATCH_SIZE);
+  if (accessRows.length > 0) {
+    for (const a of accessRows) await ctx.db.delete(a._id);
+    if (accessRows.length === DELETE_BATCH_SIZE) {
+      await ctx.scheduler.runAfter(0, nextRef, args);
+      return { done: false, stage: "mailboxAccess", deleted: accessRows.length };
+    }
+    return { done: true, stage: "mailboxAccess", deleted: accessRows.length };
+  }
+
+  return { done: true, stage: "complete", deleted: 0 };
+}
+
+export async function purgeUserAccessBatch(
+  ctx: MutationCtx,
+  args: { userId: Id<"users"> },
+  nextRef: FunctionReference<"mutation", "internal", { userId: Id<"users"> }>
+): Promise<{ done: boolean; deleted: number }> {
+  const accessRows = await ctx.db
+    .query("mailboxAccess")
+    .withIndex("by_user", (q) => q.eq("userId", args.userId))
+    .take(DELETE_BATCH_SIZE);
+
+  for (const a of accessRows) {
+    await ctx.db.delete(a._id);
+  }
+
+  if (accessRows.length === DELETE_BATCH_SIZE) {
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, deleted: accessRows.length };
+  }
+
+  return { done: true, deleted: accessRows.length };
+}
+
+export type BackfillStage = "mailboxes" | "messages" | "finalize";
+
+/**
+ * Strictly bounded, idempotent, concurrency-safe backfill for mailboxCounters,
+ * domainDailyStats, and mailboxDailyStats:
+ * - Stage "mailboxes": reads 0 messages docs; initializes missing mailboxCounters to 0
+ *   with `backfillPending: true` (existing/pre-bootstrapped rows stay untouched and falsy,
+ *   preventing >100 truncation and preventing 2x double-counting of legacy unreads).
+ * - Stage "messages": reads <= MESSAGE_DELETE_BATCH_SIZE (15) messages per transaction,
+ *   skips rows already stamped `statsRecorded === true`, verifies parent domain/mailbox
+ *   still exist, updates daily rollups, increments `mailboxCounters` ONLY when
+ *   `counter?.backfillPending === true`, and atomically stamps `statsRecorded: true`.
+ * - Stage "finalize": paginates `mailboxCounters` (0 messages reads) and clears
+ *   `backfillPending: false` so subsequent live mutations apply deltas normally.
+ */
+export async function backfillStatsStep(
+  ctx: MutationCtx,
+  args: { stage?: BackfillStage; cursor: string | null },
+  nextRef: FunctionReference<
+    "mutation",
+    "internal",
+    { stage?: BackfillStage; cursor: string | null }
+  >
+): Promise<{ stage: string; processed: number; isDone: boolean }> {
+  const stage: BackfillStage = args.stage ?? "mailboxes";
+
+  if (stage === "mailboxes") {
+    const page = await ctx.db
+      .query("mailboxes")
+      .withIndex("by_creation_time")
+      .order("asc")
+      .paginate({ numItems: DELETE_BATCH_SIZE, cursor: args.cursor });
+
+    const now = Date.now();
+    for (const mb of page.page) {
+      const existing = await ctx.db
+        .query("mailboxCounters")
+        .withIndex("by_mailbox", (q) => q.eq("mailboxId", mb._id))
+        .first();
+      if (!existing) {
+        await ctx.db.insert("mailboxCounters", {
+          mailboxId: mb._id,
+          domainId: mb.domainId,
+          unreadInbox: 0,
+          unreadSpam: 0,
+          updatedAt: now,
+          backfillPending: true,
+        });
+      }
+    }
+
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, nextRef, {
+        stage: "mailboxes",
+        cursor: page.continueCursor,
+      });
+      return { stage: "mailboxes", processed: page.page.length, isDone: false };
+    }
+
+    await ctx.scheduler.runAfter(0, nextRef, {
+      stage: "messages",
+      cursor: null,
+    });
+    return { stage: "mailboxes", processed: page.page.length, isDone: false };
+  }
+
+  if (stage === "messages") {
+    const page = await ctx.db
+      .query("messages")
+      .withIndex("by_creation_time")
+      .order("asc")
+      .paginate({ numItems: MESSAGE_DELETE_BATCH_SIZE, cursor: args.cursor });
+
+    let processed = 0;
+    for (const msg of page.page) {
+      if (msg.statsRecorded === true) {
+        continue;
+      }
+
+      const domain = await ctx.db.get(msg.domainId);
+      if (!domain) {
+        await ctx.db.patch(msg._id, { statsRecorded: true });
+        continue;
+      }
+
+      const mailbox = await ctx.db.get(msg.mailboxId);
+      const hasMailbox = Boolean(mailbox);
+
+      await recordDailyMessageStat(ctx, msg, { includeMailbox: hasMailbox });
+      if (hasMailbox) {
+        const counter = await ctx.db
+          .query("mailboxCounters")
+          .withIndex("by_mailbox", (q) => q.eq("mailboxId", msg.mailboxId))
+          .first();
+        if (counter?.backfillPending === true) {
+          await incrementMailboxCounterForMessage(ctx, msg);
+        }
+      }
+      await ctx.db.patch(msg._id, { statsRecorded: true });
+      processed++;
+    }
+
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, nextRef, {
+        stage: "messages",
+        cursor: page.continueCursor,
+      });
+      return { stage: "messages", processed, isDone: false };
+    }
+
+    await ctx.scheduler.runAfter(0, nextRef, {
+      stage: "finalize",
+      cursor: null,
+    });
+    return { stage: "messages", processed, isDone: false };
+  }
+
+  // Stage "finalize": clear backfillPending on mailboxCounters (0 messages reads)
+  const page = await ctx.db
+    .query("mailboxCounters")
+    .withIndex("by_creation_time")
+    .order("asc")
+    .paginate({ numItems: DELETE_BATCH_SIZE, cursor: args.cursor });
+
+  let finalized = 0;
+  for (const counter of page.page) {
+    if (counter.backfillPending === true) {
+      await ctx.db.patch(counter._id, { backfillPending: false });
+      finalized++;
+    }
+  }
+
+  if (!page.isDone) {
+    await ctx.scheduler.runAfter(0, nextRef, {
+      stage: "finalize",
+      cursor: page.continueCursor,
+    });
+  }
+
+  return { stage: "finalize", processed: finalized, isDone: page.isDone };
+}

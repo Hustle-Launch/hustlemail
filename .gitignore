@@ -40,5 +40,12 @@ coverage/
 
 # Misc
 *.tsbuildinfo
+*.pem
+*.key
+*.p12
+*.pfx
+.clerk/
+playwright-report/
+test-results/
 apps/web/.env.vercel
 .vercel
