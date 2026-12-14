@@ -742,6 +742,15 @@ export function formatConvexError(
   if (/Message must be in trash to delete permanently/i.test(raw)) {
     return "Move this message to Trash before deleting it permanently.";
   }
+  if (/At least one message is required/i.test(raw)) {
+    return "Select at least one message first.";
+  }
+  if (/Batch size exceeds maximum of 10 messages for permanent deletion/i.test(raw)) {
+    return "Permanent deletion supports at most 10 messages per batch.";
+  }
+  if (/Batch size exceeds maximum/i.test(raw)) {
+    return "Bulk actions support at most 15 messages per batch.";
+  }
   if (/Alias mailboxes cannot send email/i.test(raw)) {
     return "Forwarding alias mailboxes cannot send email. Select a personal or shared mailbox.";
   }

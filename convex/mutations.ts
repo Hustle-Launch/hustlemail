@@ -29,6 +29,12 @@ import {
 } from "./lib/invitations";
 import {
   archiveMessageHandler,
+  bulkArchiveMessagesHandler,
+  bulkDeleteMessagesHandler,
+  bulkMarkAsReadHandler,
+  bulkRestoreMessagesHandler,
+  bulkTrashMessagesHandler,
+  bulkUnarchiveMessagesHandler,
   markAsSpamHandler,
   recordSentMessageHandler,
   restoreMessageHandler,
@@ -224,6 +230,67 @@ export const updateLabels = mutation({
   },
   handler: async (ctx, args) => {
     return await hardenedRemoveLegacyLabelsHandler(ctx, args);
+  },
+});
+
+export const bulkMarkAsRead = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    messageIds: v.array(v.id("messages")),
+    isRead: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    return await bulkMarkAsReadHandler(ctx, args);
+  },
+});
+
+export const bulkArchiveMessages = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    messageIds: v.array(v.id("messages")),
+  },
+  handler: async (ctx, args) => {
+    return await bulkArchiveMessagesHandler(ctx, args);
+  },
+});
+
+export const bulkUnarchiveMessages = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    messageIds: v.array(v.id("messages")),
+  },
+  handler: async (ctx, args) => {
+    return await bulkUnarchiveMessagesHandler(ctx, args);
+  },
+});
+
+export const bulkTrashMessages = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    messageIds: v.array(v.id("messages")),
+  },
+  handler: async (ctx, args) => {
+    return await bulkTrashMessagesHandler(ctx, args);
+  },
+});
+
+export const bulkRestoreMessages = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    messageIds: v.array(v.id("messages")),
+  },
+  handler: async (ctx, args) => {
+    return await bulkRestoreMessagesHandler(ctx, args);
+  },
+});
+
+export const bulkDeleteMessages = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    messageIds: v.array(v.id("messages")),
+  },
+  handler: async (ctx, args) => {
+    return await bulkDeleteMessagesHandler(ctx, args);
   },
 });
 

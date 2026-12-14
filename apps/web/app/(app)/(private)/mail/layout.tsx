@@ -8,25 +8,32 @@
 
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Menu, PenSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sidebar } from "@/components/mail/sidebar";
 import { CommandMenu } from "@/components/mail/command-menu";
 import { ShortcutHelpDialog } from "@/components/mail/shortcut-help-dialog";
+import { GoToLabelDialog } from "@/components/mail/go-to-label-dialog";
 import { LabelManagementDialogs } from "@/components/mail/label-management-dialogs";
 import {
   MailWorkspaceProvider,
   useMailWorkspace,
 } from "@/components/mail/mail-workspace-provider";
-import { useMailShortcuts } from "@/hooks/use-keyboard-shortcuts";
+import {
+  useMailShortcuts,
+  usePendingShortcutChord,
+} from "@/hooks/use-keyboard-shortcuts";
 import { buildMailRouteHref, getMailboxEmailAddress } from "@/lib/mail";
 
 function MailLayoutShell({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   const {
     convexEnabled,
+    isAuthenticated,
     selectedMailbox,
     selectedMailboxId,
     canCompose,
@@ -36,12 +43,34 @@ function MailLayoutShell({ children }: { children: React.ReactNode }) {
     setShortcutHelpOpen,
   } = useMailWorkspace();
 
+  const [goToLabelOpen, setGoToLabelOpen] = useState(false);
+  const pendingChord = usePendingShortcutChord();
+
   const toggleShortcutHelp = useCallback(() => {
     setShortcutHelpOpen(!shortcutHelpOpen);
   }, [shortcutHelpOpen, setShortcutHelpOpen]);
 
+  const handleGoToInbox = useCallback(() => {
+    router.push(buildMailRouteHref("/mail/inbox", selectedMailboxId));
+  }, [router, selectedMailboxId]);
+
+  const handleGoToSent = useCallback(() => {
+    router.push(buildMailRouteHref("/mail/sent", selectedMailboxId));
+  }, [router, selectedMailboxId]);
+
+  const canOpenGoToLabels =
+    convexEnabled && isAuthenticated && Boolean(selectedMailboxId);
+
+  const handleGoToLabels = useCallback(() => {
+    if (!canOpenGoToLabels) return;
+    setGoToLabelOpen(true);
+  }, [canOpenGoToLabels]);
+
   useMailShortcuts({
     onHelp: toggleShortcutHelp,
+    onGoToInbox: handleGoToInbox,
+    onGoToSent: handleGoToSent,
+    onGoToLabels: canOpenGoToLabels ? handleGoToLabels : undefined,
   });
 
   const closeNavButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -146,7 +175,44 @@ function MailLayoutShell({ children }: { children: React.ReactNode }) {
         open={shortcutHelpOpen}
         onOpenChange={setShortcutHelpOpen}
       />
-      {convexEnabled && <LabelManagementDialogs />}
+      {convexEnabled && (
+        <>
+          <GoToLabelDialog
+            open={goToLabelOpen}
+            onOpenChange={setGoToLabelOpen}
+          />
+          <LabelManagementDialogs />
+        </>
+      )}
+      {/* Persistently mounted polite live status for two-key go-to chord feedback (never a blocking overlay) */}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="shortcut-chord-status"
+        className={
+          pendingChord === "g"
+            ? "fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-lg border border-border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-lg backdrop-blur print:hidden"
+            : "sr-only"
+        }
+      >
+        {pendingChord === "g" && (
+          <>
+            <span className="font-medium text-muted-foreground">Go to:</span>
+            <span>
+              <kbd className="kbd">I</kbd> Inbox
+            </span>
+            <span>
+              <kbd className="kbd">S</kbd> Sent
+            </span>
+            {canOpenGoToLabels && (
+              <span>
+                <kbd className="kbd">L</kbd> Labels
+              </span>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

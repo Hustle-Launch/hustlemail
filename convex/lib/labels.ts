@@ -26,6 +26,7 @@ import {
 import {
   DEFAULT_MESSAGES_PAGE,
   DELETE_BATCH_SIZE,
+  MAX_BULK_MESSAGE_BATCH,
   MAX_LABEL_NAME_CHARS,
   MAX_LABELS_PER_MAILBOX,
   MAX_LABELS_PER_MESSAGE,
@@ -34,7 +35,11 @@ import {
   clampLimit,
   toMessageSummary,
 } from "./limits";
-import { resolveProGateSecret, verifyProGateToken } from "./pro_gate";
+import {
+  buildBulkLabelTargetId,
+  resolveProGateSecret,
+  verifyProGateToken,
+} from "./pro_gate";
 
 export const LABEL_COLORS = [
   "indigo",
@@ -612,6 +617,288 @@ export async function removeLabelFromMessageHandler(
   }
 
   return { success: true };
+}
+
+/**
+ * Deduplicates a bounded message ID array while validating raw length FIRST
+ * so duplicate-ID padding cannot bypass server batch limits.
+ */
+function validateAndDedupeBulkLabelMessageIds(
+  rawMessageIds: readonly Id<"messages">[]
+): Id<"messages">[] {
+  if (rawMessageIds.length === 0) {
+    throw new Error("At least one message is required");
+  }
+  if (rawMessageIds.length > MAX_BULK_MESSAGE_BATCH) {
+    throw new Error(
+      `Batch size exceeds maximum of ${MAX_BULK_MESSAGE_BATCH} messages`
+    );
+  }
+  const seen = new Set<string>();
+  const unique: Id<"messages">[] = [];
+  for (const id of rawMessageIds) {
+    const key = String(id);
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(id);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Pro-gated bulk label application onto up to MAX_BULK_MESSAGE_BATCH (15) messages.
+ * - Enforces `requireMailboxAccess(ctx, mailboxId, "member")` and blocks alias mailboxes.
+ * - Validates raw batch size BEFORE deduplicating.
+ * - Verifies HMAC `proGateToken` bound to collision-proof `buildBulkLabelTargetId(labelId, uniqueIds)`.
+ * - Atomically verifies label + EVERY message's `(mailboxId, domainId)` ownership AND all
+ *   `MAX_LABELS_PER_MESSAGE` (20) caps (using a batch-shared dead-label cache) BEFORE ANY WRITES.
+ */
+export async function bulkApplyLabelToMessagesHandler(
+  ctx: MutationCtx,
+  args: {
+    mailboxId: Id<"mailboxes">;
+    messageIds: Id<"messages">[];
+    labelId: Id<"labels">;
+    proGateToken: string;
+  },
+  deps?: ProGateDeps
+): Promise<{
+  success: true;
+  appliedCount: number;
+  alreadyAppliedCount: number;
+}> {
+  const { identity, mailbox } = await requireMailboxAccess(
+    ctx,
+    args.mailboxId,
+    "member"
+  );
+
+  if (mailbox.type === "alias") {
+    throw new Error("Alias mailboxes cannot manage labels");
+  }
+
+  const uniqueMessageIds = validateAndDedupeBulkLabelMessageIds(
+    args.messageIds
+  );
+
+  const gateCheck = await verifyProGateToken({
+    secret: resolveSecret(deps),
+    token: args.proGateToken,
+    payload: {
+      userId: identity.subject,
+      mailboxId: String(args.mailboxId),
+      action: "labels:bulkApply",
+      targetId: buildBulkLabelTargetId(
+        String(args.labelId),
+        uniqueMessageIds.map((id) => String(id))
+      ),
+    },
+    nowMs: deps?.nowMs,
+  });
+  if (!gateCheck.ok) {
+    throw new Error(`Unauthorized: ${gateCheck.reason}`);
+  }
+
+  const [label, ...loadedMessages] = await Promise.all([
+    ctx.db.get(args.labelId),
+    ...uniqueMessageIds.map((id) => ctx.db.get(id)),
+  ]);
+
+  if (
+    !label ||
+    label.mailboxId !== args.mailboxId ||
+    label.domainId !== mailbox.domainId
+  ) {
+    throw new Error("Unauthorized: Label not found or access denied");
+  }
+
+  const messages: Doc<"messages">[] = [];
+  for (const msg of loadedMessages) {
+    if (
+      !msg ||
+      msg.mailboxId !== args.mailboxId ||
+      msg.domainId !== mailbox.domainId
+    ) {
+      throw new Error("Unauthorized: Message not found or access denied");
+    }
+    messages.push(msg);
+  }
+
+  // Phase 1 (read-only): pre-check MAX_LABELS_PER_MESSAGE across ALL messages needing the label
+  // BEFORE ANY WRITES (including stale join-row repairs), sharing a dead-label lookup cache.
+  const liveLabelCache = new Map<string, boolean>();
+  liveLabelCache.set(String(label._id), true);
+
+  const isLabelLiveForMailbox = async (
+    candidateId: Id<"labels">
+  ): Promise<boolean> => {
+    const key = String(candidateId);
+    const cached = liveLabelCache.get(key);
+    if (cached !== undefined) return cached;
+    const doc = await ctx.db.get(candidateId);
+    const live = Boolean(
+      doc &&
+        doc.mailboxId === args.mailboxId &&
+        doc.domainId === mailbox.domainId
+    );
+    liveLabelCache.set(key, live);
+    return live;
+  };
+
+  const plannedWrites: Array<{
+    message: Doc<"messages">;
+    alreadyApplied: boolean;
+    nextLabelIds?: Id<"labels">[];
+  }> = [];
+
+  for (const message of messages) {
+    const existingIds = message.labelIds ?? [];
+    if (existingIds.includes(label._id)) {
+      plannedWrites.push({ message, alreadyApplied: true });
+      continue;
+    }
+
+    let liveIds: Id<"labels">[] = [...existingIds];
+    if (liveIds.length >= MAX_LABELS_PER_MESSAGE) {
+      const checked = await Promise.all(
+        liveIds.slice(0, MAX_LABELS_PER_MESSAGE).map(async (id) => {
+          return (await isLabelLiveForMailbox(id)) ? id : null;
+        })
+      );
+      liveIds = checked.filter((id): id is Id<"labels"> => id !== null);
+      if (liveIds.length >= MAX_LABELS_PER_MESSAGE) {
+        throw new Error(
+          `Message label limit reached (maximum ${MAX_LABELS_PER_MESSAGE} per message)`
+        );
+      }
+    }
+
+    plannedWrites.push({
+      message,
+      alreadyApplied: false,
+      nextLabelIds: [...liveIds, label._id],
+    });
+  }
+
+  // Phase 2 (writes): all ownership & cap invariants verified; apply patches & sync join rows
+  let appliedCount = 0;
+  let alreadyAppliedCount = 0;
+
+  for (const item of plannedWrites) {
+    const { message, alreadyApplied, nextLabelIds } = item;
+    const existingJoin = await ctx.db
+      .query("messageLabels")
+      .withIndex("by_message_label", (q) =>
+        q.eq("messageId", message._id).eq("labelId", label._id)
+      )
+      .first();
+
+    if (alreadyApplied) {
+      alreadyAppliedCount++;
+      if (!existingJoin) {
+        await ctx.db.insert("messageLabels", {
+          domainId: message.domainId,
+          mailboxId: message.mailboxId,
+          labelId: label._id,
+          messageId: message._id,
+          isTrashed: message.isTrashed,
+          receivedAt: message.receivedAt,
+        });
+      } else if (existingJoin.isTrashed !== message.isTrashed) {
+        await ctx.db.patch(existingJoin._id, { isTrashed: message.isTrashed });
+      }
+      continue;
+    }
+
+    await ctx.db.patch(message._id, { labelIds: nextLabelIds! });
+    if (!existingJoin) {
+      await ctx.db.insert("messageLabels", {
+        domainId: message.domainId,
+        mailboxId: message.mailboxId,
+        labelId: label._id,
+        messageId: message._id,
+        isTrashed: message.isTrashed,
+        receivedAt: message.receivedAt,
+      });
+    } else if (existingJoin.isTrashed !== message.isTrashed) {
+      await ctx.db.patch(existingJoin._id, { isTrashed: message.isTrashed });
+    }
+    appliedCount++;
+  }
+
+  return { success: true, appliedCount, alreadyAppliedCount };
+}
+
+/**
+ * Downgrade-safe bulk removal of a label from up to MAX_BULK_MESSAGE_BATCH (15) messages.
+ * - Enforces `requireMailboxAccess(ctx, mailboxId, "member")` and raw batch bounds BEFORE deduplicating.
+ * - Atomically verifies EVERY message's `(mailboxId, domainId)` BEFORE any writes.
+ * - Does not require the parent `labels` doc to exist (safe during downgrade or mid-purge cleanup).
+ */
+export async function bulkRemoveLabelFromMessagesHandler(
+  ctx: MutationCtx,
+  args: {
+    mailboxId: Id<"mailboxes">;
+    messageIds: Id<"messages">[];
+    labelId: Id<"labels">;
+  }
+): Promise<{ success: true; removedCount: number }> {
+  const { mailbox } = await requireMailboxAccess(
+    ctx,
+    args.mailboxId,
+    "member"
+  );
+
+  const uniqueMessageIds = validateAndDedupeBulkLabelMessageIds(
+    args.messageIds
+  );
+
+  const loadedMessages = await Promise.all(
+    uniqueMessageIds.map((id) => ctx.db.get(id))
+  );
+
+  const messages: Doc<"messages">[] = [];
+  for (const msg of loadedMessages) {
+    if (
+      !msg ||
+      msg.mailboxId !== args.mailboxId ||
+      msg.domainId !== mailbox.domainId
+    ) {
+      throw new Error("Unauthorized: Message not found or access denied");
+    }
+    messages.push(msg);
+  }
+
+  let removedCount = 0;
+  for (const message of messages) {
+    const existingIds = message.labelIds ?? [];
+    let hadLabel = false;
+
+    if (existingIds.includes(args.labelId)) {
+      const nextIds = existingIds.filter((id) => id !== args.labelId);
+      await ctx.db.patch(message._id, { labelIds: nextIds });
+      hadLabel = true;
+    }
+
+    const joinRows = await ctx.db
+      .query("messageLabels")
+      .withIndex("by_message_label", (q) =>
+        q.eq("messageId", message._id).eq("labelId", args.labelId)
+      )
+      .take(10);
+
+    for (const row of joinRows) {
+      await ctx.db.delete(row._id);
+      hadLabel = true;
+    }
+
+    if (hadLabel) {
+      removedCount++;
+    }
+  }
+
+  return { success: true, removedCount };
 }
 
 /**

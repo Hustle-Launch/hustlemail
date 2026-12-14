@@ -8,6 +8,8 @@ import { mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
   applyLabelToMessageHandler,
+  bulkApplyLabelToMessagesHandler,
+  bulkRemoveLabelFromMessagesHandler,
   createLabelHandler,
   getLabelHandler,
   listLabelsByMailboxHandler,
@@ -115,5 +117,28 @@ export const removeFromMessage = mutation({
   },
   handler: async (ctx, args) => {
     return await removeLabelFromMessageHandler(ctx, args);
+  },
+});
+
+export const bulkApplyToMessages = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    messageIds: v.array(v.id("messages")),
+    labelId: v.id("labels"),
+    proGateToken: v.string(),
+  },
+  handler: async (ctx, args) => {
+    return await bulkApplyLabelToMessagesHandler(ctx, args);
+  },
+});
+
+export const bulkRemoveFromMessages = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    messageIds: v.array(v.id("messages")),
+    labelId: v.id("labels"),
+  },
+  handler: async (ctx, args) => {
+    return await bulkRemoveLabelFromMessagesHandler(ctx, args);
   },
 });

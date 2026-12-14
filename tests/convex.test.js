@@ -15,6 +15,8 @@ import {
   resolveMailboxAccess,
 } from "../convex/lib/auth";
 import {
+  MAX_BULK_DELETE_BATCH,
+  MAX_BULK_MESSAGE_BATCH,
   MAX_THREAD_MESSAGES,
   MAX_UNREAD_SCAN,
   MESSAGE_DELETE_BATCH_SIZE,
@@ -59,6 +61,7 @@ import {
   validateAttachmentPolicy as webValidateAttachmentPolicy,
 } from "../apps/web/lib/attachments";
 import {
+  applyBulkMessageCounterDelta,
   applyDailySpamDelta,
   applyMessageCounterDelta,
   mergeTopSenderDomain,
@@ -79,6 +82,12 @@ import {
 } from "../convex/lib/queries";
 import {
   archiveMessageHandler,
+  bulkArchiveMessagesHandler,
+  bulkDeleteMessagesHandler,
+  bulkMarkAsReadHandler,
+  bulkRestoreMessagesHandler,
+  bulkTrashMessagesHandler,
+  bulkUnarchiveMessagesHandler,
   createInboundMessageHandler,
   markAsSpamHandler,
   recordSentMessageHandler,
@@ -88,17 +97,21 @@ import {
 } from "../convex/lib/messages";
 import {
   PRO_GATE_TOKEN_TTL_MS,
+  buildBulkLabelTargetId,
   resolveProGateSecret,
   signProGateToken,
   verifyProGateToken,
 } from "../convex/lib/pro_gate";
 import {
+  buildBulkLabelTargetId as webBuildBulkLabelTargetId,
   resolveProGateSecret as webResolveProGateSecret,
   signProGateToken as webSignProGateToken,
   verifyProGateToken as webVerifyProGateToken,
 } from "../apps/web/lib/pro-gate";
 import {
   applyLabelToMessageHandler,
+  bulkApplyLabelToMessagesHandler,
+  bulkRemoveLabelFromMessagesHandler,
   createLabelHandler,
   deleteMessageLabelsForMessage,
   getLabelHandler,
@@ -8107,5 +8120,484 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(domCtx.tables.get("inboxRules")).toHaveLength(0);
     expect(domCtx.tables.get("labels")).toHaveLength(0);
     expect(domCtx.tables.get("mailboxes")).toHaveLength(0);
+  });
+
+  test("Bulk triage mutations: bounded batches, duplicate-ID padding block, atomic cross-mailbox/cross-tenant rejection, folder guards, counter deltas & backfillPending, and refcounted bulkDelete", async () => {
+    const now = Date.UTC(2026, 11, 14, 21, 0, 0);
+    const ownerIdentity = { subject: "clerk_owner", email: "owner@acme.test", emailVerified: true };
+    const readonlyIdentity = { subject: "clerk_ro", email: "ro@acme.test", emailVerified: true };
+    const outsiderIdentity = { subject: "clerk_evil", email: "evil@other.test", emailVerified: true };
+
+    const makeMsg = (id, overrides = {}) => ({
+      _id: id,
+      domainId: "domains_1",
+      mailboxId: "mailboxes_1",
+      messageId: `<${id}@acme.test>`,
+      from: { address: "sender@partner.test" },
+      to: [{ address: "support@acme.test" }],
+      subject: `Subject ${id}`,
+      snippet: "Body",
+      attachments: [],
+      labels: [],
+      labelIds: [],
+      isRead: false,
+      isStarred: false,
+      isArchived: false,
+      isDraft: false,
+      isSent: false,
+      isSpam: false,
+      isTrashed: false,
+      date: now,
+      receivedAt: now,
+      statsRecorded: true,
+      ...overrides,
+    });
+
+    const ctx = createFakeCtx(
+      {
+        domains: [
+          { _id: "domains_1", name: "acme.test", ownerId: "clerk_owner", status: "active" },
+          { _id: "domains_2", name: "other.test", ownerId: "clerk_evil", status: "active" },
+        ],
+        mailboxes: [
+          { _id: "mailboxes_1", domainId: "domains_1", name: "support", type: "shared", createdAt: now },
+          { _id: "mailboxes_2", domainId: "domains_1", name: "sales", type: "personal", createdAt: now },
+          { _id: "mailboxes_other", domainId: "domains_2", name: "info", type: "personal", createdAt: now },
+        ],
+        users: [
+          { _id: "users_ro", clerkId: "clerk_ro", email: "ro@acme.test", name: "RO", createdAt: now },
+        ],
+        mailboxAccess: [
+          { _id: "ma_ro", userId: "users_ro", mailboxId: "mailboxes_1", role: "readonly", createdAt: now },
+        ],
+        messages: [
+          makeMsg("m_1"),
+          makeMsg("m_2"),
+          makeMsg("m_3", { isRead: true }),
+          makeMsg("m_sent", { isSent: true, isRead: true }),
+          makeMsg("m_spam", { isSpam: true, isRead: false }),
+          makeMsg("m_trashed_1", {
+            isTrashed: true,
+            isRead: true,
+            attachments: [
+              { filename: "shared-batch.pdf", contentType: "application/pdf", size: 100, storageId: "storage_batch_shared" },
+              { filename: "shared-outside.pdf", contentType: "application/pdf", size: 100, storageId: "storage_keep" },
+            ],
+          }),
+          makeMsg("m_trashed_2", {
+            isTrashed: true,
+            isRead: true,
+            attachments: [
+              { filename: "shared-batch.pdf", contentType: "application/pdf", size: 100, storageId: "storage_batch_shared" },
+              { filename: "only-2.pdf", contentType: "application/pdf", size: 100, storageId: "storage_only_2" },
+            ],
+          }),
+          makeMsg("m_mb2", { mailboxId: "mailboxes_2" }),
+          makeMsg("m_other_tenant", { domainId: "domains_2", mailboxId: "mailboxes_other" }),
+          makeMsg("m_bad_domain", { domainId: "domains_2", mailboxId: "mailboxes_1" }),
+        ],
+        storedAttachments: [
+          { _id: "sa_1", domainId: "domains_1", mailboxId: "mailboxes_1", messageId: "m_trashed_1", storageId: "storage_batch_shared", direction: "inbound", filename: "shared-batch.pdf", contentType: "application/pdf", size: 100, status: "attached", createdAt: now },
+          { _id: "sa_2", domainId: "domains_1", mailboxId: "mailboxes_1", messageId: "m_trashed_2", storageId: "storage_batch_shared", direction: "inbound", filename: "shared-batch.pdf", contentType: "application/pdf", size: 100, status: "attached", createdAt: now },
+          { _id: "sa_3", domainId: "domains_1", mailboxId: "mailboxes_1", messageId: "m_trashed_1", storageId: "storage_keep", direction: "inbound", filename: "shared-outside.pdf", contentType: "application/pdf", size: 100, status: "attached", createdAt: now },
+          { _id: "sa_keep", domainId: "domains_1", mailboxId: "mailboxes_1", messageId: "m_1", storageId: "storage_keep", direction: "inbound", filename: "shared-outside.pdf", contentType: "application/pdf", size: 100, status: "attached", createdAt: now },
+        ],
+        messageLabels: [
+          { _id: "ml_1", domainId: "domains_1", mailboxId: "mailboxes_1", labelId: "lbl_1", messageId: "m_1", isTrashed: false, receivedAt: now },
+          { _id: "ml_t1", domainId: "domains_1", mailboxId: "mailboxes_1", labelId: "lbl_1", messageId: "m_trashed_1", isTrashed: true, receivedAt: now },
+        ],
+        mailboxCounters: [
+          { _id: "mc_1", mailboxId: "mailboxes_1", domainId: "domains_1", unreadInbox: 2, unreadSpam: 1, updatedAt: now },
+        ],
+      },
+      ownerIdentity,
+      {
+        storage_batch_shared: { size: 100, contentType: "application/pdf" },
+        storage_keep: { size: 100, contentType: "application/pdf" },
+        storage_only_2: { size: 100, contentType: "application/pdf" },
+      }
+    );
+    const asIdentity = (id) => ({
+      ...ctx,
+      auth: { getUserIdentity: async () => id },
+    });
+
+    // 1. Batch bounds (empty, > 15, duplicate-ID padding attack on both 15 and 10 caps)
+    expect(MAX_BULK_MESSAGE_BATCH).toBe(15);
+    expect(MAX_BULK_DELETE_BATCH).toBe(10);
+
+    await expect(
+      bulkMarkAsReadHandler(ctx, { mailboxId: "mailboxes_1", messageIds: [], isRead: true })
+    ).rejects.toThrow(/At least one message is required/i);
+
+    const padded16 = Array.from({ length: 16 }, () => "m_1");
+    await expect(
+      bulkMarkAsReadHandler(ctx, { mailboxId: "mailboxes_1", messageIds: padded16, isRead: true })
+    ).rejects.toThrow(/Batch size exceeds maximum of 15 messages/i);
+
+    const padded11Delete = Array.from({ length: 11 }, () => "m_trashed_1");
+    await expect(
+      bulkDeleteMessagesHandler(ctx, { mailboxId: "mailboxes_1", messageIds: padded11Delete })
+    ).rejects.toThrow(/Batch size exceeds maximum of 10 messages for permanent deletion/i);
+
+    // 2. Auth & RBAC: unauth, readonly, outsider rejected
+    await expect(
+      bulkMarkAsReadHandler(asIdentity(null), { mailboxId: "mailboxes_1", messageIds: ["m_1"], isRead: true })
+    ).rejects.toThrow(/Unauthorized/i);
+
+    await expect(
+      bulkArchiveMessagesHandler(asIdentity(readonlyIdentity), { mailboxId: "mailboxes_1", messageIds: ["m_1"] })
+    ).rejects.toThrow(/Member access required/i);
+
+    await expect(
+      bulkTrashMessagesHandler(asIdentity(outsiderIdentity), { mailboxId: "mailboxes_1", messageIds: ["m_1"] })
+    ).rejects.toThrow(/Unauthorized/i);
+
+    // 3. Atomic cross-mailbox, cross-tenant, domainId mismatch, and missing ID rejection (ZERO partial writes!)
+    for (const badId of ["m_mb2", "m_other_tenant", "m_bad_domain", "m_nonexistent"]) {
+      await expect(
+        bulkMarkAsReadHandler(ctx, {
+          mailboxId: "mailboxes_1",
+          messageIds: ["m_1", badId],
+          isRead: true,
+        })
+      ).rejects.toThrow(/Unauthorized: Message not found or access denied/i);
+      expect((await ctx.db.get("m_1")).isRead).toBe(false); // Atomic: m_1 untouched!
+    }
+
+    // 4. bulkMarkAsRead: deduplicates valid batch, updates O(1) mailboxCounters accurately
+    const readRes = await bulkMarkAsReadHandler(ctx, {
+      mailboxId: "mailboxes_1",
+      messageIds: ["m_1", "m_1", "m_3"],
+      isRead: true,
+    });
+    expect(readRes).toEqual({ success: true, updatedCount: 1, skippedCount: 1 });
+    expect((await ctx.db.get("m_1")).isRead).toBe(true);
+    expect((await ctx.db.get("mc_1")).unreadInbox).toBe(1);
+
+    const unreadRes = await bulkMarkAsReadHandler(ctx, {
+      mailboxId: "mailboxes_1",
+      messageIds: ["m_1", "m_2"],
+      isRead: false,
+    });
+    expect(unreadRes).toEqual({ success: true, updatedCount: 1, skippedCount: 1 });
+    expect((await ctx.db.get("mc_1")).unreadInbox).toBe(2);
+
+    // 5. bulkArchiveMessages / bulkUnarchiveMessages: folder guards, mixed batch safety, idempotent no-op
+    await expect(
+      bulkArchiveMessagesHandler(ctx, { mailboxId: "mailboxes_1", messageIds: ["m_sent"] })
+    ).rejects.toThrow(/Sent messages cannot be archived/i);
+    await expect(
+      bulkArchiveMessagesHandler(ctx, { mailboxId: "mailboxes_1", messageIds: ["m_trashed_1"] })
+    ).rejects.toThrow(/Restore message from Trash before archiving/i);
+    await expect(
+      bulkArchiveMessagesHandler(ctx, { mailboxId: "mailboxes_1", messageIds: ["m_spam"] })
+    ).rejects.toThrow(/Mark message as not spam before archiving/i);
+
+    // Mixed batch [m_1, m_sent] archives m_1 and skips m_sent without corrupting m_sent.isArchived
+    const mixedArchive = await bulkArchiveMessagesHandler(ctx, {
+      mailboxId: "mailboxes_1",
+      messageIds: ["m_1", "m_sent"],
+    });
+    expect(mixedArchive).toEqual({ success: true, updatedCount: 1, skippedCount: 1 });
+    expect((await ctx.db.get("m_1")).isArchived).toBe(true);
+    expect((await ctx.db.get("m_sent")).isArchived).toBe(false);
+    expect((await ctx.db.get("mc_1")).unreadInbox).toBe(1);
+
+    // Already-archived batch is an idempotent no-op (does NOT throw!)
+    expect(
+      await bulkArchiveMessagesHandler(ctx, { mailboxId: "mailboxes_1", messageIds: ["m_1"] })
+    ).toEqual({ success: true, updatedCount: 0, skippedCount: 1 });
+
+    // Unarchive rejects all-trashed, restores archived message & updates unreadInbox
+    await expect(
+      bulkUnarchiveMessagesHandler(ctx, { mailboxId: "mailboxes_1", messageIds: ["m_trashed_1"] })
+    ).rejects.toThrow(/Restore message from Trash first/i);
+    const unarchiveRes = await bulkUnarchiveMessagesHandler(ctx, {
+      mailboxId: "mailboxes_1",
+      messageIds: ["m_1", "m_2"],
+    });
+    expect(unarchiveRes).toEqual({ success: true, updatedCount: 1, skippedCount: 1 });
+    expect((await ctx.db.get("m_1")).isArchived).toBe(false);
+    expect((await ctx.db.get("mc_1")).unreadInbox).toBe(2);
+
+    // 6. bulkTrashMessages & bulkRestoreMessages sync messageLabels.isTrashed & unread counters
+    const trashRes = await bulkTrashMessagesHandler(ctx, {
+      mailboxId: "mailboxes_1",
+      messageIds: ["m_1", "m_spam"],
+    });
+    expect(trashRes).toEqual({ success: true, updatedCount: 2, skippedCount: 0 });
+    expect((await ctx.db.get("ml_1")).isTrashed).toBe(true);
+    expect((await ctx.db.get("mc_1")).unreadInbox).toBe(1);
+    expect((await ctx.db.get("mc_1")).unreadSpam).toBe(0);
+
+    const restoreRes = await bulkRestoreMessagesHandler(ctx, {
+      mailboxId: "mailboxes_1",
+      messageIds: ["m_1", "m_spam"],
+    });
+    expect(restoreRes).toEqual({ success: true, updatedCount: 2, skippedCount: 0 });
+    expect((await ctx.db.get("ml_1")).isTrashed).toBe(false);
+    expect((await ctx.db.get("mc_1")).unreadInbox).toBe(2);
+    expect((await ctx.db.get("mc_1")).unreadSpam).toBe(1);
+
+    // 7. bulkDeleteMessages: atomic reject if ANY message is not trashed; batch-first refcounted storage cleanup
+    await expect(
+      bulkDeleteMessagesHandler(ctx, {
+        mailboxId: "mailboxes_1",
+        messageIds: ["m_trashed_1", "m_1"],
+      })
+    ).rejects.toThrow(/Message must be in trash to delete permanently/i);
+    expect(await ctx.db.get("m_trashed_1")).not.toBeNull(); // Atomic: m_trashed_1 untouched!
+
+    const delRes = await bulkDeleteMessagesHandler(ctx, {
+      mailboxId: "mailboxes_1",
+      messageIds: ["m_trashed_1", "m_trashed_2"],
+    });
+    expect(delRes).toEqual({ success: true, deletedCount: 2 });
+    expect(await ctx.db.get("m_trashed_1")).toBeNull();
+    expect(await ctx.db.get("m_trashed_2")).toBeNull();
+    expect(await ctx.db.get("ml_t1")).toBeNull();
+    // storage_batch_shared (shared ONLY between m_trashed_1 & m_trashed_2) AND storage_only_2 MUST be deleted;
+    // storage_keep (still referenced by m_1 / sa_keep) MUST be preserved!
+    expect(ctx.deletedStorageIds).toContain("storage_batch_shared");
+    expect(ctx.deletedStorageIds).toContain("storage_only_2");
+    expect(ctx.deletedStorageIds).not.toContain("storage_keep");
+
+    // 8. applyBulkMessageCounterDelta zero-delta short-circuit (zero legacy bootstrap!) & backfillPending mixed statsRecorded
+    const legacyCtx = createFakeCtx(
+      {
+        domains: [{ _id: "domains_leg", name: "leg.test", ownerId: "clerk_owner", status: "active" }],
+        mailboxes: [{ _id: "mailboxes_leg", domainId: "domains_leg", name: "a", type: "personal", createdAt: now }],
+        messages: [makeMsg("m_leg_t", { domainId: "domains_leg", mailboxId: "mailboxes_leg", isTrashed: true, isRead: true })],
+        storedAttachments: [],
+        messageLabels: [],
+        mailboxCounters: [],
+      },
+      ownerIdentity
+    );
+    await bulkDeleteMessagesHandler(legacyCtx, { mailboxId: "mailboxes_leg", messageIds: ["m_leg_t"] });
+    // Because trashed message deletion has 0 unread delta, mailboxCounters MUST NOT be bootstrapped!
+    expect(legacyCtx.tables.get("mailboxCounters")).toHaveLength(0);
+
+    const bfCtx = createFakeCtx({
+      mailboxCounters: [
+        { _id: "mc_bf", mailboxId: "mailboxes_bf", domainId: "domains_bf", unreadInbox: 5, unreadSpam: 0, backfillPending: true, updatedAt: now },
+      ],
+    });
+    const recMsg = makeMsg("m_rec", { domainId: "domains_bf", mailboxId: "mailboxes_bf", isRead: false, statsRecorded: true });
+    const unrecMsg = makeMsg("m_unrec", { domainId: "domains_bf", mailboxId: "mailboxes_bf", isRead: false, statsRecorded: false });
+    await applyBulkMessageCounterDelta(bfCtx, "mailboxes_bf", "domains_bf", [
+      { before: recMsg, after: { ...recMsg, isRead: true } },
+      { before: unrecMsg, after: { ...unrecMsg, isRead: true } },
+    ]);
+    // Only statsRecorded === true message decrements unreadInbox (5 -> 4), unrecorded deferred cleanly!
+    expect((await bfCtx.db.get("mc_bf")).unreadInbox).toBe(4);
+  });
+
+  test("Bulk custom labels: JSON canonical Pro-gate parity & delimiter-collision defense, atomic 20-label cap & dead-label pruning, cross-mailbox isolation, and downgrade-safe bulkRemove", async () => {
+    const secret = "test-bulk-label-pro-secret";
+    const now = Date.UTC(2026, 11, 14, 22, 0, 0);
+    const ownerIdentity = { subject: "clerk_owner", email: "owner@acme.test", emailVerified: true };
+    const deps = { proGateSecret: secret, nowMs: now };
+
+    // 1. Cross-runtime parity + order-insensitivity + delimiter-collision resistance
+    const canonicalA = buildBulkLabelTargetId(" lbl_1 ", ["m_2", "m_1", "m_2"]);
+    const canonicalB = webBuildBulkLabelTargetId("lbl_1", ["m_1", " m_2 "]);
+    expect(canonicalA).toBe(canonicalB);
+    expect(canonicalA).toBe(JSON.stringify(["lbl_1", ["m_1", "m_2"]]));
+    expect(buildBulkLabelTargetId("a:b", ["c"])).not.toBe(buildBulkLabelTargetId("a", ["b:c"]));
+    expect(buildBulkLabelTargetId("lbl", ["b,c"])).not.toBe(buildBulkLabelTargetId("lbl", ["b", "c"]));
+
+    const webToken = await webSignProGateToken({
+      secret,
+      nowMs: now,
+      payload: {
+        userId: "clerk_owner",
+        mailboxId: "mailboxes_1",
+        action: "labels:bulkApply",
+        targetId: canonicalB,
+      },
+    });
+    const convexVerify = await verifyProGateToken({
+      secret,
+      nowMs: now + 5000,
+      token: webToken,
+      payload: {
+        userId: "clerk_owner",
+        mailboxId: "mailboxes_1",
+        action: "labels:bulkApply",
+        targetId: canonicalA,
+      },
+    });
+    expect(convexVerify).toEqual({ ok: true });
+
+    // Build 20 live labels on mailboxes_1 to test atomic cap + dead-label pruning
+    const liveLabels = Array.from({ length: 20 }, (_, i) => ({
+      _id: `lbl_${i + 1}`,
+      domainId: "domains_1",
+      mailboxId: "mailboxes_1",
+      name: `Label ${i + 1}`,
+      normalizedName: `label ${i + 1}`,
+      color: "indigo",
+      createdAt: now + i,
+      updatedAt: now + i,
+    }));
+
+    const ctx = createFakeCtx(
+      {
+        domains: [
+          { _id: "domains_1", name: "acme.test", ownerId: "clerk_owner", status: "active" },
+          { _id: "domains_2", name: "other.test", ownerId: "clerk_owner", status: "active" },
+        ],
+        mailboxes: [
+          { _id: "mailboxes_1", domainId: "domains_1", name: "support", type: "shared", createdAt: now },
+          { _id: "mailboxes_2", domainId: "domains_1", name: "sales", type: "personal", createdAt: now },
+          { _id: "mailboxes_alias", domainId: "domains_1", name: "fwd", type: "alias", forwardTo: ["a@b.test"], createdAt: now },
+        ],
+        users: [],
+        mailboxAccess: [],
+        labels: [
+          ...liveLabels,
+          { _id: "lbl_target", domainId: "domains_1", mailboxId: "mailboxes_1", name: "Target", normalizedName: "target", color: "emerald", createdAt: now, updatedAt: now },
+          { _id: "lbl_mb2", domainId: "domains_1", mailboxId: "mailboxes_2", name: "Foreign", normalizedName: "foreign", color: "rose", createdAt: now, updatedAt: now },
+        ],
+        messages: [
+          { _id: "m_1", domainId: "domains_1", mailboxId: "mailboxes_1", messageId: "<1>", from: { address: "a@b.test" }, to: [{ address: "support@acme.test" }], subject: "1", snippet: "", attachments: [], labels: [], labelIds: [], isRead: false, isStarred: false, isArchived: false, isDraft: false, isSent: false, isSpam: false, isTrashed: false, date: now, receivedAt: now },
+          { _id: "m_2", domainId: "domains_1", mailboxId: "mailboxes_1", messageId: "<2>", from: { address: "a@b.test" }, to: [{ address: "support@acme.test" }], subject: "2", snippet: "", attachments: [], labels: [], labelIds: ["lbl_target"], isRead: false, isStarred: false, isArchived: false, isDraft: false, isSent: false, isSpam: false, isTrashed: false, date: now, receivedAt: now },
+          { _id: "m_prunable", domainId: "domains_1", mailboxId: "mailboxes_1", messageId: "<p>", from: { address: "a@b.test" }, to: [{ address: "support@acme.test" }], subject: "Prunable", snippet: "", attachments: [], labels: [], labelIds: [...liveLabels.slice(0, 19).map((l) => l._id), "lbl_deleted_dead"], isRead: false, isStarred: false, isArchived: false, isDraft: false, isSent: false, isSpam: false, isTrashed: false, date: now, receivedAt: now },
+          { _id: "m_full_20", domainId: "domains_1", mailboxId: "mailboxes_1", messageId: "<f>", from: { address: "a@b.test" }, to: [{ address: "support@acme.test" }], subject: "Full", snippet: "", attachments: [], labels: [], labelIds: liveLabels.map((l) => l._id), isRead: false, isStarred: false, isArchived: false, isDraft: false, isSent: false, isSpam: false, isTrashed: false, date: now, receivedAt: now },
+          { _id: "m_mb2", domainId: "domains_1", mailboxId: "mailboxes_2", messageId: "<mb2>", from: { address: "a@b.test" }, to: [{ address: "sales@acme.test" }], subject: "MB2", snippet: "", attachments: [], labels: [], labelIds: ["lbl_target"], isRead: false, isStarred: false, isArchived: false, isDraft: false, isSent: false, isSpam: false, isTrashed: false, date: now, receivedAt: now },
+          { _id: "m_wrong_domain", domainId: "domains_2", mailboxId: "mailboxes_1", messageId: "<wd>", from: { address: "a@b.test" }, to: [{ address: "support@acme.test" }], subject: "WD", snippet: "", attachments: [], labels: [], labelIds: ["lbl_target"], isRead: false, isStarred: false, isArchived: false, isDraft: false, isSent: false, isSpam: false, isTrashed: false, date: now, receivedAt: now },
+        ],
+        messageLabels: [
+          // Stale isTrashed on m_2 to verify atomic cap failure does NOT mutate m_2's join row either!
+          { _id: "ml_stale_m2", domainId: "domains_1", mailboxId: "mailboxes_1", labelId: "lbl_target", messageId: "m_2", isTrashed: true, receivedAt: now },
+        ],
+      },
+      ownerIdentity
+    );
+
+    const signBulk = (mailboxId, labelId, messageIds) =>
+      signProGateToken({
+        secret,
+        nowMs: now,
+        payload: {
+          userId: "clerk_owner",
+          mailboxId,
+          action: "labels:bulkApply",
+          targetId: buildBulkLabelTargetId(labelId, messageIds),
+        },
+      });
+
+    // 2. Alias rejection, raw-length padding rejection, wrong-token rejection, cross-mailbox label & message rejection
+    await expect(
+      bulkApplyLabelToMessagesHandler(
+        ctx,
+        { mailboxId: "mailboxes_alias", messageIds: ["m_1"], labelId: "lbl_target", proGateToken: await signBulk("mailboxes_alias", "lbl_target", ["m_1"]) },
+        deps
+      )
+    ).rejects.toThrow(/Alias mailboxes cannot manage labels/i);
+
+    await expect(
+      bulkApplyLabelToMessagesHandler(
+        ctx,
+        { mailboxId: "mailboxes_1", messageIds: Array.from({ length: 16 }, () => "m_1"), labelId: "lbl_target", proGateToken: "v1.1.bad" },
+        deps
+      )
+    ).rejects.toThrow(/Batch size exceeds maximum of 15 messages/i);
+
+    await expect(
+      bulkApplyLabelToMessagesHandler(
+        ctx,
+        { mailboxId: "mailboxes_1", messageIds: ["m_1"], labelId: "lbl_target", proGateToken: await signBulk("mailboxes_1", "lbl_target", ["m_2"]) },
+        deps
+      )
+    ).rejects.toThrow(/Unauthorized: Pro authorization token mismatch/i);
+
+    await expect(
+      bulkApplyLabelToMessagesHandler(
+        ctx,
+        { mailboxId: "mailboxes_1", messageIds: ["m_1"], labelId: "lbl_mb2", proGateToken: await signBulk("mailboxes_1", "lbl_mb2", ["m_1"]) },
+        deps
+      )
+    ).rejects.toThrow(/Unauthorized: Label not found or access denied/i);
+
+    await expect(
+      bulkApplyLabelToMessagesHandler(
+        ctx,
+        { mailboxId: "mailboxes_1", messageIds: ["m_1", "m_mb2"], labelId: "lbl_target", proGateToken: await signBulk("mailboxes_1", "lbl_target", ["m_1", "m_mb2"]) },
+        deps
+      )
+    ).rejects.toThrow(/Unauthorized: Message not found or access denied/i);
+    expect((await ctx.db.get("m_1")).labelIds).toEqual([]);
+
+    // 3. Atomic 20-label cap rollback: [m_1, m_2, m_full_20] fails with ZERO writes to m_1 OR m_2's stale join row!
+    await expect(
+      bulkApplyLabelToMessagesHandler(
+        ctx,
+        {
+          mailboxId: "mailboxes_1",
+          messageIds: ["m_1", "m_2", "m_full_20"],
+          labelId: "lbl_target",
+          proGateToken: await signBulk("mailboxes_1", "lbl_target", ["m_1", "m_2", "m_full_20"]),
+        },
+        deps
+      )
+    ).rejects.toThrow(/Message label limit reached/i);
+    expect((await ctx.db.get("m_1")).labelIds).toEqual([]);
+    expect((await ctx.db.get("ml_stale_m2")).isTrashed).toBe(true); // Zero partial join repairs!
+
+    // 4. Valid bulk apply with dead-label pruning (m_prunable), idempotency (m_2), and stale join repair
+    const okApply = await bulkApplyLabelToMessagesHandler(
+      ctx,
+      {
+        mailboxId: "mailboxes_1",
+        messageIds: ["m_1", "m_2", "m_prunable"],
+        labelId: "lbl_target",
+        proGateToken: await signBulk("mailboxes_1", "lbl_target", ["m_prunable", "m_1", "m_2"]),
+      },
+      deps
+    );
+    expect(okApply).toEqual({ success: true, appliedCount: 2, alreadyAppliedCount: 1 });
+    expect((await ctx.db.get("m_1")).labelIds).toEqual(["lbl_target"]);
+    expect((await ctx.db.get("ml_stale_m2")).isTrashed).toBe(false);
+    const prunableAfter = await ctx.db.get("m_prunable");
+    expect(prunableAfter.labelIds).toContain("lbl_target");
+    expect(prunableAfter.labelIds).not.toContain("lbl_deleted_dead");
+    expect(prunableAfter.labelIds).toHaveLength(20);
+
+    // 5. Downgrade-safe bulkRemoveFromMessages: no Pro token, raw-length check, cross-mailbox + domainId rejection, works even when label doc is deleted!
+    await expect(
+      bulkRemoveLabelFromMessagesHandler(ctx, {
+        mailboxId: "mailboxes_1",
+        messageIds: Array.from({ length: 16 }, () => "m_1"),
+        labelId: "lbl_target",
+      })
+    ).rejects.toThrow(/Batch size exceeds maximum of 15 messages/i);
+
+    for (const badId of ["m_mb2", "m_wrong_domain"]) {
+      await expect(
+        bulkRemoveLabelFromMessagesHandler(ctx, {
+          mailboxId: "mailboxes_1",
+          messageIds: ["m_1", badId],
+          labelId: "lbl_target",
+        })
+      ).rejects.toThrow(/Unauthorized: Message not found or access denied/i);
+      expect((await ctx.db.get("m_1")).labelIds).toContain("lbl_target");
+    }
+
+    // Delete parent label doc first to verify mid-purge / downgrade-safe bulk removal succeeds
+    await ctx.db.delete("lbl_target");
+    const rmRes = await bulkRemoveLabelFromMessagesHandler(ctx, {
+      mailboxId: "mailboxes_1",
+      messageIds: ["m_1", "m_2"],
+      labelId: "lbl_target",
+    });
+    expect(rmRes).toEqual({ success: true, removedCount: 2 });
+    expect((await ctx.db.get("m_1")).labelIds).toEqual([]);
+    expect((await ctx.db.get("m_2")).labelIds).toEqual([]);
+    expect(
+      ctx.tables.get("messageLabels").filter((r) => r.labelId === "lbl_target" && (r.messageId === "m_1" || r.messageId === "m_2"))
+    ).toHaveLength(0);
   });
 });

@@ -57,10 +57,10 @@ export function ShortcutHelpDialog({
                     <dt className="text-foreground">{item.description}</dt>
                     <dd className="flex items-center gap-1 shrink-0">
                       {item.keys.map((key, idx) => (
-                        <React.Fragment key={key}>
+                        <React.Fragment key={`${key}-${idx}`}>
                           {idx > 0 && (
-                            <span className="text-xs text-muted-foreground">
-                              /
+                            <span className="text-xs text-muted-foreground px-0.5">
+                              {item.separator === "then" ? "then" : "/"}
                             </span>
                           )}
                           <kbd className="kbd">{key}</kbd>

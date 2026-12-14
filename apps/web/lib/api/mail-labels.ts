@@ -16,6 +16,7 @@ import { PRO_PLAN_SLUG } from "@/lib/billing";
 import { normalizeConvexDeploymentUrl } from "@/lib/convex-url";
 import {
   labelsApplyToMessageRef,
+  labelsBulkApplyToMessagesRef,
   labelsCreateRef,
   labelsRenameRef,
   type LabelItem,
@@ -26,12 +27,14 @@ import {
   type LabelColor,
 } from "@/lib/labels";
 import {
+  buildBulkLabelTargetId,
   resolveProGateSecret,
   signProGateToken,
   type ProGateAction,
 } from "@/lib/pro-gate";
 
 const CONVEX_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+export const MAX_BULK_LABEL_BATCH = 15;
 
 export const MAIL_LABELS_PRIVATE_HEADERS = {
   "Cache-Control": "no-store, private",
@@ -71,6 +74,17 @@ export interface MailLabelsHandlerDeps {
     proGateToken: string;
     token: string;
   }) => Promise<{ success: boolean; alreadyApplied?: boolean }>;
+  callBulkApply?: (args: {
+    mailboxId: string;
+    messageIds: string[];
+    labelId: string;
+    proGateToken: string;
+    token: string;
+  }) => Promise<{
+    success: boolean;
+    appliedCount: number;
+    alreadyAppliedCount: number;
+  }>;
 }
 
 function mapConvexLabelError(err: unknown): { status: number; error: string } {
@@ -82,7 +96,16 @@ function mapConvexLabelError(err: unknown): { status: number; error: string } {
     return { status: 400, error: "You have reached the maximum of 50 custom labels for this mailbox." };
   }
   if (/Message label limit reached/i.test(raw)) {
-    return { status: 400, error: "This message has reached the maximum of 20 labels." };
+    return { status: 400, error: "One or more selected messages have reached the maximum of 20 labels." };
+  }
+  if (/At least one message is required/i.test(raw)) {
+    return { status: 400, error: "Select at least one message first." };
+  }
+  if (/Batch size exceeds maximum/i.test(raw)) {
+    return {
+      status: 400,
+      error: `Select at most ${MAX_BULK_LABEL_BATCH} messages per batch.`,
+    };
   }
   if (/Invalid label name|Invalid label color|ArgumentValidationError|Value does not match validator|Expected ID for table/i.test(raw)) {
     return { status: 400, error: "Enter a valid label name, color, and identifier." };
@@ -162,7 +185,12 @@ export async function handleMailLabelsPost(
     );
   }
 
-  if (action !== "create" && action !== "rename" && action !== "apply") {
+  if (
+    action !== "create" &&
+    action !== "rename" &&
+    action !== "apply" &&
+    action !== "bulkApply"
+  ) {
     return NextResponse.json(
       { error: "Unsupported label action" },
       { status: 400, headers: MAIL_LABELS_PRIVATE_HEADERS }
@@ -176,6 +204,7 @@ export async function handleMailLabelsPost(
   let validatedColor: LabelColor | undefined;
   let labelId = "";
   let messageId = "";
+  let bulkMessageIds: string[] = [];
 
   if (action === "create") {
     const nameCheck = validateLabelNameClient(
@@ -225,7 +254,7 @@ export async function handleMailLabelsPost(
     validatedColor = body.color as LabelColor | undefined;
     gateAction = "labels:rename";
     targetId = cleanLabelId;
-  } else {
+  } else if (action === "apply") {
     const cleanMessageId = validateIdField(body.messageId);
     const cleanLabelId = validateIdField(body.labelId);
     if (!cleanMessageId || !cleanLabelId) {
@@ -238,6 +267,46 @@ export async function handleMailLabelsPost(
     labelId = cleanLabelId;
     gateAction = "labels:apply";
     targetId = `${cleanMessageId}:${cleanLabelId}`;
+  } else {
+    const cleanLabelId = validateIdField(body.labelId);
+    if (!cleanLabelId) {
+      return NextResponse.json(
+        { error: "A valid labelId is required" },
+        { status: 400, headers: MAIL_LABELS_PRIVATE_HEADERS }
+      );
+    }
+    if (!Array.isArray(body.messageIds) || body.messageIds.length === 0) {
+      return NextResponse.json(
+        { error: "At least one messageId is required" },
+        { status: 400, headers: MAIL_LABELS_PRIVATE_HEADERS }
+      );
+    }
+    // Validate raw batch length BEFORE deduplicating so duplicate-ID padding cannot bypass limits
+    if (body.messageIds.length > MAX_BULK_LABEL_BATCH) {
+      return NextResponse.json(
+        { error: `Select at most ${MAX_BULK_LABEL_BATCH} messages per batch.` },
+        { status: 400, headers: MAIL_LABELS_PRIVATE_HEADERS }
+      );
+    }
+    const seen = new Set<string>();
+    const uniqueIds: string[] = [];
+    for (const rawId of body.messageIds) {
+      const cleanId = validateIdField(rawId);
+      if (!cleanId) {
+        return NextResponse.json(
+          { error: "All messageIds must be valid identifiers" },
+          { status: 400, headers: MAIL_LABELS_PRIVATE_HEADERS }
+        );
+      }
+      if (!seen.has(cleanId)) {
+        seen.add(cleanId);
+        uniqueIds.push(cleanId);
+      }
+    }
+    labelId = cleanLabelId;
+    bulkMessageIds = uniqueIds;
+    gateAction = "labels:bulkApply";
+    targetId = buildBulkLabelTargetId(cleanLabelId, uniqueIds);
   }
 
   // 4. Verify signing secret, Convex URL, and Clerk Convex JWT
@@ -249,8 +318,14 @@ export async function handleMailLabelsPost(
     );
   }
 
+  const hasInjectedCallerForAction =
+    (action === "create" && Boolean(deps.callCreate)) ||
+    (action === "rename" && Boolean(deps.callRename)) ||
+    (action === "apply" && Boolean(deps.callApply)) ||
+    (action === "bulkApply" && Boolean(deps.callBulkApply));
+
   const convexUrl = normalizeConvexDeploymentUrl(env.NEXT_PUBLIC_CONVEX_URL);
-  if (!convexUrl && !deps.callCreate && !deps.callRename && !deps.callApply) {
+  if (!convexUrl && !hasInjectedCallerForAction) {
     return NextResponse.json(
       { error: "Backend service is not configured in this environment" },
       { status: 503, headers: MAIL_LABELS_PRIVATE_HEADERS }
@@ -332,22 +407,47 @@ export async function handleMailLabelsPost(
       );
     }
 
-    const result = deps.callApply
-      ? await deps.callApply({
+    if (action === "apply") {
+      const result = deps.callApply
+        ? await deps.callApply({
+            mailboxId,
+            messageId,
+            labelId,
+            proGateToken,
+            token: convexToken,
+          })
+        : await makeClient().mutation(labelsApplyToMessageRef, {
+            mailboxId,
+            messageId,
+            labelId,
+            proGateToken,
+          });
+      return NextResponse.json(
+        { success: true, alreadyApplied: Boolean(result.alreadyApplied) },
+        { status: 200, headers: MAIL_LABELS_PRIVATE_HEADERS }
+      );
+    }
+
+    const bulkResult = deps.callBulkApply
+      ? await deps.callBulkApply({
           mailboxId,
-          messageId,
+          messageIds: bulkMessageIds,
           labelId,
           proGateToken,
           token: convexToken,
         })
-      : await makeClient().mutation(labelsApplyToMessageRef, {
+      : await makeClient().mutation(labelsBulkApplyToMessagesRef, {
           mailboxId,
-          messageId,
+          messageIds: bulkMessageIds,
           labelId,
           proGateToken,
         });
     return NextResponse.json(
-      { success: true, alreadyApplied: Boolean(result.alreadyApplied) },
+      {
+        success: true,
+        appliedCount: Number(bulkResult.appliedCount ?? 0),
+        alreadyAppliedCount: Number(bulkResult.alreadyAppliedCount ?? 0),
+      },
       { status: 200, headers: MAIL_LABELS_PRIVATE_HEADERS }
     );
   } catch (err: unknown) {

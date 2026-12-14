@@ -51,11 +51,13 @@ import {
   useMailWorkspace,
 } from "@/components/mail/mail-workspace-provider";
 import { MessageList, type MessageListItem } from "@/components/mail/message-list";
+import { BulkActionBar } from "@/components/mail/bulk-action-bar";
 import { OutboundQueuePanel } from "@/components/mail/outbound-queue-panel";
 import {
   LabelPickerDialog,
   type LabelPickerTarget,
 } from "@/components/mail/label-picker-dialog";
+import { useBulkTriage } from "@/hooks/use-bulk-triage";
 import {
   mutationsArchiveMessageRef,
   mutationsDeleteMessageRef,
@@ -476,6 +478,7 @@ function MailFolderLiveInner({
       if (!selectedMailboxId) return;
       labelRestoreFocusRef.current = restoreEl ?? null;
       setLabelPickerTarget({
+        kind: "single",
         messageId: msg._id,
         mailboxId: selectedMailboxId,
         subject: msg.subject,
@@ -484,6 +487,35 @@ function MailFolderLiveInner({
     },
     [selectedMailboxId]
   );
+
+  const handleOpenBulkLabelPickerTarget = useCallback(
+    (
+      selectedMsgs: Array<{ _id: string; labelIds: string[] }>,
+      restoreEl?: HTMLElement | null
+    ) => {
+      if (!selectedMailboxId || selectedMsgs.length === 0) return;
+      labelRestoreFocusRef.current = restoreEl ?? null;
+      setLabelPickerTarget({
+        kind: "bulk",
+        mailboxId: selectedMailboxId,
+        messages: selectedMsgs,
+      });
+    },
+    [selectedMailboxId]
+  );
+
+  const bulkTriage = useBulkTriage({
+    mailboxId: selectedMailboxId,
+    folder,
+    resetKey: `${folder}:${selectedMailboxId ?? ""}:${inboxFilter}`,
+    messagesLoaded: messages !== undefined,
+    visibleMessages,
+    canMutate: !isSelectedReadonly,
+    focusCurrentRowRef,
+    onStatusAnnouncement: setStatusAnnouncement,
+    onActionError: setActionError,
+    onOpenBulkLabels: handleOpenBulkLabelPickerTarget,
+  });
 
   const handleReply = useCallback(
     (id: string) => {
@@ -497,11 +529,24 @@ function MailFolderLiveInner({
   );
 
   const activeLabelPickerLiveIds = useMemo(() => {
-    if (!labelPickerTarget) return undefined;
+    if (!labelPickerTarget || labelPickerTarget.kind === "bulk") {
+      return undefined;
+    }
     const found = (messages ?? []).find(
       (m) => m._id === labelPickerTarget.messageId
     );
     return found ? (found.labelIds ?? []) : undefined;
+  }, [labelPickerTarget, messages]);
+
+  const liveMessagesLabelsById = useMemo(() => {
+    if (!labelPickerTarget || labelPickerTarget.kind !== "bulk") {
+      return undefined;
+    }
+    const map = new Map<string, readonly string[]>();
+    for (const m of messages ?? []) {
+      map.set(m._id, m.labelIds ?? []);
+    }
+    return map;
   }, [labelPickerTarget, messages]);
 
   const handleRequestPermanentDelete = useCallback(
@@ -712,6 +757,11 @@ function MailFolderLiveInner({
         <span>
           <kbd className="kbd">J</kbd>/<kbd className="kbd">K</kbd> navigate
         </span>
+        {canMutate && (
+          <span>
+            <kbd className="kbd">X</kbd> select
+          </span>
+        )}
         {canMutate &&
           folder !== "trash" &&
           folder !== "sent" &&
@@ -742,7 +792,9 @@ function MailFolderLiveInner({
           </span>
         )}
         <span>
-          <kbd className="kbd">Enter</kbd> open
+          <kbd className="kbd">G</kbd>{" "}
+          <kbd className="kbd">I</kbd>/<kbd className="kbd">S</kbd>/
+          <kbd className="kbd">L</kbd> go to
         </span>
         {canCompose && (
           <span>
@@ -759,6 +811,52 @@ function MailFolderLiveInner({
           <span>shortcuts</span>
         </button>
       </div>
+
+      {/* Persistent Bulk Multi-Select Triage Toolbar (mounted outside ScrollArea) */}
+      {canMutate && messages !== undefined && visibleMessages.length > 0 && (
+        <BulkActionBar
+          folder={folder}
+          visibleCount={visibleMessages.length}
+          selectedCount={bulkTriage.selectedCount}
+          allVisibleSelected={bulkTriage.allVisibleSelected}
+          someVisibleSelected={bulkTriage.someVisibleSelected}
+          archivableCount={bulkTriage.selectionActions.archivableIds.length}
+          archivedCount={bulkTriage.selectionActions.archivedIds.length}
+          unreadSelectedCount={bulkTriage.selectionActions.unreadIds.length}
+          readSelectedCount={bulkTriage.selectionActions.readIds.length}
+          isBusy={bulkTriage.isBulkBusy}
+          busyAction={bulkTriage.bulkBusyAction}
+          selectAllRef={bulkTriage.selectAllRef}
+          labelsButtonRef={bulkTriage.bulkLabelsBtnRef}
+          deleteButtonRef={bulkTriage.bulkDeleteBtnRef}
+          onToggleSelectAll={bulkTriage.handleToggleSelectAll}
+          onClearSelection={bulkTriage.handleClearSelection}
+          onArchive={
+            folder !== "archive" &&
+            folder !== "trash" &&
+            folder !== "sent" &&
+            folder !== "spam"
+              ? bulkTriage.handleBulkArchive
+              : undefined
+          }
+          onUnarchive={
+            folder !== "trash" && folder !== "sent" && folder !== "spam"
+              ? bulkTriage.handleBulkUnarchive
+              : undefined
+          }
+          onMarkRead={(isRead) => bulkTriage.handleBulkMarkRead(isRead)}
+          onLabel={() => bulkTriage.handleOpenBulkLabelPicker()}
+          onTrash={folder !== "trash" ? bulkTriage.handleBulkTrash : undefined}
+          onRestore={
+            folder === "trash" ? bulkTriage.handleBulkRestore : undefined
+          }
+          onDeletePermanent={
+            folder === "trash"
+              ? () => bulkTriage.handleRequestBulkDelete()
+              : undefined
+          }
+        />
+      )}
 
       <MailFallbackNoticeBanner />
 
@@ -815,6 +913,33 @@ function MailFolderLiveInner({
               canReply={canMutate || canCompose}
               focusResetKey={`${folder}:${selectedMailboxId}:${inboxFilter}`}
               focusCurrentRowRef={focusCurrentRowRef}
+              selectedIds={canMutate ? bulkTriage.selectedIds : undefined}
+              isBulkBusy={bulkTriage.isBulkBusy}
+              onToggleSelect={
+                canMutate ? bulkTriage.handleToggleSelect : undefined
+              }
+              onClearSelection={
+                canMutate ? bulkTriage.handleClearSelection : undefined
+              }
+              onBulkArchiveOrUnarchive={
+                canMutate &&
+                folder !== "trash" &&
+                folder !== "sent" &&
+                folder !== "spam" &&
+                (bulkTriage.selectionActions.archivableIds.length > 0 ||
+                  bulkTriage.selectionActions.archivedIds.length > 0)
+                  ? bulkTriage.handleBulkArchiveOrUnarchive
+                  : undefined
+              }
+              onBulkDelete={
+                canMutate ? bulkTriage.handleBulkDeleteKey : undefined
+              }
+              onBulkMarkRead={
+                canMutate ? () => bulkTriage.handleBulkMarkRead() : undefined
+              }
+              onBulkLabel={
+                canMutate ? bulkTriage.handleOpenBulkLabelPicker : undefined
+              }
               emptyTitle={
                 folder === "inbox" && inboxFilter !== "all"
                   ? "No matching messages"
@@ -980,10 +1105,88 @@ function MailFolderLiveInner({
         </DialogContent>
       </Dialog>
 
-      {/* Accessible Label Picker Dialog (`l` shortcut or row action) */}
+      {/* Bulk Permanent Delete Confirmation Dialog (Trash folder, outside DropdownMenu) */}
+      <Dialog
+        open={bulkTriage.bulkDeleteDialogIds !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            bulkTriage.handleCloseBulkDeleteDialog();
+          }
+        }}
+      >
+        <DialogContent
+          data-testid="bulk-delete-confirm-dialog"
+          disableClose={bulkTriage.isBulkDeleting}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            bulkTriage.handleRestoreBulkDeleteFocus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              Delete {bulkTriage.bulkDeleteDialogIds?.length ?? 0}{" "}
+              {(bulkTriage.bulkDeleteDialogIds?.length ?? 0) === 1
+                ? "message"
+                : "messages"}{" "}
+              permanently?
+            </DialogTitle>
+            <DialogDescription>
+              This permanently deletes{" "}
+              <strong>
+                {bulkTriage.bulkDeleteDialogIds?.length ?? 0}{" "}
+                {(bulkTriage.bulkDeleteDialogIds?.length ?? 0) === 1
+                  ? "selected message"
+                  : "selected messages"}
+              </strong>{" "}
+              from Trash. This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+
+          {bulkTriage.bulkDeleteError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {bulkTriage.bulkDeleteError}
+            </div>
+          )}
+
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={bulkTriage.isBulkDeleting}
+              onClick={bulkTriage.handleCloseBulkDeleteDialog}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={bulkTriage.isBulkDeleting}
+              onClick={() => void bulkTriage.handleConfirmBulkDelete()}
+            >
+              {bulkTriage.isBulkDeleting ? (
+                <>
+                  <Loader2
+                    className="mr-2 h-4 w-4 animate-spin"
+                    aria-hidden="true"
+                  />
+                  Deleting…
+                </>
+              ) : (
+                "Delete Permanently"
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Accessible Label Picker Dialog (`l` shortcut, row action, or bulk Labels action) */}
       <LabelPickerDialog
         target={labelPickerTarget}
         liveLabelIds={activeLabelPickerLiveIds}
+        liveMessagesLabelsById={liveMessagesLabelsById}
         labels={labels}
         isPro={isPro}
         isProLoading={isProLoading}

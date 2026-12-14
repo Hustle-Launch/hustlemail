@@ -57,6 +57,10 @@ export const STORAGE_DELETE_BATCH_SIZE = 20;
 export const SPAM_EVAL_DELETE_BATCH = 10;
 export const DELETE_BATCH_SIZE = 100;
 
+/** Bounded bulk webmail triage caps (keeps worst-case BytesRead & BytesWritten safely under 16 MiB). */
+export const MAX_BULK_MESSAGE_BATCH = 15;
+export const MAX_BULK_DELETE_BATCH = 10;
+
 const UTC_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SENDER_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 

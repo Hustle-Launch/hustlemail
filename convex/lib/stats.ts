@@ -170,6 +170,88 @@ export async function applyMessageCounterDelta(
 }
 
 /**
+ * Aggregated O(1) counter delta helper for bulk message mutations within a single mailbox.
+ * - Short-circuits BEFORE querying `mailboxCounters` when `transitions` is empty or produces
+ *   zero unread-inbox / unread-spam delta (prevents unnecessary OCC contention and avoids
+ *   triggering `scanBoundedUnreadCounts` on legacy mailboxes during trashed deletes/no-ops).
+ * - Preserves `backfillPending` (`statsRecorded === true`) semantics identically to
+ *   `applyMessageCounterDelta`; callers MUST spread full message docs onto `after` so
+ *   `statsRecorded` is retained.
+ */
+export async function applyBulkMessageCounterDelta(
+  ctx: MutationCtx,
+  mailboxId: Id<"mailboxes">,
+  domainId: Id<"domains">,
+  transitions: ReadonlyArray<{
+    before: MessageFlags | null;
+    after: MessageFlags | null;
+  }>
+): Promise<void> {
+  if (transitions.length === 0) return;
+
+  // Fast check: if NO transition changes unreadInbox or unreadSpam status, avoid touching mailboxCounters at all
+  let hasAnyRawUnreadChange = false;
+  for (const t of transitions) {
+    const bInbox = t.before && isUnreadInboxMessage(t.before) ? 1 : 0;
+    const aInbox = t.after && isUnreadInboxMessage(t.after) ? 1 : 0;
+    const bSpam = t.before && isUnreadSpamMessage(t.before) ? 1 : 0;
+    const aSpam = t.after && isUnreadSpamMessage(t.after) ? 1 : 0;
+    if (bInbox !== aInbox || bSpam !== aSpam) {
+      hasAnyRawUnreadChange = true;
+      break;
+    }
+  }
+  if (!hasAnyRawUnreadChange) return;
+
+  const existing = await ctx.db
+    .query("mailboxCounters")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", mailboxId))
+    .first();
+
+  const now = Date.now();
+  if (!existing) {
+    // Bootstrap once from post-write bounded index state
+    const scanned = await scanBoundedUnreadCounts(ctx, mailboxId);
+    await ctx.db.insert("mailboxCounters", {
+      mailboxId,
+      domainId,
+      unreadInbox: Math.max(0, scanned.inbox),
+      unreadSpam: Math.max(0, scanned.spam),
+      updatedAt: now,
+    });
+    return;
+  }
+
+  const deferUnrecorded = existing.backfillPending === true;
+  let deltaInbox = 0;
+  let deltaSpam = 0;
+
+  for (const t of transitions) {
+    const countBefore = !deferUnrecorded || t.before?.statsRecorded === true;
+    const countAfter = !deferUnrecorded || t.after?.statsRecorded === true;
+    const beforeInbox =
+      countBefore && t.before && isUnreadInboxMessage(t.before) ? 1 : 0;
+    const afterInbox =
+      countAfter && t.after && isUnreadInboxMessage(t.after) ? 1 : 0;
+    const beforeSpam =
+      countBefore && t.before && isUnreadSpamMessage(t.before) ? 1 : 0;
+    const afterSpam =
+      countAfter && t.after && isUnreadSpamMessage(t.after) ? 1 : 0;
+
+    deltaInbox += afterInbox - beforeInbox;
+    deltaSpam += afterSpam - beforeSpam;
+  }
+
+  if (deltaInbox === 0 && deltaSpam === 0) return;
+
+  await ctx.db.patch(existing._id, {
+    unreadInbox: Math.max(0, existing.unreadInbox + deltaInbox),
+    unreadSpam: Math.max(0, existing.unreadSpam + deltaSpam),
+    updatedAt: now,
+  });
+}
+
+/**
  * Exact, bounded single-message increment for mailboxCounters during backfill.
  * Never calls scanBoundedUnreadCounts so >100 unread counts are never truncated.
  */

@@ -787,6 +787,42 @@ export const mutationsMarkAsSpamRef = makeFunctionReference<
   { success: boolean }
 >("mutations:markAsSpam");
 
+export const mutationsBulkMarkAsReadRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; messageIds: string[]; isRead: boolean },
+  { success: boolean; updatedCount: number; skippedCount: number }
+>("mutations:bulkMarkAsRead");
+
+export const mutationsBulkArchiveMessagesRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; messageIds: string[] },
+  { success: boolean; updatedCount: number; skippedCount: number }
+>("mutations:bulkArchiveMessages");
+
+export const mutationsBulkUnarchiveMessagesRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; messageIds: string[] },
+  { success: boolean; updatedCount: number; skippedCount: number }
+>("mutations:bulkUnarchiveMessages");
+
+export const mutationsBulkTrashMessagesRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; messageIds: string[] },
+  { success: boolean; updatedCount: number; skippedCount: number }
+>("mutations:bulkTrashMessages");
+
+export const mutationsBulkRestoreMessagesRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; messageIds: string[] },
+  { success: boolean; updatedCount: number; skippedCount: number }
+>("mutations:bulkRestoreMessages");
+
+export const mutationsBulkDeleteMessagesRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; messageIds: string[] },
+  { success: boolean; deletedCount: number }
+>("mutations:bulkDeleteMessages");
+
 export const mutationsRecordSentMessageRef = makeFunctionReference<
   "mutation",
   {
@@ -1086,6 +1122,23 @@ export const labelsRemoveFromMessageRef = makeFunctionReference<
   { mailboxId: string; messageId: string; labelId: string },
   { success: boolean }
 >("labels:removeFromMessage");
+
+export const labelsBulkApplyToMessagesRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    messageIds: string[];
+    labelId: string;
+    proGateToken: string;
+  },
+  { success: boolean; appliedCount: number; alreadyAppliedCount: number }
+>("labels:bulkApplyToMessages");
+
+export const labelsBulkRemoveFromMessagesRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; messageIds: string[]; labelId: string },
+  { success: boolean; removedCount: number }
+>("labels:bulkRemoveFromMessages");
 
 export const rulesListByMailboxRef = makeFunctionReference<
   "query",

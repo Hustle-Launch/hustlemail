@@ -36,10 +36,12 @@ import {
   MessageList,
   type MessageListItem,
 } from "@/components/mail/message-list";
+import { BulkActionBar } from "@/components/mail/bulk-action-bar";
 import {
   LabelPickerDialog,
   type LabelPickerTarget,
 } from "@/components/mail/label-picker-dialog";
+import { useBulkTriage } from "@/hooks/use-bulk-triage";
 import {
   labelsGetRef,
   labelsListMessagesRef,
@@ -218,6 +220,7 @@ function LabelFolderLiveInner({ labelId }: { labelId: string }) {
       if (!selectedMailboxId) return;
       labelRestoreFocusRef.current = restoreEl ?? null;
       setLabelPickerTarget({
+        kind: "single",
         messageId: msg._id,
         mailboxId: selectedMailboxId,
         subject: msg.subject,
@@ -226,6 +229,37 @@ function LabelFolderLiveInner({ labelId }: { labelId: string }) {
     },
     [selectedMailboxId]
   );
+
+  const handleOpenBulkLabelPickerTarget = useCallback(
+    (
+      selectedMsgs: Array<{ _id: string; labelIds: string[] }>,
+      restoreEl?: HTMLElement | null
+    ) => {
+      if (!selectedMailboxId || selectedMsgs.length === 0) return;
+      labelRestoreFocusRef.current = restoreEl ?? null;
+      setLabelPickerTarget({
+        kind: "bulk",
+        mailboxId: selectedMailboxId,
+        messages: selectedMsgs,
+      });
+    },
+    [selectedMailboxId]
+  );
+
+  const visibleMessages = useMemo(() => messages ?? [], [messages]);
+
+  const bulkTriage = useBulkTriage({
+    mailboxId: selectedMailboxId,
+    folder: "label",
+    resetKey: `label:${selectedMailboxId ?? ""}:${label?._id ?? labelId}`,
+    messagesLoaded: messages !== undefined,
+    visibleMessages,
+    canMutate: !isSelectedReadonly,
+    focusCurrentRowRef,
+    onStatusAnnouncement: setStatusAnnouncement,
+    onActionError: setActionError,
+    onOpenBulkLabels: handleOpenBulkLabelPickerTarget,
+  });
 
   const handleReply = useCallback(
     (id: string) => {
@@ -239,11 +273,24 @@ function LabelFolderLiveInner({ labelId }: { labelId: string }) {
   );
 
   const activeLabelPickerLiveIds = useMemo(() => {
-    if (!labelPickerTarget) return undefined;
+    if (!labelPickerTarget || labelPickerTarget.kind === "bulk") {
+      return undefined;
+    }
     const found = (messages ?? []).find(
       (m) => m._id === labelPickerTarget.messageId
     );
     return found ? (found.labelIds ?? []) : undefined;
+  }, [labelPickerTarget, messages]);
+
+  const liveMessagesLabelsById = useMemo(() => {
+    if (!labelPickerTarget || labelPickerTarget.kind !== "bulk") {
+      return undefined;
+    }
+    const map = new Map<string, readonly string[]>();
+    for (const m of messages ?? []) {
+      map.set(m._id, m.labelIds ?? []);
+    }
+    return map;
   }, [labelPickerTarget, messages]);
 
   if (
@@ -371,6 +418,9 @@ function LabelFolderLiveInner({ labelId }: { labelId: string }) {
         {canMutate && (
           <>
             <span>
+              <kbd className="kbd">X</kbd> select
+            </span>
+            <span>
               <kbd className="kbd">E</kbd> archive
             </span>
             <span>
@@ -391,6 +441,11 @@ function LabelFolderLiveInner({ labelId }: { labelId: string }) {
             <kbd className="kbd">#</kbd> delete
           </span>
         )}
+        <span>
+          <kbd className="kbd">G</kbd>{" "}
+          <kbd className="kbd">I</kbd>/<kbd className="kbd">S</kbd>/
+          <kbd className="kbd">L</kbd> go to
+        </span>
         <button
           type="button"
           onClick={() => setShortcutHelpOpen(true)}
@@ -401,6 +456,32 @@ function LabelFolderLiveInner({ labelId }: { labelId: string }) {
           <span>shortcuts</span>
         </button>
       </div>
+
+      {/* Persistent Bulk Multi-Select Triage Toolbar (mounted outside ScrollArea) */}
+      {canMutate && messages !== undefined && visibleMessages.length > 0 && (
+        <BulkActionBar
+          folder="label"
+          visibleCount={visibleMessages.length}
+          selectedCount={bulkTriage.selectedCount}
+          allVisibleSelected={bulkTriage.allVisibleSelected}
+          someVisibleSelected={bulkTriage.someVisibleSelected}
+          archivableCount={bulkTriage.selectionActions.archivableIds.length}
+          archivedCount={bulkTriage.selectionActions.archivedIds.length}
+          unreadSelectedCount={bulkTriage.selectionActions.unreadIds.length}
+          readSelectedCount={bulkTriage.selectionActions.readIds.length}
+          isBusy={bulkTriage.isBulkBusy}
+          busyAction={bulkTriage.bulkBusyAction}
+          selectAllRef={bulkTriage.selectAllRef}
+          labelsButtonRef={bulkTriage.bulkLabelsBtnRef}
+          onToggleSelectAll={bulkTriage.handleToggleSelectAll}
+          onClearSelection={bulkTriage.handleClearSelection}
+          onArchive={bulkTriage.handleBulkArchive}
+          onUnarchive={bulkTriage.handleBulkUnarchive}
+          onMarkRead={(isRead) => bulkTriage.handleBulkMarkRead(isRead)}
+          onLabel={() => bulkTriage.handleOpenBulkLabelPicker()}
+          onTrash={bulkTriage.handleBulkTrash}
+        />
+      )}
 
       <MailFallbackNoticeBanner />
 
@@ -441,6 +522,30 @@ function LabelFolderLiveInner({ labelId }: { labelId: string }) {
               canReply={canMutate || canCompose}
               focusResetKey={`label:${selectedMailboxId}:${label._id}`}
               focusCurrentRowRef={focusCurrentRowRef}
+              selectedIds={canMutate ? bulkTriage.selectedIds : undefined}
+              isBulkBusy={bulkTriage.isBulkBusy}
+              onToggleSelect={
+                canMutate ? bulkTriage.handleToggleSelect : undefined
+              }
+              onClearSelection={
+                canMutate ? bulkTriage.handleClearSelection : undefined
+              }
+              onBulkArchiveOrUnarchive={
+                canMutate &&
+                (bulkTriage.selectionActions.archivableIds.length > 0 ||
+                  bulkTriage.selectionActions.archivedIds.length > 0)
+                  ? bulkTriage.handleBulkArchiveOrUnarchive
+                  : undefined
+              }
+              onBulkDelete={
+                canMutate ? bulkTriage.handleBulkDeleteKey : undefined
+              }
+              onBulkMarkRead={
+                canMutate ? () => bulkTriage.handleBulkMarkRead() : undefined
+              }
+              onBulkLabel={
+                canMutate ? bulkTriage.handleOpenBulkLabelPicker : undefined
+              }
               emptyTitle={`No messages labeled "${label.name}"`}
               emptyDescription="Apply this label from any message or create an Inbox Rule to label incoming mail automatically."
               emptyAction={
@@ -506,6 +611,7 @@ function LabelFolderLiveInner({ labelId }: { labelId: string }) {
       <LabelPickerDialog
         target={labelPickerTarget}
         liveLabelIds={activeLabelPickerLiveIds}
+        liveMessagesLabelsById={liveMessagesLabelsById}
         labels={labels}
         isPro={isPro}
         isProLoading={isProLoading}

@@ -92,10 +92,23 @@ export interface MessageListProps {
   focusResetKey?: string;
   focusCurrentRowRef?: React.MutableRefObject<(() => void) | null>;
   selectedId?: string;
+  /** Set of currently bulk-selected message IDs on the visible page. */
+  selectedIds?: ReadonlySet<string>;
+  /** True while a bulk triage mutation is in flight. */
+  isBulkBusy?: boolean;
   emptyTitle?: string;
   emptyDescription?: string;
   emptyAction?: React.ReactNode;
   onSelect?: (id: string) => void;
+  onToggleSelect?: (
+    id: string,
+    options?: { shiftKey?: boolean; fromKeyboard?: boolean }
+  ) => void;
+  onClearSelection?: () => void;
+  onBulkArchiveOrUnarchive?: () => void;
+  onBulkDelete?: () => void;
+  onBulkMarkRead?: () => void;
+  onBulkLabel?: (restoreFocusEl?: HTMLElement | null) => void;
   onStar?: (id: string) => void;
   onArchive?: (id: string) => void;
   onUnarchive?: (id: string) => void;
@@ -164,10 +177,18 @@ export function MessageList({
   focusResetKey,
   focusCurrentRowRef,
   selectedId,
+  selectedIds,
+  isBulkBusy = false,
   emptyTitle = "No messages",
   emptyDescription = "This folder is empty.",
   emptyAction,
   onSelect,
+  onToggleSelect,
+  onClearSelection,
+  onBulkArchiveOrUnarchive,
+  onBulkDelete,
+  onBulkMarkRead,
+  onBulkLabel,
   onStar,
   onArchive,
   onUnarchive,
@@ -333,8 +354,32 @@ export function MessageList({
     }
   }, [focusedMessage, onSelect]);
 
+  const selectedCount = selectedIds?.size ?? 0;
+  const showSelectionCheckboxes = canMutate && Boolean(onToggleSelect);
+
+  const handleToggleSelectShortcut = useCallback(() => {
+    if (!showSelectionCheckboxes || !focusedMessage || isBulkBusy) return;
+    listFocusActiveRef.current = true;
+    onToggleSelect?.(focusedMessage._id, {
+      shiftKey: false,
+      fromKeyboard: true,
+    });
+  }, [showSelectionCheckboxes, focusedMessage, isBulkBusy, onToggleSelect]);
+
+  const handleClearSelectionShortcut = useCallback(() => {
+    if (!onClearSelection || selectedCount === 0 || isBulkBusy) return;
+    onClearSelection();
+  }, [onClearSelection, selectedCount, isBulkBusy]);
+
   const handleArchiveShortcut = useCallback(() => {
-    if (!canMutate || !focusedMessage) return;
+    if (!canMutate) return;
+    if (selectedCount > 0) {
+      if (isBulkBusy || !onBulkArchiveOrUnarchive) return;
+      listFocusActiveRef.current = true;
+      onBulkArchiveOrUnarchive();
+      return;
+    }
+    if (!focusedMessage) return;
     const target = focusedMessage;
     if (target.isTrashed || target.isSent || target.isSpam) return;
     if (folder === "sent" || folder === "spam" || folder === "trash") return;
@@ -344,7 +389,16 @@ export function MessageList({
     } else {
       onArchive?.(target._id);
     }
-  }, [canMutate, folder, focusedMessage, onArchive, onUnarchive]);
+  }, [
+    canMutate,
+    selectedCount,
+    isBulkBusy,
+    onBulkArchiveOrUnarchive,
+    folder,
+    focusedMessage,
+    onArchive,
+    onUnarchive,
+  ]);
 
   const handleStarShortcut = useCallback(() => {
     if (!canMutate || !focusedMessage) return;
@@ -352,26 +406,72 @@ export function MessageList({
   }, [canMutate, focusedMessage, onStar]);
 
   const handleDeleteShortcut = useCallback(() => {
-    if (!canMutate || !focusedMessage) return;
+    if (!canMutate) return;
+    if (selectedCount > 0) {
+      if (isBulkBusy || !onBulkDelete) return;
+      listFocusActiveRef.current = true;
+      onBulkDelete();
+      return;
+    }
+    if (!focusedMessage) return;
     listFocusActiveRef.current = true;
     if (folder === "trash" || focusedMessage.isTrashed) {
       onDeletePermanent?.(focusedMessage._id);
     } else {
       onTrash?.(focusedMessage._id);
     }
-  }, [canMutate, folder, focusedMessage, onTrash, onDeletePermanent]);
+  }, [
+    canMutate,
+    selectedCount,
+    isBulkBusy,
+    onBulkDelete,
+    folder,
+    focusedMessage,
+    onTrash,
+    onDeletePermanent,
+  ]);
 
   const handleMarkReadShortcut = useCallback(() => {
-    if (!canMutate || !focusedMessage) return;
+    if (!canMutate) return;
+    if (selectedCount > 0) {
+      if (isBulkBusy || !onBulkMarkRead) return;
+      onBulkMarkRead();
+      return;
+    }
+    if (!focusedMessage) return;
     onMarkRead?.(focusedMessage._id, !focusedMessage.isRead);
-  }, [canMutate, focusedMessage, onMarkRead]);
+  }, [
+    canMutate,
+    selectedCount,
+    isBulkBusy,
+    onBulkMarkRead,
+    focusedMessage,
+    onMarkRead,
+  ]);
 
   const handleLabelShortcut = useCallback(() => {
-    if (!canMutate || !focusedMessage || !onLabel) return;
+    if (!canMutate) return;
+    if (selectedCount > 0) {
+      if (isBulkBusy || !onBulkLabel) return;
+      listFocusActiveRef.current = true;
+      const rowLink = focusedMessage
+        ? (linkRefs.current.get(focusedMessage._id) ?? null)
+        : null;
+      onBulkLabel(rowLink);
+      return;
+    }
+    if (!focusedMessage || !onLabel) return;
     listFocusActiveRef.current = true;
     const rowLink = linkRefs.current.get(focusedMessage._id) ?? null;
     onLabel(focusedMessage, rowLink);
-  }, [canMutate, focusedMessage, onLabel]);
+  }, [
+    canMutate,
+    selectedCount,
+    isBulkBusy,
+    onBulkLabel,
+    focusedMessage,
+    onLabel,
+  ]);
 
   const handleReplyShortcut = useCallback(() => {
     if (!canReply || !focusedMessage || !onReply) return;
@@ -392,7 +492,9 @@ export function MessageList({
     folder !== "sent" &&
     folder !== "spam" &&
     folder !== "trash" &&
-    Boolean(onArchive || onUnarchive);
+    (selectedCount > 0
+      ? Boolean(onBulkArchiveOrUnarchive)
+      : Boolean(onArchive || onUnarchive));
 
   const allowReplyShortcut =
     canReply &&
@@ -404,10 +506,20 @@ export function MessageList({
   useMailShortcuts({
     onNavigateUp: messages.length > 0 ? handleNavigateUp : undefined,
     onNavigateDown: messages.length > 0 ? handleNavigateDown : undefined,
+    onToggleSelect:
+      showSelectionCheckboxes && messages.length > 0
+        ? handleToggleSelectShortcut
+        : undefined,
+    onClearSelection:
+      selectedCount > 0 && onClearSelection
+        ? handleClearSelectionShortcut
+        : undefined,
     onOpen: messages.length > 0 && onSelect ? handleOpen : undefined,
     onArchive: allowArchiveShortcut ? handleArchiveShortcut : undefined,
     onLabel:
-      canMutate && messages.length > 0 && onLabel
+      canMutate &&
+      messages.length > 0 &&
+      (selectedCount > 0 ? Boolean(onBulkLabel) : Boolean(onLabel))
         ? handleLabelShortcut
         : undefined,
     onStar:
@@ -416,11 +528,17 @@ export function MessageList({
         : undefined,
     onReply: allowReplyShortcut ? handleReplyShortcut : undefined,
     onDelete:
-      canMutate && messages.length > 0 && (onTrash || onDeletePermanent)
+      canMutate &&
+      messages.length > 0 &&
+      (selectedCount > 0
+        ? Boolean(onBulkDelete)
+        : Boolean(onTrash || onDeletePermanent))
         ? handleDeleteShortcut
         : undefined,
     onMarkRead:
-      canMutate && messages.length > 0 && onMarkRead
+      canMutate &&
+      messages.length > 0 &&
+      (selectedCount > 0 ? Boolean(onBulkMarkRead) : Boolean(onMarkRead))
         ? handleMarkReadShortcut
         : undefined,
     onCompose,
@@ -454,6 +572,7 @@ export function MessageList({
       {messages.map((message, index) => {
         const isFocused = index === safeFocusedIndex;
         const isSelected = message._id === selectedId;
+        const isBulkChecked = Boolean(selectedIds?.has(message._id));
         const { label: displayName, avatarSource } = getRowDisplayName(
           message,
           showRecipients || Boolean(message.isSent)
@@ -472,15 +591,77 @@ export function MessageList({
           <div
             key={message._id}
             role="listitem"
+            data-bulk-selected={isBulkChecked ? "true" : undefined}
             className={cn(
               "message-row group flex items-start gap-2 transition-colors hover:bg-muted/40",
-              isCompact ? "px-3 py-2" : "px-4 py-3.5",
-              !message.isRead && "bg-accent/30",
+              isCompact
+                ? "px-3 py-2"
+                : showSelectionCheckboxes
+                  ? "px-3 sm:px-4 py-3.5"
+                  : "px-4 py-3.5",
+              !message.isRead && !isBulkChecked && "bg-accent/30",
+              isBulkChecked && "bg-primary/10",
               isFocused && "ring-2 ring-inset ring-primary/40",
               isSelected && "selected"
             )}
           >
-            {/* Primary navigation link (native <Link> preserves Cmd/Ctrl+Click; sibling to row actions) */}
+            {/* Bulk selection checkbox (sibling BEFORE <Link>; zero nested interactive elements) */}
+            {showSelectionCheckboxes && (
+              <label
+                onMouseDown={(e) => {
+                  if (e.shiftKey) {
+                    e.preventDefault();
+                  }
+                }}
+                onClick={(e) => {
+                  // When Shift+Clicking the outer <label> padding around the 16x16 checkbox,
+                  // native label-to-input forwarding drops shiftKey on the synthetic input click.
+                  if (e.target === e.currentTarget && e.shiftKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (isBulkBusy) return;
+                    setFocusedMessageId(message._id);
+                    setFallbackIndex(index);
+                    listFocusActiveRef.current = true;
+                    onToggleSelect?.(message._id, {
+                      shiftKey: true,
+                      fromKeyboard: false,
+                    });
+                  }
+                }}
+                className={cn(
+                  "inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded p-1.5 -ml-1 cursor-pointer hover:bg-muted/60",
+                  !isCompact && "mt-0.5"
+                )}
+              >
+                <input
+                  type="checkbox"
+                  data-testid={`message-select-${message._id}`}
+                  checked={isBulkChecked}
+                  disabled={isBulkBusy}
+                  aria-label={`Select ${subjectText}`}
+                  onFocus={() => {
+                    setFocusedMessageId(message._id);
+                    setFallbackIndex(index);
+                    listFocusActiveRef.current = true;
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFocusedMessageId(message._id);
+                    setFallbackIndex(index);
+                    listFocusActiveRef.current = true;
+                    onToggleSelect?.(message._id, {
+                      shiftKey: e.shiftKey,
+                      fromKeyboard: false,
+                    });
+                  }}
+                  onChange={() => {}}
+                  className="h-4 w-4 rounded border-border accent-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </label>
+            )}
+
+            {/* Primary navigation link (native <Link> preserves Cmd/Ctrl+Click; sibling to checkbox & row actions) */}
             <Link
               ref={(el) => {
                 if (el) {
@@ -499,7 +680,11 @@ export function MessageList({
             >
               {!message.isRead && <span className="sr-only">Unread: </span>}
               <Avatar
-                className={cn("shrink-0", isCompact ? "h-7 w-7" : "h-9 w-9")}
+                className={cn(
+                  "shrink-0",
+                  isCompact ? "h-7 w-7" : "h-9 w-9",
+                  showSelectionCheckboxes && "hidden sm:flex"
+                )}
               >
                 <AvatarFallback className="text-xs font-medium bg-muted">
                   {getInitials(avatarSource) || "?"}

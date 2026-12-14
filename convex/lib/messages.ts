@@ -16,6 +16,8 @@ import {
   DEFAULT_SEARCH_PAGE,
   MAX_AUTH_HEADERS_BYTES,
   MAX_BUFFERED_DELIVERY_EVENTS,
+  MAX_BULK_DELETE_BATCH,
+  MAX_BULK_MESSAGE_BATCH,
   MAX_INBOUND_ATTACHMENTS,
   MAX_MESSAGE_BODY_BYTES,
   MAX_MESSAGES_PAGE,
@@ -37,6 +39,7 @@ import {
   MAX_OUTBOUND_ATTACHMENTS,
   MAX_TOTAL_ATTACHMENT_BYTES,
   clampEffectiveSingleAttachmentMax,
+  deleteStorageBlobIfUnreferenced,
   validateAttachmentPolicy,
 } from "./attachments";
 import { isDomainDkimVerified } from "./dkim_shared";
@@ -46,12 +49,16 @@ import {
   verifySentDeliveryReceipt,
 } from "./sent_receipt";
 import {
+  applyBulkMessageCounterDelta,
   applyDailySpamDelta,
   applyMessageCounterDelta,
   readSingleMailboxUnreadCounts,
   recordDailyMessageStat,
 } from "./stats";
-import { syncMessageLabelsTrashState } from "./labels";
+import {
+  deleteMessageLabelsForMessage,
+  syncMessageLabelsTrashState,
+} from "./labels";
 import { applyInboundRulesForMessage } from "./rules";
 
 export type MessageFolder =
@@ -558,6 +565,360 @@ export async function restoreMessageHandler(
   await syncMessageLabelsTrashState(ctx, args.messageId, false);
   await applyMessageCounterDelta(ctx, before, updated);
   return { success: true };
+}
+
+/**
+ * Shared atomic authorization & bounded batch validation for all bulk message mutations.
+ * - Enforces `requireMailboxAccess(ctx, mailboxId, "member")`.
+ * - Checks raw `messageIds.length` bounds BEFORE deduplication (blocks duplicate-ID padding).
+ * - Loads and verifies EVERY message's `(mailboxId, domainId)` BEFORE any writes with uniform errors.
+ */
+async function loadAuthorizedBulkMessages(
+  ctx: MutationCtx,
+  mailboxId: Id<"mailboxes">,
+  rawMessageIds: readonly Id<"messages">[],
+  maxBatch: number,
+  limitErrorMessage: string
+): Promise<{ mailbox: Doc<"mailboxes">; messages: Doc<"messages">[] }> {
+  const { mailbox } = await requireMailboxAccess(ctx, mailboxId, "member");
+
+  if (rawMessageIds.length === 0) {
+    throw new Error("At least one message is required");
+  }
+  if (rawMessageIds.length > maxBatch) {
+    throw new Error(limitErrorMessage);
+  }
+
+  const seen = new Set<string>();
+  const uniqueIds: Id<"messages">[] = [];
+  for (const id of rawMessageIds) {
+    const key = String(id);
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueIds.push(id);
+    }
+  }
+
+  const loaded = await Promise.all(uniqueIds.map((id) => ctx.db.get(id)));
+  const messages: Doc<"messages">[] = [];
+  for (const msg of loaded) {
+    if (!msg || msg.mailboxId !== mailboxId || msg.domainId !== mailbox.domainId) {
+      throw new Error("Unauthorized: Message not found or access denied");
+    }
+    messages.push(msg);
+  }
+
+  return { mailbox, messages };
+}
+
+/**
+ * Marks up to MAX_BULK_MESSAGE_BATCH (15) mailbox-owned messages read or unread in one atomic transaction.
+ */
+export async function bulkMarkAsReadHandler(
+  ctx: MutationCtx,
+  args: {
+    mailboxId: Id<"mailboxes">;
+    messageIds: Id<"messages">[];
+    isRead: boolean;
+  }
+): Promise<{ success: true; updatedCount: number; skippedCount: number }> {
+  const { mailbox, messages } = await loadAuthorizedBulkMessages(
+    ctx,
+    args.mailboxId,
+    args.messageIds,
+    MAX_BULK_MESSAGE_BATCH,
+    `Batch size exceeds maximum of ${MAX_BULK_MESSAGE_BATCH} messages`
+  );
+
+  const transitions: Array<{ before: Doc<"messages">; after: Doc<"messages"> }> = [];
+  let updatedCount = 0;
+
+  for (const msg of messages) {
+    if (msg.isRead === args.isRead) continue;
+    const before: Doc<"messages"> = { ...msg };
+    const after: Doc<"messages"> = { ...before, isRead: args.isRead };
+    await ctx.db.patch(msg._id, { isRead: args.isRead });
+    transitions.push({ before, after });
+    updatedCount++;
+  }
+
+  await applyBulkMessageCounterDelta(
+    ctx,
+    args.mailboxId,
+    mailbox.domainId,
+    transitions
+  );
+
+  return {
+    success: true,
+    updatedCount,
+    skippedCount: messages.length - updatedCount,
+  };
+}
+
+/**
+ * Archives up to MAX_BULK_MESSAGE_BATCH (15) eligible non-sent, non-trashed, non-spam messages.
+ * Already-archived messages count as eligible idempotent no-ops; throws with single-message
+ * guard precedence when zero messages in the batch are eligible.
+ */
+export async function bulkArchiveMessagesHandler(
+  ctx: MutationCtx,
+  args: {
+    mailboxId: Id<"mailboxes">;
+    messageIds: Id<"messages">[];
+  }
+): Promise<{ success: true; updatedCount: number; skippedCount: number }> {
+  const { mailbox, messages } = await loadAuthorizedBulkMessages(
+    ctx,
+    args.mailboxId,
+    args.messageIds,
+    MAX_BULK_MESSAGE_BATCH,
+    `Batch size exceeds maximum of ${MAX_BULK_MESSAGE_BATCH} messages`
+  );
+
+  const eligible = messages.filter(
+    (msg) => !msg.isSent && !msg.isTrashed && !msg.isSpam
+  );
+
+  if (eligible.length === 0) {
+    if (messages.some((msg) => msg.isSent)) {
+      throw new Error("Sent messages cannot be archived");
+    }
+    if (messages.some((msg) => msg.isTrashed)) {
+      throw new Error("Restore message from Trash before archiving");
+    }
+    throw new Error("Mark message as not spam before archiving");
+  }
+
+  const transitions: Array<{ before: Doc<"messages">; after: Doc<"messages"> }> = [];
+  let updatedCount = 0;
+
+  for (const msg of eligible) {
+    if (msg.isArchived) continue;
+    const before: Doc<"messages"> = { ...msg };
+    const after: Doc<"messages"> = { ...before, isArchived: true };
+    await ctx.db.patch(msg._id, { isArchived: true });
+    transitions.push({ before, after });
+    updatedCount++;
+  }
+
+  await applyBulkMessageCounterDelta(
+    ctx,
+    args.mailboxId,
+    mailbox.domainId,
+    transitions
+  );
+
+  return {
+    success: true,
+    updatedCount,
+    skippedCount: messages.length - updatedCount,
+  };
+}
+
+/**
+ * Unarchives up to MAX_BULK_MESSAGE_BATCH (15) non-trashed messages back to active/Inbox.
+ * Already-unarchived messages count as eligible idempotent no-ops.
+ */
+export async function bulkUnarchiveMessagesHandler(
+  ctx: MutationCtx,
+  args: {
+    mailboxId: Id<"mailboxes">;
+    messageIds: Id<"messages">[];
+  }
+): Promise<{ success: true; updatedCount: number; skippedCount: number }> {
+  const { mailbox, messages } = await loadAuthorizedBulkMessages(
+    ctx,
+    args.mailboxId,
+    args.messageIds,
+    MAX_BULK_MESSAGE_BATCH,
+    `Batch size exceeds maximum of ${MAX_BULK_MESSAGE_BATCH} messages`
+  );
+
+  const eligible = messages.filter((msg) => !msg.isTrashed);
+  if (eligible.length === 0) {
+    throw new Error("Restore message from Trash first");
+  }
+
+  const transitions: Array<{ before: Doc<"messages">; after: Doc<"messages"> }> = [];
+  let updatedCount = 0;
+
+  for (const msg of eligible) {
+    if (!msg.isArchived) continue;
+    const before: Doc<"messages"> = { ...msg };
+    const after: Doc<"messages"> = { ...before, isArchived: false };
+    await ctx.db.patch(msg._id, { isArchived: false });
+    transitions.push({ before, after });
+    updatedCount++;
+  }
+
+  await applyBulkMessageCounterDelta(
+    ctx,
+    args.mailboxId,
+    mailbox.domainId,
+    transitions
+  );
+
+  return {
+    success: true,
+    updatedCount,
+    skippedCount: messages.length - updatedCount,
+  };
+}
+
+/**
+ * Moves up to MAX_BULK_MESSAGE_BATCH (15) messages to Trash, syncing `messageLabels.isTrashed`
+ * and updating `mailboxCounters` once.
+ */
+export async function bulkTrashMessagesHandler(
+  ctx: MutationCtx,
+  args: {
+    mailboxId: Id<"mailboxes">;
+    messageIds: Id<"messages">[];
+  }
+): Promise<{ success: true; updatedCount: number; skippedCount: number }> {
+  const { mailbox, messages } = await loadAuthorizedBulkMessages(
+    ctx,
+    args.mailboxId,
+    args.messageIds,
+    MAX_BULK_MESSAGE_BATCH,
+    `Batch size exceeds maximum of ${MAX_BULK_MESSAGE_BATCH} messages`
+  );
+
+  const transitions: Array<{ before: Doc<"messages">; after: Doc<"messages"> }> = [];
+  let updatedCount = 0;
+
+  for (const msg of messages) {
+    if (msg.isTrashed) continue;
+    const before: Doc<"messages"> = { ...msg };
+    const after: Doc<"messages"> = { ...before, isTrashed: true };
+    await ctx.db.patch(msg._id, { isTrashed: true });
+    await syncMessageLabelsTrashState(ctx, msg._id, true);
+    transitions.push({ before, after });
+    updatedCount++;
+  }
+
+  await applyBulkMessageCounterDelta(
+    ctx,
+    args.mailboxId,
+    mailbox.domainId,
+    transitions
+  );
+
+  return {
+    success: true,
+    updatedCount,
+    skippedCount: messages.length - updatedCount,
+  };
+}
+
+/**
+ * Restores up to MAX_BULK_MESSAGE_BATCH (15) messages from Trash, syncing `messageLabels.isTrashed`
+ * and updating `mailboxCounters` once.
+ */
+export async function bulkRestoreMessagesHandler(
+  ctx: MutationCtx,
+  args: {
+    mailboxId: Id<"mailboxes">;
+    messageIds: Id<"messages">[];
+  }
+): Promise<{ success: true; updatedCount: number; skippedCount: number }> {
+  const { mailbox, messages } = await loadAuthorizedBulkMessages(
+    ctx,
+    args.mailboxId,
+    args.messageIds,
+    MAX_BULK_MESSAGE_BATCH,
+    `Batch size exceeds maximum of ${MAX_BULK_MESSAGE_BATCH} messages`
+  );
+
+  const transitions: Array<{ before: Doc<"messages">; after: Doc<"messages"> }> = [];
+  let updatedCount = 0;
+
+  for (const msg of messages) {
+    if (!msg.isTrashed) continue;
+    const before: Doc<"messages"> = { ...msg };
+    const after: Doc<"messages"> = { ...before, isTrashed: false };
+    await ctx.db.patch(msg._id, { isTrashed: false });
+    await syncMessageLabelsTrashState(ctx, msg._id, false);
+    transitions.push({ before, after });
+    updatedCount++;
+  }
+
+  await applyBulkMessageCounterDelta(
+    ctx,
+    args.mailboxId,
+    mailbox.domainId,
+    transitions
+  );
+
+  return {
+    success: true,
+    updatedCount,
+    skippedCount: messages.length - updatedCount,
+  };
+}
+
+/**
+ * Permanently deletes up to MAX_BULK_DELETE_BATCH (10) trashed messages atomically.
+ * - Pre-verifies EVERY message is in Trash before deleting anything.
+ * - Deletes all `storedAttachments` rows, `messageLabels` rows, and `messages` docs across
+ *   the entire batch FIRST, then runs refcounted `deleteStorageBlobIfUnreferenced` once per
+ *   unique `storageId` so blobs shared within the same batch are never leaked.
+ */
+export async function bulkDeleteMessagesHandler(
+  ctx: MutationCtx,
+  args: {
+    mailboxId: Id<"mailboxes">;
+    messageIds: Id<"messages">[];
+  }
+): Promise<{ success: true; deletedCount: number }> {
+  const { mailbox, messages } = await loadAuthorizedBulkMessages(
+    ctx,
+    args.mailboxId,
+    args.messageIds,
+    MAX_BULK_DELETE_BATCH,
+    `Batch size exceeds maximum of ${MAX_BULK_DELETE_BATCH} messages for permanent deletion`
+  );
+
+  for (const msg of messages) {
+    if (!msg.isTrashed) {
+      throw new Error("Message must be in trash to delete permanently");
+    }
+  }
+
+  const storageIdsToCheck = new Set<Id<"_storage">>();
+
+  for (const msg of messages) {
+    for (const att of msg.attachments ?? []) {
+      if (att.storageId) storageIdsToCheck.add(att.storageId);
+    }
+
+    const storedRows = await ctx.db
+      .query("storedAttachments")
+      .withIndex("by_message", (q) => q.eq("messageId", msg._id))
+      .take(50);
+
+    for (const row of storedRows) {
+      storageIdsToCheck.add(row.storageId);
+      await ctx.db.delete(row._id);
+    }
+
+    await deleteMessageLabelsForMessage(ctx, msg._id);
+    await ctx.db.delete(msg._id);
+  }
+
+  for (const sid of storageIdsToCheck) {
+    await deleteStorageBlobIfUnreferenced(ctx, sid);
+  }
+
+  await applyBulkMessageCounterDelta(
+    ctx,
+    args.mailboxId,
+    mailbox.domainId,
+    messages.map((msg) => ({ before: msg, after: null }))
+  );
+
+  return { success: true, deletedCount: messages.length };
 }
 
 export interface SentAttachmentMetaInput {

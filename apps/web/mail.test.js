@@ -99,8 +99,23 @@ import MailRulesPage from "./app/(app)/(private)/mail/rules/page";
 import MailLayout from "./app/(app)/(private)/mail/layout";
 import { LabelManagementDialogs } from "./components/mail/label-management-dialogs";
 import { ShortcutHelpDialog } from "./components/mail/shortcut-help-dialog";
+import { BulkActionBar } from "./components/mail/bulk-action-bar";
+import { GoToLabelDialog } from "./components/mail/go-to-label-dialog";
 import { handleMailLabelsPost } from "./lib/api/mail-labels";
 import { handleMailRulesPost } from "./lib/api/mail-rules";
+import {
+  MAX_BULK_DELETE_CHUNK,
+  MAX_BULK_TRIAGE_CHUNK,
+  chunkMessageIds,
+  computeBulkLabelStates,
+  computeBulkSelectionActions,
+  getVisibleSelectionSummary,
+  reconcileSelection,
+  runSequentialBulkChunks,
+  selectMessageRange,
+  toggleMessageSelection,
+  toggleSelectAllVisible,
+} from "./lib/bulk-selection";
 import {
   formatRuleActionsSummary,
   formatRuleConditionsSummary,
@@ -109,9 +124,12 @@ import {
   validateRuleFormValues,
 } from "./lib/labels";
 import {
+  CHORD_TIMEOUT_MS,
   MAIL_SHORTCUT_GROUPS,
+  createShortcutDispatcher,
   isEditableTarget,
   matchesShortcut,
+  shouldIgnoreShortcutEvent,
 } from "./lib/shortcuts";
 
 describe("Email HTML sanitization & hardened sandboxed srcDoc (apps/web/lib/mail.ts)", () => {
@@ -2361,5 +2379,574 @@ describe("Custom Labels, Inbox Rules APIs, Keyboard-First Triage & SSR UI", () =
     expect(safeDecodeLabelIdParam("%ZZ")).toBe("");
     expect(safeDecodeLabelIdParam("%E0%A4%A")).toBe("");
     expect(safeDecodeLabelIdParam("lbl_abc%20123")).toBe("lbl_abc 123");
+  });
+
+  test("POST /api/mail/labels action='bulkApply' enforces auth, Pro gate, raw batch bounds, action-specific fail-closed 503, error mapping, and zero token leaks", async () => {
+    const makeReq = (body) =>
+      new Request("https://mail.hustlelaunch.com/api/mail/labels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const testEnv = {
+      RESEND_API_KEY: "re_test_bulk_secret",
+      NEXT_PUBLIC_CONVEX_URL: "https://rare-swan-648.convex.cloud",
+    };
+
+    const freeAuth = async () => ({
+      userId: "user_free",
+      has: () => false,
+      getToken: async () => "jwt_free",
+    });
+    const proAuth = async () => ({
+      userId: "user_pro",
+      has: ({ plan }) => plan === "pro",
+      getToken: async () => "jwt_pro",
+    });
+
+    // 1. Unauthenticated -> 401
+    const unauth = await handleMailLabelsPost(
+      makeReq({ action: "bulkApply", mailboxId: "mb_1", labelId: "lbl_1", messageIds: ["m_1"] }),
+      {
+        getAuth: async () => ({ userId: null, has: () => false, getToken: async () => null }),
+        getEnv: () => testEnv,
+      }
+    );
+    expect(unauth.status).toBe(401);
+
+    // 2. Free user -> 403 + upgradeUrl
+    const freeRes = await handleMailLabelsPost(
+      makeReq({ action: "bulkApply", mailboxId: "mb_1", labelId: "lbl_1", messageIds: ["m_1", "m_2"] }),
+      { getAuth: freeAuth, getEnv: () => testEnv }
+    );
+    expect(freeRes.status).toBe(403);
+    expect((await freeRes.json()).upgradeUrl).toBe("/dashboard/billing");
+
+    // 3. Empty, raw-oversized duplicate-ID padding (> 15), and bad element inside messageIds -> 400
+    for (const badIds of [
+      [],
+      Array.from({ length: 16 }, () => "m_1"),
+      ["m_1", "bad id with spaces!"],
+      ["m_1", 123],
+    ]) {
+      const badRes = await handleMailLabelsPost(
+        makeReq({ action: "bulkApply", mailboxId: "mb_1", labelId: "lbl_1", messageIds: badIds }),
+        { getAuth: proAuth, getEnv: () => testEnv }
+      );
+      expect(badRes.status).toBe(400);
+    }
+
+    // 4. Action-specific fail-closed 503: missing NEXT_PUBLIC_CONVEX_URL fails closed even if callCreate is injected
+    const failClosed = await handleMailLabelsPost(
+      makeReq({ action: "bulkApply", mailboxId: "mb_1", labelId: "lbl_1", messageIds: ["m_1"] }),
+      {
+        getAuth: proAuth,
+        getEnv: () => ({ RESEND_API_KEY: "re_test_bulk_secret" }),
+        callCreate: async () => {
+          throw new Error("should not be used");
+        },
+      }
+    );
+    expect(failClosed.status).toBe(503);
+
+    // 5. Batch-bound Convex error maps to 400 (never 502)
+    const batchErr = await handleMailLabelsPost(
+      makeReq({ action: "bulkApply", mailboxId: "mb_1", labelId: "lbl_1", messageIds: ["m_1"] }),
+      {
+        getAuth: proAuth,
+        getEnv: () => testEnv,
+        callBulkApply: async () => {
+          throw new Error("Batch size exceeds maximum of 15 messages");
+        },
+      }
+    );
+    expect(batchErr.status).toBe(400);
+
+    // 6. Pro user succeeds, deduplicates messageIds, mints v1 HMAC token, never leaks token in body
+    let capturedArgs = null;
+    const okRes = await handleMailLabelsPost(
+      makeReq({
+        action: "bulkApply",
+        mailboxId: "mb_1",
+        labelId: "lbl_1",
+        messageIds: ["m_2", "m_1", "m_2"],
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: () => testEnv,
+        callBulkApply: async (args) => {
+          capturedArgs = args;
+          return { success: true, appliedCount: 2, alreadyAppliedCount: 0 };
+        },
+      }
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("cache-control")).toBe("no-store, private");
+    expect(capturedArgs.messageIds).toEqual(["m_2", "m_1"]);
+    expect(capturedArgs.proGateToken.startsWith("v1.")).toBe(true);
+    const bodyText = await okRes.text();
+    expect(bodyText).not.toContain(capturedArgs.proGateToken);
+    expect(bodyText).not.toContain("proGateToken");
+    expect(JSON.parse(bodyText)).toEqual({
+      success: true,
+      appliedCount: 2,
+      alreadyAppliedCount: 0,
+    });
+  });
+
+  test("Pure bulk selection helpers: toggle, Shift+Click range (forward/reverse/deselect/OOB), select-all, reconciliation, chunking, sequential runner & tri-state labels", async () => {
+    const visible = ["m1", "m2", "m3", "m4", "m5"];
+
+    // 1. Toggle & empty-selection anchor reset
+    let st = toggleMessageSelection(new Set(), "m2");
+    expect(Array.from(st.selectedIds)).toEqual(["m2"]);
+    expect(st.anchorId).toBe("m2");
+
+    const cleared = toggleMessageSelection(st.selectedIds, "m2");
+    expect(cleared.selectedIds.size).toBe(0);
+    expect(cleared.anchorId).toBeNull();
+
+    // 2. Forward & reverse Shift+Click range selection + range deselect + OOB safety
+    const fwd = selectMessageRange(visible, st.selectedIds, st.anchorId, "m4");
+    expect(Array.from(fwd.selectedIds).sort()).toEqual(["m2", "m3", "m4"]);
+    expect(fwd.anchorId).toBe("m2");
+
+    const rev = selectMessageRange(visible, new Set(["m4"]), "m4", "m2");
+    expect(Array.from(rev.selectedIds).sort()).toEqual(["m2", "m3", "m4"]);
+
+    // Unchecking anchor (while selection still non-empty) then Shift+Click deselects range
+    const uncheckM2 = toggleMessageSelection(fwd.selectedIds, "m2");
+    expect(uncheckM2.anchorId).toBe("m2");
+    const rangeDeselect = selectMessageRange(visible, uncheckM2.selectedIds, uncheckM2.anchorId, "m4");
+    expect(rangeDeselect.selectedIds.size).toBe(0);
+    expect(rangeDeselect.anchorId).toBeNull();
+
+    // OOB targetId returns unchanged without inserting undefined
+    const oob = selectMessageRange(visible, new Set(["m2"]), "m2", "m_missing");
+    expect(Array.from(oob.selectedIds)).toEqual(["m2"]);
+    expect(oob.selectedIds.has(undefined)).toBe(false);
+
+    // 3. Select-all visible page & empty-list guard
+    expect(getVisibleSelectionSummary([], new Set())).toEqual({
+      selectedVisibleCount: 0,
+      allVisibleSelected: false,
+      someVisibleSelected: false,
+    });
+    const allSel = toggleSelectAllVisible(visible, new Set(["m1"]));
+    expect(allSel.selectedIds.size).toBe(5);
+    expect(getVisibleSelectionSummary(visible, allSel.selectedIds).allVisibleSelected).toBe(true);
+    const noneSel = toggleSelectAllVisible(visible, allSel.selectedIds);
+    expect(noneSel.selectedIds.size).toBe(0);
+    expect(noneSel.anchorId).toBeNull();
+
+    // 4. Reconciliation preserves exact reference when unchanged and prunes removed rows
+    const stable = reconcileSelection(fwd, visible);
+    expect(stable).toBe(fwd);
+    const pruned = reconcileSelection(fwd, ["m1", "m3", "m4"]);
+    expect(Array.from(pruned.selectedIds).sort()).toEqual(["m3", "m4"]);
+    expect(pruned.anchorId).toBeNull();
+
+    // 5. Folder action eligibility & tri-state labels
+    expect(MAX_BULK_TRIAGE_CHUNK).toBe(15);
+    expect(MAX_BULK_DELETE_CHUNK).toBe(10);
+    expect(chunkMessageIds(["a", "b", "c", "d", "e"], 2)).toEqual([["a", "b"], ["c", "d"], ["e"]]);
+
+    const actions = computeBulkSelectionActions([
+      { _id: "i1", isRead: false, isArchived: false, isSent: false, isSpam: false, isTrashed: false },
+      { _id: "a1", isRead: true, isArchived: true, isSent: false, isSpam: false, isTrashed: false },
+      { _id: "s1", isRead: true, isArchived: false, isSent: true, isSpam: false, isTrashed: false },
+      { _id: "t1", isRead: false, isArchived: false, isSent: false, isSpam: false, isTrashed: true },
+    ]);
+    expect(actions.archivableIds).toEqual(["i1"]);
+    expect(actions.archivedIds).toEqual(["a1"]);
+    expect(actions.unreadIds).toEqual(["i1", "t1"]);
+    expect(actions.readIds).toEqual(["a1", "s1"]);
+    expect(actions.trashedIds).toEqual(["t1"]);
+    expect(actions.nonTrashedIds).toEqual(["i1", "a1", "s1"]);
+
+    const states = computeBulkLabelStates(
+      [{ labelIds: ["l1", "l2"] }, { labelIds: ["l1"] }],
+      ["l1", "l2", "l3"]
+    );
+    expect(states.get("l1")).toEqual({ state: "all", appliedCount: 2, totalCount: 2 });
+    expect(states.get("l2")).toEqual({ state: "some", appliedCount: 1, totalCount: 2 });
+    expect(states.get("l3")).toEqual({ state: "none", appliedCount: 0, totalCount: 2 });
+
+    // 6. Sequential chunk runner: live-list filtering (skips empty filtered chunk), partial failure pruning, & epoch abort
+    const seenChunks = [];
+    const prunedChunks = [];
+    let liveSet = new Set(["1", "2", "5", "6"]); // chunk 2 ("3","4") concurrently deleted!
+    const liveRun = await runSequentialBulkChunks({
+      ids: ["1", "2", "3", "4", "5", "6"],
+      maxChunkSize: 2,
+      getLiveIds: () => liveSet,
+      runChunk: async (chunk) => {
+        seenChunks.push(chunk);
+        if (chunk[0] === "5") throw new Error("boom");
+      },
+      onChunkSucceeded: (chunk) => prunedChunks.push(chunk),
+    });
+    expect(seenChunks).toEqual([["1", "2"], ["5", "6"]]); // Empty filtered chunk ["3","4"] skipped!
+    expect(prunedChunks).toEqual([["1", "2"]]);
+    expect(liveRun.succeededIds).toEqual(["1", "2"]);
+    expect(liveRun.skippedMissingIds).toEqual(["3", "4"]);
+    expect(liveRun.remainingIds).toEqual(["5", "6"]);
+    expect(liveRun.error).toBeInstanceOf(Error);
+
+    let cancelled = false;
+    const abortCalls = [];
+    const aborted = await runSequentialBulkChunks({
+      ids: ["a", "b", "c", "d"],
+      maxChunkSize: 2,
+      isCancelled: () => cancelled,
+      runChunk: async (chunk) => {
+        abortCalls.push(chunk);
+        cancelled = true; // Simulate mailbox switch during chunk 1
+      },
+    });
+    expect(abortCalls).toEqual([["a", "b"]]);
+    expect(aborted.cancelled).toBe(true);
+    expect(aborted.remainingIds).toEqual(["c", "d"]);
+  });
+
+  test("Keyboard go-to chords (g i, g s, g l), x toggle select, chord precedence over s/l, Escape overlay guard, checkbox focus, and IME guards", () => {
+    const emptyDoc = { querySelectorAll: () => [] };
+    const bodyTarget = { tagName: "BODY", isContentEditable: false, closest: () => null };
+    let now = 10_000;
+    const timers = new Map();
+    let nextTimerId = 1;
+
+    const dispatcher = createShortcutDispatcher({
+      nowMs: () => now,
+      timeoutMs: CHORD_TIMEOUT_MS,
+      setTimer: (fn) => {
+        const id = nextTimerId++;
+        timers.set(id, fn);
+        return id;
+      },
+      clearTimer: (id) => {
+        timers.delete(id);
+      },
+    });
+
+    const fired = [];
+    // Register child single-key slot BEFORE parent chord slot to prove deterministic chord precedence!
+    dispatcher.register({
+      getShortcuts: () => [
+        { key: "s", handler: () => fired.push("star") },
+        { key: "l", handler: () => fired.push("label") },
+        { key: "x", handler: () => fired.push("toggle-select") },
+        { key: "#", handler: () => fired.push("delete") },
+        { key: "Escape", handler: () => fired.push("clear-selection") },
+      ],
+    });
+    dispatcher.register({
+      getShortcuts: () => [
+        { sequence: ["g", "i"], handler: () => fired.push("go-inbox") },
+        { sequence: ["g", "s"], handler: () => fired.push("go-sent") },
+        { sequence: ["g", "l"], handler: () => fired.push("go-labels") },
+        {
+          key: "?",
+          handler: () => fired.push("help"),
+          allowWhenOnlySelectorOpen: '[data-shortcut-help="true"]',
+        },
+      ],
+    });
+
+    // 1. g i, g s, g l work and NEVER trigger s (star) or l (label)
+    expect(dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc).pendingPrefix).toBe("g");
+    expect(dispatcher.handleKeyDown({ key: "i", target: bodyTarget }, emptyDoc)).toEqual({ handled: true, preventDefault: true, pendingPrefix: null });
+    expect(fired).toEqual(["go-inbox"]);
+
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "s", target: bodyTarget }, emptyDoc);
+    expect(fired).toEqual(["go-inbox", "go-sent"]); // "star" did NOT fire!
+
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "l", target: bodyTarget }, emptyDoc);
+    expect(fired).toEqual(["go-inbox", "go-sent", "go-labels"]); // "label" did NOT fire!
+
+    // 2. Chord timeout expiry: after > CHORD_TIMEOUT_MS, 's' stars normally
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    now += CHORD_TIMEOUT_MS + 1;
+    dispatcher.handleKeyDown({ key: "s", target: bodyTarget }, emptyDoc);
+    expect(fired.at(-1)).toBe("star");
+
+    // 3. g + Escape cancels chord ONLY (does NOT clear selection on same keypress); standalone Escape clears selection
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    const escChord = dispatcher.handleKeyDown({ key: "Escape", target: bodyTarget }, emptyDoc);
+    expect(escChord).toEqual({ handled: true, preventDefault: true, pendingPrefix: null });
+    expect(fired.at(-1)).toBe("star");
+    dispatcher.handleKeyDown({ key: "Escape", target: bodyTarget }, emptyDoc);
+    expect(fired.at(-1)).toBe("clear-selection");
+
+    // 4. Escape is BLOCKED when an overlay dialog/menu or editable input is active
+    //    AND an armed 'g' chord followed by an open overlay clears pending without swallowing Escape!
+    const dialogDoc = { querySelectorAll: () => [{ matches: () => false }] };
+    const escInDialog = dispatcher.handleKeyDown({ key: "Escape", target: bodyTarget }, dialogDoc);
+    expect(escInDialog.handled).toBe(false);
+    expect(escInDialog.preventDefault).toBe(false);
+
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    expect(dispatcher.getPendingPrefix()).toBe("g");
+    const escAfterArmedChordWithOverlay = dispatcher.handleKeyDown(
+      { key: "Escape", target: bodyTarget },
+      dialogDoc
+    );
+    expect(escAfterArmedChordWithOverlay).toEqual({
+      handled: false,
+      preventDefault: false,
+      pendingPrefix: null,
+    });
+
+    const helpOnlyDoc = {
+      querySelectorAll: () => [{ matches: (sel) => sel === '[data-shortcut-help="true"]' }],
+    };
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    const helpAfterArmedChord = dispatcher.handleKeyDown(
+      { key: "?", shiftKey: true, target: bodyTarget },
+      helpOnlyDoc
+    );
+    expect(helpAfterArmedChord).toEqual({
+      handled: true,
+      preventDefault: true,
+      pendingPrefix: null,
+    });
+    expect(fired.at(-1)).toBe("help");
+
+    const escInInput = dispatcher.handleKeyDown({ key: "Escape", target: { tagName: "INPUT", type: "text" } }, emptyDoc);
+    expect(escInInput.handled).toBe(false);
+
+    // 5. Unmatched second key (g + Tab or g + #) cancels chord without preventDefault() and without firing destructive '#'
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    const gTab = dispatcher.handleKeyDown({ key: "Tab", target: bodyTarget }, emptyDoc);
+    expect(gTab).toEqual({ handled: false, preventDefault: false, pendingPrefix: null });
+
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    const gHash = dispatcher.handleKeyDown({ key: "#", shiftKey: true, target: bodyTarget }, emptyDoc);
+    expect(gHash).toEqual({ handled: false, preventDefault: false, pendingPrefix: null });
+    expect(fired).not.toContain("delete");
+
+    // 6. defaultPrevented (e.g. ⌘K on document) cancels armed chord cleanly
+    dispatcher.handleKeyDown({ key: "g", target: bodyTarget }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "k", metaKey: true, defaultPrevented: true, target: bodyTarget }, emptyDoc);
+    expect(dispatcher.getPendingPrefix()).toBeNull();
+
+    // 7. x toggles select, blocks repeat, blocks inputs & IME (isComposing, Process, Dead, keyCode 229)
+    dispatcher.handleKeyDown({ key: "x", target: bodyTarget }, emptyDoc);
+    expect(fired.at(-1)).toBe("toggle-select");
+    const countBefore = fired.length;
+    dispatcher.handleKeyDown({ key: "x", repeat: true, target: bodyTarget }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "x", isComposing: true, target: bodyTarget }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "x", keyCode: 229, target: bodyTarget }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "Dead", target: bodyTarget }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "g", isComposing: true, target: bodyTarget }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "x", target: { tagName: "INPUT", type: "search" } }, emptyDoc);
+    dispatcher.handleKeyDown({ key: "g", target: { tagName: "TEXTAREA" } }, emptyDoc);
+    expect(fired.length).toBe(countBefore);
+    expect(dispatcher.getPendingPrefix()).toBeNull();
+
+    // 8. Checkbox / radio inputs are NOT text-editable (shortcuts still work), while Enter/Space on them are never hijacked
+    const checkboxTarget = {
+      tagName: "INPUT",
+      type: "checkbox",
+      isContentEditable: false,
+      closest: (sel) => (sel.includes('input[type="checkbox"]') ? {} : null),
+    };
+    expect(isEditableTarget(checkboxTarget)).toBe(false);
+    expect(isEditableTarget({ tagName: "INPUT", type: "text" })).toBe(true);
+    expect(isEditableTarget({ tagName: "INPUT" })).toBe(true);
+    expect(shouldIgnoreShortcutEvent({ key: " ", target: checkboxTarget }, emptyDoc).ignoreAll).toBe(true);
+    expect(shouldIgnoreShortcutEvent({ key: "Enter", target: checkboxTarget }, emptyDoc).ignoreAll).toBe(true);
+    dispatcher.handleKeyDown({ key: "x", target: checkboxTarget }, emptyDoc);
+    expect(fired.length).toBe(countBefore + 1);
+
+    // 9. formatConvexError allowlists bulk batch errors cleanly
+    expect(formatConvexError(new Error("At least one message is required"))).toContain("Select at least one message");
+    expect(formatConvexError(new Error("Batch size exceeds maximum of 15 messages"))).toContain("15 messages");
+    expect(formatConvexError(new Error("Batch size exceeds maximum of 10 messages for permanent deletion"))).toContain("10 messages");
+  });
+
+  test("SSR / UI tests for MessageList sibling checkboxes, BulkActionBar folder controls, ShortcutHelpDialog chords, and GoToLabelDialog", () => {
+    const sampleMessages = [
+      {
+        _id: "m_1",
+        from: { name: "Stripe", address: "billing@stripe.com" },
+        subject: "Invoice #1",
+        snippet: "Due soon",
+        date: Date.UTC(2026, 11, 14, 10, 0, 0),
+        isRead: false,
+        isStarred: false,
+        labels: [],
+        labelIds: [],
+        attachments: [],
+      },
+    ];
+
+    // 1. MessageList renders sibling checkbox BEFORE <a href>, never nested inside <a>, hides avatar below sm
+    const listHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageList, {
+          mailboxId: "mb_1",
+          canMutate: true,
+          messages: sampleMessages,
+          selectedIds: new Set(["m_1"]),
+          onToggleSelect: () => {},
+        })
+      )
+    );
+    expect(listHtml).toContain('data-testid="message-select-m_1"');
+    expect(listHtml).toContain('aria-label="Select Invoice #1"');
+    expect(listHtml).toContain('data-bulk-selected="true"');
+    expect(listHtml).toContain("hidden sm:flex");
+    const checkboxPos = listHtml.indexOf('data-testid="message-select-m_1"');
+    const linkPos = listHtml.indexOf('href="/mail/m_1?mailboxId=mb_1"');
+    expect(checkboxPos).toBeGreaterThan(-1);
+    expect(linkPos).toBeGreaterThan(checkboxPos);
+
+    // Readonly MessageList hides checkboxes
+    const roListHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageList, {
+          mailboxId: "mb_1",
+          canMutate: false,
+          messages: sampleMessages,
+          onToggleSelect: () => {},
+        })
+      )
+    );
+    expect(roListHtml).not.toContain('data-testid="message-select-m_1"');
+
+    // 2. BulkActionBar renders tri-state select-all & folder-specific controls
+    const inboxBarHtml = renderToStaticMarkup(
+      React.createElement(BulkActionBar, {
+        folder: "inbox",
+        visibleCount: 4,
+        selectedCount: 2,
+        allVisibleSelected: false,
+        someVisibleSelected: true,
+        archivableCount: 2,
+        archivedCount: 0,
+        unreadSelectedCount: 1,
+        readSelectedCount: 1,
+        isBusy: false,
+        onToggleSelectAll: () => {},
+        onClearSelection: () => {},
+        onArchive: () => {},
+        onMarkRead: () => {},
+        onLabel: () => {},
+        onTrash: () => {},
+      })
+    );
+    expect(inboxBarHtml).toContain('aria-checked="mixed"');
+    expect(inboxBarHtml).toContain("2 selected");
+    expect(inboxBarHtml).toContain('data-testid="bulk-action-archive"');
+    expect(inboxBarHtml).toContain('data-testid="bulk-action-mark-read"');
+    expect(inboxBarHtml).toContain('data-testid="bulk-action-mark-unread"');
+    expect(inboxBarHtml).toContain('data-testid="bulk-action-label"');
+    expect(inboxBarHtml).toContain('data-testid="bulk-action-trash"');
+    expect(inboxBarHtml).not.toContain('data-testid="bulk-action-delete-permanent"');
+
+    const trashBarHtml = renderToStaticMarkup(
+      React.createElement(BulkActionBar, {
+        folder: "trash",
+        visibleCount: 2,
+        selectedCount: 2,
+        allVisibleSelected: true,
+        someVisibleSelected: false,
+        archivableCount: 0,
+        archivedCount: 0,
+        unreadSelectedCount: 0,
+        readSelectedCount: 2,
+        isBusy: false,
+        onToggleSelectAll: () => {},
+        onClearSelection: () => {},
+        onRestore: () => {},
+        onDeletePermanent: () => {},
+      })
+    );
+    expect(trashBarHtml).toContain('data-testid="bulk-action-restore"');
+    expect(trashBarHtml).toContain('data-testid="bulk-action-delete-permanent"');
+    expect(trashBarHtml).toContain('aria-label="Select all 2 messages on this page"');
+    expect(trashBarHtml).not.toContain('data-testid="bulk-action-archive"');
+
+    const sentBarHtml = renderToStaticMarkup(
+      React.createElement(BulkActionBar, {
+        folder: "sent",
+        visibleCount: 2,
+        selectedCount: 1,
+        allVisibleSelected: false,
+        someVisibleSelected: true,
+        archivableCount: 0,
+        archivedCount: 0,
+        unreadSelectedCount: 0,
+        readSelectedCount: 1,
+        isBusy: false,
+        onToggleSelectAll: () => {},
+        onClearSelection: () => {},
+        onArchive: () => {},
+        onUnarchive: () => {},
+        onTrash: () => {},
+      })
+    );
+    expect(sentBarHtml).not.toContain('data-testid="bulk-action-archive"');
+    expect(sentBarHtml).not.toContain('data-testid="bulk-action-unarchive"');
+
+    // 3. ShortcutHelpDialog registry covers G then I, G then S, G then L, and X
+    const navItems = MAIL_SHORTCUT_GROUPS.find((g) => g.heading === "Navigation")?.items ?? [];
+    expect(navItems.some((i) => i.keys.join(" ") === "G I" && i.separator === "then")).toBe(true);
+    expect(navItems.some((i) => i.keys.join(" ") === "G S" && i.separator === "then")).toBe(true);
+    expect(navItems.some((i) => i.keys.join(" ") === "G L" && i.separator === "then")).toBe(true);
+    const allKeys = MAIL_SHORTCUT_GROUPS.flatMap((g) => g.items.flatMap((i) => i.keys));
+    expect(allKeys).toContain("X");
+
+    // 4. GoToLabelDialog renders cleanly on SSR without data-command-menu="true" & MailLayout keeps chord status mounted
+    const stubRouter = {
+      back: () => {},
+      forward: () => {},
+      refresh: () => {},
+      push: () => {},
+      replace: () => {},
+      prefetch: () => {},
+    };
+    expect(() =>
+      renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: stubRouter },
+          React.createElement(
+            MailWorkspaceContext.Provider,
+            { value: createMailWorkspaceLoadingFallbackValue() },
+            React.createElement(GoToLabelDialog, { open: false, onOpenChange: () => {} })
+          )
+        )
+      )
+    ).not.toThrow();
+
+    const layoutWithChordHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          ClerkEnabledContext.Provider,
+          { value: false },
+          React.createElement(
+            ConvexEnabledContext.Provider,
+            { value: false },
+            React.createElement(
+              MailLayout,
+              null,
+              React.createElement("div", null, "mail-body")
+            )
+          )
+        )
+      )
+    );
+    expect(layoutWithChordHtml).toContain('data-testid="shortcut-chord-status"');
   });
 });

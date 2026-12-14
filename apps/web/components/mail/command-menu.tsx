@@ -141,6 +141,7 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
           >
             <Inbox className="mr-2 h-4 w-4" aria-hidden="true" />
             Go to Inbox
+            <CommandShortcut>G I</CommandShortcut>
           </CommandItem>
           <CommandItem
             onSelect={() =>
@@ -163,6 +164,7 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
           >
             <Send className="mr-2 h-4 w-4" aria-hidden="true" />
             Go to Sent
+            <CommandShortcut>G S</CommandShortcut>
           </CommandItem>
           <CommandItem
             onSelect={() =>

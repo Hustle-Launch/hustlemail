@@ -1,64 +1,126 @@
 /**
- * Accessible hooks for keyboard-first triage shortcut handling in Web Mail.
- * Delegates guard/matching logic to pure `apps/web/lib/shortcuts.ts` so every
- * input/ARIA/IME/overlay/repeat edge case is unit-tested cleanly.
+ * Accessible hooks for keyboard-first triage & two-key go-to chord handling in Web Mail.
+ * Uses a single shared module-level `ShortcutDispatcher` with stable mount-once slot
+ * registration so:
+ * - Chords (`g i`, `g s`, `g l`) deterministically take precedence over single-key
+ *   shortcuts (`s` star, `l` label) regardless of React mount/re-render order.
+ * - Live Convex re-renders never tear down slots or cancel an armed `g` prefix.
+ * - Window `blur` and document `visibilitychange` always clear stale pending chords.
  */
 
 "use client";
 
-import { useEffect, useCallback } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
-  matchesShortcut,
+  createShortcutDispatcher,
   type ShortcutDefinition,
 } from "@/lib/shortcuts";
 
 export type Shortcut = ShortcutDefinition;
 
-export function useKeyboardShortcuts(shortcuts: Shortcut[]) {
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent) => {
-      if (shortcuts.length === 0) return;
+const sharedDispatcher = createShortcutDispatcher();
+let attachedListeners = 0;
 
-      const target =
-        event.target instanceof HTMLElement ? event.target : null;
+function onGlobalKeyDown(event: KeyboardEvent) {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  const doc = typeof document !== "undefined" ? document : null;
 
-      const eventLike = {
-        key: event.key,
-        ctrlKey: event.ctrlKey,
-        metaKey: event.metaKey,
-        shiftKey: event.shiftKey,
-        altKey: event.altKey,
-        repeat: event.repeat,
-        isComposing: event.isComposing,
-        keyCode: event.keyCode,
-        defaultPrevented: event.defaultPrevented,
-        target,
-      };
-
-      const doc = typeof document !== "undefined" ? document : null;
-
-      for (const shortcut of shortcuts) {
-        if (matchesShortcut(eventLike, shortcut, doc)) {
-          if (shortcut.preventDefault !== false) {
-            event.preventDefault();
-          }
-          shortcut.handler();
-          return;
-        }
-      }
+  const result = sharedDispatcher.handleKeyDown(
+    {
+      key: event.key,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      repeat: event.repeat,
+      isComposing: event.isComposing,
+      keyCode: event.keyCode,
+      defaultPrevented: event.defaultPrevented,
+      target,
     },
-    [shortcuts]
+    doc
   );
 
+  if (result.handled && result.preventDefault) {
+    event.preventDefault();
+  }
+}
+
+function onGlobalBlurOrHide() {
+  sharedDispatcher.clearPending();
+}
+
+function onVisibilityChange() {
+  if (typeof document !== "undefined" && document.hidden) {
+    sharedDispatcher.clearPending();
+  }
+}
+
+function attachGlobalShortcutListeners() {
+  if (typeof window === "undefined") return;
+  if (attachedListeners === 0) {
+    window.addEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("blur", onGlobalBlurOrHide);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+  }
+  attachedListeners++;
+}
+
+function detachGlobalShortcutListeners() {
+  if (typeof window === "undefined") return;
+  attachedListeners = Math.max(0, attachedListeners - 1);
+  if (attachedListeners === 0) {
+    window.removeEventListener("keydown", onGlobalKeyDown);
+    window.removeEventListener("blur", onGlobalBlurOrHide);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    sharedDispatcher.clearPending();
+  }
+}
+
+/**
+ * Registers a stable shortcut slot once on mount and reads the latest `shortcuts`
+ * array via ref so live updates never disrupt an armed two-key chord.
+ */
+export function useKeyboardShortcuts(shortcuts: Shortcut[]) {
+  const shortcutsRef = useRef<Shortcut[]>(shortcuts);
+  shortcutsRef.current = shortcuts;
+
   useEffect(() => {
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleKeyDown]);
+    attachGlobalShortcutListeners();
+    const unregister = sharedDispatcher.register({
+      getShortcuts: () => shortcutsRef.current,
+    });
+    return () => {
+      unregister();
+      detachGlobalShortcutListeners();
+    };
+  }, []);
+}
+
+/**
+ * Subscribes to the active two-key chord prefix (e.g. `"g"` while awaiting `i`/`s`/`l`),
+ * returning `null` on SSR and when idle.
+ */
+export function usePendingShortcutChord(): string | null {
+  return useSyncExternalStore(
+    sharedDispatcher.subscribePending,
+    sharedDispatcher.getPendingPrefix,
+    () => null
+  );
 }
 
 export interface MailShortcutHandlers {
   onNavigateUp?: () => void;
   onNavigateDown?: () => void;
+  onToggleSelect?: () => void;
+  onClearSelection?: () => void;
+  onGoToInbox?: () => void;
+  onGoToSent?: () => void;
+  onGoToLabels?: () => void;
   onArchive?: () => void;
   onLabel?: () => void;
   onReply?: () => void;
@@ -74,6 +136,11 @@ export interface MailShortcutHandlers {
 export function useMailShortcuts({
   onNavigateUp,
   onNavigateDown,
+  onToggleSelect,
+  onClearSelection,
+  onGoToInbox,
+  onGoToSent,
+  onGoToLabels,
   onArchive,
   onLabel,
   onReply,
@@ -86,11 +153,26 @@ export function useMailShortcuts({
   onHelp,
 }: MailShortcutHandlers) {
   const shortcuts: Shortcut[] = [];
+  if (onGoToInbox) {
+    shortcuts.push({ sequence: ["g", "i"], handler: onGoToInbox });
+  }
+  if (onGoToSent) {
+    shortcuts.push({ sequence: ["g", "s"], handler: onGoToSent });
+  }
+  if (onGoToLabels) {
+    shortcuts.push({ sequence: ["g", "l"], handler: onGoToLabels });
+  }
   if (onNavigateDown) {
     shortcuts.push({ key: "j", handler: onNavigateDown, allowRepeat: true });
   }
   if (onNavigateUp) {
     shortcuts.push({ key: "k", handler: onNavigateUp, allowRepeat: true });
+  }
+  if (onToggleSelect) {
+    shortcuts.push({ key: "x", handler: onToggleSelect });
+  }
+  if (onClearSelection) {
+    shortcuts.push({ key: "Escape", handler: onClearSelection });
   }
   if (onArchive) shortcuts.push({ key: "e", handler: onArchive });
   if (onLabel) shortcuts.push({ key: "l", handler: onLabel });

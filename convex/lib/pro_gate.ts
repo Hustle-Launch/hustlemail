@@ -22,9 +22,25 @@ export type ProGateAction =
   | "labels:create"
   | "labels:rename"
   | "labels:apply"
+  | "labels:bulkApply"
   | "rules:create"
   | "rules:update"
   | "rules:reorder";
+
+/**
+ * Collision-proof structured JSON canonical target identifier for bulk label application.
+ * Trims entries, deduplicates, and sorts `messageIds` deterministically without dropping empty strings.
+ */
+export function buildBulkLabelTargetId(
+  labelId: string,
+  messageIds: readonly string[]
+): string {
+  const cleanLabelId = labelId.trim();
+  const uniqueSortedIds = Array.from(
+    new Set(messageIds.map((id) => String(id).trim()))
+  ).sort();
+  return JSON.stringify([cleanLabelId, uniqueSortedIds]);
+}
 
 export interface ProGatePayloadInput {
   userId: string;
