@@ -9,7 +9,7 @@
 
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
@@ -34,6 +34,11 @@ import {
 } from "@/components/mail/mail-workspace-provider";
 import { MessageView } from "@/components/mail/message-view";
 import {
+  LabelPickerDialog,
+  type LabelPickerTarget,
+} from "@/components/mail/label-picker-dialog";
+import {
+  labelsListByMailboxRef,
   mutationsArchiveMessageRef,
   mutationsDeleteMessageRef,
   mutationsMarkAsReadRef,
@@ -43,6 +48,7 @@ import {
   mutationsTrashMessageRef,
   mutationsUnarchiveMessageRef,
   queriesGetMessageRef,
+  type LabelItem,
 } from "@/lib/convex-api";
 import { formatConvexError } from "@/lib/domains";
 import { buildMailRouteHref } from "@/lib/mail";
@@ -52,14 +58,45 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
   const {
     isAuthLoading,
     isAuthenticated,
+    isPro,
+    isProLoading,
     selectedMailboxId,
     canCompose,
+    labels,
+    labelsById,
+    openCreateLabelDialog,
   } = useMailWorkspace();
 
   const message = useQuery(
     queriesGetMessageRef,
     isAuthenticated && messageId ? { messageId } : "skip"
   );
+
+  // If deep-linked to a message in another accessible mailbox, fetch that mailbox's labels too
+  const crossMailboxLabels = useQuery(
+    labelsListByMailboxRef,
+    isAuthenticated &&
+      message &&
+      message.mailboxId !== selectedMailboxId
+      ? { mailboxId: message.mailboxId }
+      : "skip"
+  );
+
+  const effectiveLabels =
+    message && message.mailboxId !== selectedMailboxId
+      ? (crossMailboxLabels ?? [])
+      : labels;
+
+  const effectiveLabelsById = useMemo(() => {
+    if (!message || message.mailboxId === selectedMailboxId) {
+      return labelsById;
+    }
+    const map = new Map<string, LabelItem>();
+    for (const lbl of effectiveLabels) {
+      map.set(lbl._id, lbl);
+    }
+    return map;
+  }, [message, selectedMailboxId, labelsById, effectiveLabels]);
 
   const markAsReadMutation = useMutation(mutationsMarkAsReadRef);
   const toggleStarMutation = useMutation(mutationsToggleStarRef);
@@ -83,6 +120,10 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
   const [isRedirectingAfterDelete, setIsRedirectingAfterDelete] =
     useState(false);
   const deletingRef = useRef(false);
+
+  const [labelPickerTarget, setLabelPickerTarget] =
+    useState<LabelPickerTarget | null>(null);
+  const labelButtonRef = useRef<HTMLButtonElement | null>(null);
 
   // Auto-mark unread message read ONCE on first visit (ONLY for writable roles).
   // Always record message._id on initial visit (even when already read) so clicking
@@ -263,11 +304,24 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
         <MessageView
           message={message}
           threadMessages={message.thread}
+          labelsById={effectiveLabelsById}
           backHref={backHref}
           canMutate={canMutate}
           canReply={canReply}
           isDomainOwner={message.mailboxRole === "owner"}
           isBusy={isBusy || isDeleting || isRedirectingAfterDelete}
+          labelButtonRef={labelButtonRef}
+          onLabel={
+            canMutate
+              ? () =>
+                  setLabelPickerTarget({
+                    messageId: message._id,
+                    mailboxId: message.mailboxId,
+                    subject: message.subject,
+                    labelIds: message.labelIds ?? [],
+                  })
+              : undefined
+          }
           onStar={() =>
             void runAction(
               () => toggleStarMutation({ messageId: message._id }),
@@ -435,6 +489,25 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <LabelPickerDialog
+        target={labelPickerTarget}
+        liveLabelIds={message.labelIds ?? []}
+        labels={effectiveLabels}
+        isPro={isPro}
+        isProLoading={isProLoading}
+        onClose={() => setLabelPickerTarget(null)}
+        onCreateNewLabel={
+          message.mailboxId === selectedMailboxId
+            ? openCreateLabelDialog
+            : undefined
+        }
+        onRestoreFocus={() => {
+          if (labelButtonRef.current?.isConnected) {
+            labelButtonRef.current.focus();
+          }
+        }}
+      />
     </div>
   );
 }

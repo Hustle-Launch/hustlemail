@@ -18,7 +18,7 @@ import React, {
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useConvexAuth, useQuery } from "convex/react";
-import { useUser } from "@clerk/nextjs";
+import { useAuth, useUser } from "@clerk/nextjs";
 import {
   AlertCircle,
   Inbox,
@@ -34,10 +34,13 @@ import {
   DashboardErrorBoundary,
   DashboardUnavailableState,
 } from "@/components/dashboard/dashboard-convex-states";
+import { PRO_PLAN_SLUG } from "@/lib/billing";
 import {
+  labelsListByMailboxRef,
   queriesGetUnreadCountsRef,
   queriesListAccessibleMailboxesRef,
   type AccessibleMailboxItem,
+  type LabelItem,
   type UnreadCountsResult,
 } from "@/lib/convex-api";
 import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
@@ -57,6 +60,7 @@ const KNOWN_MAIL_ROUTES = new Set([
   "/mail/trash",
   "/mail/search",
   "/mail/compose",
+  "/mail/rules",
 ]);
 
 /**
@@ -90,11 +94,19 @@ export function buildSwitchMailboxHref(
   };
 }
 
+export type LabelDialogRequest =
+  | { kind: "create" }
+  | { kind: "rename"; label: LabelItem }
+  | { kind: "delete"; label: LabelItem }
+  | null;
+
 export interface MailWorkspaceContextValue {
   convexEnabled: boolean;
   isAuthLoading: boolean;
   isAuthenticated: boolean;
   currentUserId: string | null;
+  isPro: boolean;
+  isProLoading: boolean;
   mailboxesLoading: boolean;
   allMailboxes: AccessibleMailboxItem[];
   webmailMailboxes: AccessibleMailboxItem[];
@@ -105,11 +117,23 @@ export interface MailWorkspaceContextValue {
   canCompose: boolean;
   isSelectedReadonly: boolean;
   unreadCounts: UnreadCountsResult;
+  labels: LabelItem[];
+  labelsLoading: boolean;
+  labelsById: ReadonlyMap<string, LabelItem>;
   fallbackNotice: string | null;
   dismissFallbackNotice: () => void;
   selectMailbox: (nextMailboxId: string) => void;
   mobileNavOpen: boolean;
   setMobileNavOpen: (open: boolean) => void;
+  shortcutHelpOpen: boolean;
+  setShortcutHelpOpen: (open: boolean) => void;
+  labelDialog: LabelDialogRequest;
+  deletingLabelId: string | null;
+  setDeletingLabelId: (id: string | null) => void;
+  openCreateLabelDialog: () => void;
+  openRenameLabelDialog: (label: LabelItem) => void;
+  openDeleteLabelDialog: (label: LabelItem) => void;
+  closeLabelDialog: () => void;
 }
 
 const DEFAULT_UNREAD: UnreadCountsResult = {
@@ -123,11 +147,15 @@ const DEFAULT_UNREAD: UnreadCountsResult = {
   outboundFailed: 0,
 };
 
+const EMPTY_LABELS_MAP: ReadonlyMap<string, LabelItem> = new Map();
+
 const defaultMailWorkspaceValue: MailWorkspaceContextValue = {
   convexEnabled: false,
   isAuthLoading: false,
   isAuthenticated: false,
   currentUserId: null,
+  isPro: false,
+  isProLoading: false,
   mailboxesLoading: false,
   allMailboxes: [],
   webmailMailboxes: [],
@@ -138,11 +166,23 @@ const defaultMailWorkspaceValue: MailWorkspaceContextValue = {
   canCompose: false,
   isSelectedReadonly: false,
   unreadCounts: DEFAULT_UNREAD,
+  labels: [],
+  labelsLoading: false,
+  labelsById: EMPTY_LABELS_MAP,
   fallbackNotice: null,
   dismissFallbackNotice: () => {},
   selectMailbox: () => {},
   mobileNavOpen: false,
   setMobileNavOpen: () => {},
+  shortcutHelpOpen: false,
+  setShortcutHelpOpen: () => {},
+  labelDialog: null,
+  deletingLabelId: null,
+  setDeletingLabelId: () => {},
+  openCreateLabelDialog: () => {},
+  openRenameLabelDialog: () => {},
+  openDeleteLabelDialog: () => {},
+  closeLabelDialog: () => {},
 };
 
 export const MailWorkspaceContext = createContext<MailWorkspaceContextValue>(
@@ -273,21 +313,32 @@ export function MailFallbackNoticeBanner() {
   );
 }
 
-function ClerkUserIdBridge({
+function ClerkMailBridge({
   children,
 }: {
-  children: (userId: string | null) => React.ReactNode;
+  children: (authState: {
+    userId: string | null;
+    isPro: boolean;
+    isProLoading: boolean;
+  }) => React.ReactNode;
 }) {
-  const { user, isLoaded } = useUser();
-  const userId = isLoaded ? (user?.id ?? null) : null;
-  return <>{children(userId)}</>;
+  const { user, isLoaded: userLoaded } = useUser();
+  const { isLoaded: authLoaded, has } = useAuth();
+  const userId = userLoaded ? (user?.id ?? null) : null;
+  const isProLoading = !authLoaded;
+  const isPro = authLoaded ? Boolean(has?.({ plan: PRO_PLAN_SLUG })) : false;
+  return <>{children({ userId, isPro, isProLoading })}</>;
 }
 
 function MailWorkspaceLiveInner({
   currentUserId,
+  isPro,
+  isProLoading,
   children,
 }: {
   currentUserId: string | null;
+  isPro: boolean;
+  isProLoading: boolean;
   children: React.ReactNode;
 }) {
   const router = useRouter();
@@ -315,6 +366,9 @@ function MailWorkspaceLiveInner({
   );
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const [labelDialog, setLabelDialog] = useState<LabelDialogRequest>(null);
+  const [deletingLabelId, setDeletingLabelId] = useState<string | null>(null);
 
   const urlMailboxId = searchParams.get("mailboxId")?.trim() || null;
 
@@ -381,10 +435,16 @@ function MailWorkspaceLiveInner({
     router,
   ]);
 
-  // Close mobile drawer when navigating between mail routes
+  // Close mobile drawer & clear stale deletingLabelId transition guard when navigating between mail routes
   useEffect(() => {
     setMobileNavOpen(false);
+    setDeletingLabelId(null);
   }, [pathname]);
+
+  // Clear open label dialog if active mailbox changes (prevents stale mailbox submissions)
+  useEffect(() => {
+    setLabelDialog(null);
+  }, [selectedMailboxId]);
 
   const unreadQuery = useQuery(
     queriesGetUnreadCountsRef,
@@ -392,6 +452,60 @@ function MailWorkspaceLiveInner({
       ? { mailboxId: selectedMailboxId }
       : "skip"
   );
+
+  const rawLabels = useQuery(
+    labelsListByMailboxRef,
+    isAuthenticated && selectedMailboxId
+      ? { mailboxId: selectedMailboxId }
+      : "skip"
+  );
+
+  const labels = useMemo(() => rawLabels ?? [], [rawLabels]);
+  const labelsById = useMemo(() => {
+    const map = new Map<string, LabelItem>();
+    for (const label of labels) {
+      map.set(label._id, label);
+    }
+    return map;
+  }, [labels]);
+
+  const openLabelDialogSafely = useCallback(
+    (next: LabelDialogRequest) => {
+      if (mobileNavOpen) {
+        setMobileNavOpen(false);
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => setLabelDialog(next));
+        } else {
+          setLabelDialog(next);
+        }
+        return;
+      }
+      setLabelDialog(next);
+    },
+    [mobileNavOpen]
+  );
+
+  const openCreateLabelDialog = useCallback(() => {
+    openLabelDialogSafely({ kind: "create" });
+  }, [openLabelDialogSafely]);
+
+  const openRenameLabelDialog = useCallback(
+    (label: LabelItem) => {
+      openLabelDialogSafely({ kind: "rename", label });
+    },
+    [openLabelDialogSafely]
+  );
+
+  const openDeleteLabelDialog = useCallback(
+    (label: LabelItem) => {
+      openLabelDialogSafely({ kind: "delete", label });
+    },
+    [openLabelDialogSafely]
+  );
+
+  const closeLabelDialog = useCallback(() => {
+    setLabelDialog(null);
+  }, []);
 
   const selectMailbox = useCallback(
     (nextMailboxId: string) => {
@@ -424,6 +538,8 @@ function MailWorkspaceLiveInner({
       isAuthLoading,
       isAuthenticated,
       currentUserId,
+      isPro,
+      isProLoading,
       mailboxesLoading:
         isAuthLoading || (isAuthenticated && rawMailboxes === undefined),
       allMailboxes: rawMailboxes ?? [],
@@ -435,16 +551,32 @@ function MailWorkspaceLiveInner({
       canCompose: writableMailboxes.length > 0,
       isSelectedReadonly: selectedMailbox?.role === "readonly",
       unreadCounts: unreadQuery ?? DEFAULT_UNREAD,
+      labels,
+      labelsLoading:
+        isAuthLoading ||
+        (isAuthenticated && Boolean(selectedMailboxId) && rawLabels === undefined),
+      labelsById,
       fallbackNotice,
       dismissFallbackNotice: () => setFallbackNotice(null),
       selectMailbox,
       mobileNavOpen,
       setMobileNavOpen,
+      shortcutHelpOpen,
+      setShortcutHelpOpen,
+      labelDialog,
+      deletingLabelId,
+      setDeletingLabelId,
+      openCreateLabelDialog,
+      openRenameLabelDialog,
+      openDeleteLabelDialog,
+      closeLabelDialog,
     }),
     [
       isAuthLoading,
       isAuthenticated,
       currentUserId,
+      isPro,
+      isProLoading,
       rawMailboxes,
       webmailMailboxes,
       writableMailboxes,
@@ -452,9 +584,19 @@ function MailWorkspaceLiveInner({
       selectedMailboxId,
       onlyAliases,
       unreadQuery,
+      labels,
+      rawLabels,
+      labelsById,
       fallbackNotice,
       selectMailbox,
       mobileNavOpen,
+      shortcutHelpOpen,
+      labelDialog,
+      deletingLabelId,
+      openCreateLabelDialog,
+      openRenameLabelDialog,
+      openDeleteLabelDialog,
+      closeLabelDialog,
     ]
   );
 
@@ -513,15 +655,23 @@ export function MailWorkspaceProvider({
         }
       >
         {clerkEnabled ? (
-          <ClerkUserIdBridge>
-            {(userId) => (
-              <MailWorkspaceLiveInner currentUserId={userId}>
+          <ClerkMailBridge>
+            {({ userId, isPro, isProLoading }) => (
+              <MailWorkspaceLiveInner
+                currentUserId={userId}
+                isPro={isPro}
+                isProLoading={isProLoading}
+              >
                 {children}
               </MailWorkspaceLiveInner>
             )}
-          </ClerkUserIdBridge>
+          </ClerkMailBridge>
         ) : (
-          <MailWorkspaceLiveInner currentUserId={null}>
+          <MailWorkspaceLiveInner
+            currentUserId={null}
+            isPro={false}
+            isProLoading={false}
+          >
             {children}
           </MailWorkspaceLiveInner>
         )}

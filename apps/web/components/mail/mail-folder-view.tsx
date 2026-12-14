@@ -50,8 +50,12 @@ import {
   MailUnavailableState,
   useMailWorkspace,
 } from "@/components/mail/mail-workspace-provider";
-import { MessageList } from "@/components/mail/message-list";
+import { MessageList, type MessageListItem } from "@/components/mail/message-list";
 import { OutboundQueuePanel } from "@/components/mail/outbound-queue-panel";
+import {
+  LabelPickerDialog,
+  type LabelPickerTarget,
+} from "@/components/mail/label-picker-dialog";
 import {
   mutationsArchiveMessageRef,
   mutationsDeleteMessageRef,
@@ -141,6 +145,8 @@ function MailFolderLiveInner({
   const {
     isAuthLoading,
     isAuthenticated,
+    isPro,
+    isProLoading,
     mailboxesLoading,
     selectedMailbox,
     selectedMailboxId,
@@ -148,6 +154,10 @@ function MailFolderLiveInner({
     canCompose,
     isSelectedReadonly,
     unreadCounts,
+    labels,
+    labelsById,
+    setShortcutHelpOpen,
+    openCreateLabelDialog,
   } = useMailWorkspace();
 
   const meta = FOLDER_META[folder];
@@ -173,12 +183,19 @@ function MailFolderLiveInner({
   const [isDeleting, setIsDeleting] = useState(false);
   const deletingRef = useRef(false);
 
+  // Label picker dialog state (`l` shortcut or row action menu)
+  const [labelPickerTarget, setLabelPickerTarget] =
+    useState<LabelPickerTarget | null>(null);
+  const labelRestoreFocusRef = useRef<HTMLElement | null>(null);
+  const focusCurrentRowRef = useRef<(() => void) | null>(null);
+
   // Reset transient folder state cleanly when switching mailboxes
   useEffect(() => {
     setActionError(null);
     setQueueActionError(null);
     setDeletingMessage(null);
     setDeleteError(null);
+    setLabelPickerTarget(null);
     setLimit(50);
     prevQueueMapRef.current.clear();
     dismissedQueueIdsRef.current.clear();
@@ -454,6 +471,39 @@ function MailFolderLiveInner({
     [runRowMutation, markAsSpamMutation]
   );
 
+  const handleOpenLabelPicker = useCallback(
+    (msg: MessageListItem, restoreEl?: HTMLElement | null) => {
+      if (!selectedMailboxId) return;
+      labelRestoreFocusRef.current = restoreEl ?? null;
+      setLabelPickerTarget({
+        messageId: msg._id,
+        mailboxId: selectedMailboxId,
+        subject: msg.subject,
+        labelIds: msg.labelIds ?? [],
+      });
+    },
+    [selectedMailboxId]
+  );
+
+  const handleReply = useCallback(
+    (id: string) => {
+      router.push(
+        buildMailRouteHref("/mail/compose", selectedMailboxId, {
+          replyTo: id,
+        })
+      );
+    },
+    [router, selectedMailboxId]
+  );
+
+  const activeLabelPickerLiveIds = useMemo(() => {
+    if (!labelPickerTarget) return undefined;
+    const found = (messages ?? []).find(
+      (m) => m._id === labelPickerTarget.messageId
+    );
+    return found ? (found.labelIds ?? []) : undefined;
+  }, [labelPickerTarget, messages]);
+
   const handleRequestPermanentDelete = useCallback(
     (id: string) => {
       const target = (messages ?? []).find((m) => m._id === id) ?? null;
@@ -658,7 +708,7 @@ function MailFolderLiveInner({
       </div>
 
       {/* Keyboard shortcuts hint */}
-      <div className="hidden sm:flex items-center gap-4 px-4 py-2 bg-muted/30 border-b text-xs text-muted-foreground shrink-0">
+      <div className="hidden sm:flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2 bg-muted/30 border-b text-xs text-muted-foreground shrink-0">
         <span>
           <kbd className="kbd">J</kbd>/<kbd className="kbd">K</kbd> navigate
         </span>
@@ -673,7 +723,22 @@ function MailFolderLiveInner({
           )}
         {canMutate && (
           <span>
+            <kbd className="kbd">L</kbd> label
+          </span>
+        )}
+        {canMutate && (
+          <span>
             <kbd className="kbd">S</kbd> star
+          </span>
+        )}
+        {(canMutate || canCompose) && folder !== "trash" && folder !== "spam" && (
+          <span>
+            <kbd className="kbd">R</kbd> reply
+          </span>
+        )}
+        {canMutate && (
+          <span>
+            <kbd className="kbd">#</kbd> delete
           </span>
         )}
         <span>
@@ -684,6 +749,15 @@ function MailFolderLiveInner({
             <kbd className="kbd">C</kbd> compose
           </span>
         )}
+        <button
+          type="button"
+          onClick={() => setShortcutHelpOpen(true)}
+          className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+          aria-label="Show keyboard shortcuts"
+        >
+          <kbd className="kbd">?</kbd>
+          <span>shortcuts</span>
+        </button>
       </div>
 
       <MailFallbackNoticeBanner />
@@ -734,10 +808,13 @@ function MailFolderLiveInner({
               messages={visibleMessages}
               mailboxId={selectedMailboxId}
               folder={folder}
+              labelsById={labelsById}
               showRecipients={folder === "sent"}
               density={density}
               canMutate={canMutate}
+              canReply={canMutate || canCompose}
               focusResetKey={`${folder}:${selectedMailboxId}:${inboxFilter}`}
+              focusCurrentRowRef={focusCurrentRowRef}
               emptyTitle={
                 folder === "inbox" && inboxFilter !== "all"
                   ? "No matching messages"
@@ -751,6 +828,14 @@ function MailFolderLiveInner({
               emptyAction={emptyAction}
               onSelect={handleSelect}
               onStar={canMutate ? handleStar : undefined}
+              onLabel={canMutate ? handleOpenLabelPicker : undefined}
+              onReply={
+                (canMutate || canCompose) &&
+                folder !== "trash" &&
+                folder !== "spam"
+                  ? handleReply
+                  : undefined
+              }
               onArchive={
                 canMutate &&
                 folder !== "archive" &&
@@ -836,7 +921,13 @@ function MailFolderLiveInner({
           }
         }}
       >
-        <DialogContent disableClose={isDeleting}>
+        <DialogContent
+          disableClose={isDeleting}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            focusCurrentRowRef.current?.();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Delete message permanently?</DialogTitle>
             <DialogDescription>
@@ -888,6 +979,25 @@ function MailFolderLiveInner({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Accessible Label Picker Dialog (`l` shortcut or row action) */}
+      <LabelPickerDialog
+        target={labelPickerTarget}
+        liveLabelIds={activeLabelPickerLiveIds}
+        labels={labels}
+        isPro={isPro}
+        isProLoading={isProLoading}
+        onClose={() => setLabelPickerTarget(null)}
+        onCreateNewLabel={openCreateLabelDialog}
+        onRestoreFocus={() => {
+          const el = labelRestoreFocusRef.current;
+          if (el && el.isConnected) {
+            el.focus();
+          } else {
+            focusCurrentRowRef.current?.();
+          }
+        }}
+      />
     </div>
   );
 }

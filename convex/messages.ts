@@ -19,7 +19,9 @@ import {
   listMailboxMessagesPaginated,
   markAsSpamHandler,
   searchMailboxMessages,
+  trashMessageHandler,
 } from "./lib/messages";
+import { hardenedRemoveLegacyLabelsHandler } from "./lib/labels";
 import { applyMessageCounterDelta } from "./lib/stats";
 
 const filterValidator = v.union(
@@ -196,12 +198,7 @@ export const archive = mutation({
 export const trash = mutation({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
-    const { message } = await requireMessageAccess(ctx, args.id, "member");
-    await ctx.db.patch(args.id, { isTrashed: true });
-    await applyMessageCounterDelta(ctx, message, {
-      ...message,
-      isTrashed: true,
-    });
+    await trashMessageHandler(ctx, { messageId: args.id });
   },
 });
 
@@ -218,8 +215,10 @@ export const updateLabels = mutation({
     labels: v.array(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireMessageAccess(ctx, args.id, "member");
-    await ctx.db.patch(args.id, { labels: args.labels });
+    await hardenedRemoveLegacyLabelsHandler(ctx, {
+      messageId: args.id,
+      labels: args.labels,
+    });
   },
 });
 

@@ -226,6 +226,7 @@ export default defineSchema({
     ),
     // State
     labels: v.array(v.string()),
+    labelIds: v.optional(v.array(v.id("labels"))),
     isRead: v.boolean(),
     isStarred: v.boolean(),
     isArchived: v.boolean(),
@@ -611,4 +612,77 @@ export default defineSchema({
     .index("by_domain", ["domainId", "createdAt"])
     .index("by_mailbox_status", ["mailboxId", "status", "createdAt"])
     .index("by_status_expires", ["status", "expiresAt"]),
+
+  /** Mailbox-scoped custom webmail labels (Pro-gated creation/rename; bounded <= 50/mailbox). */
+  labels: defineTable({
+    domainId: v.id("domains"),
+    mailboxId: v.id("mailboxes"),
+    name: v.string(),
+    normalizedName: v.string(),
+    color: v.union(
+      v.literal("indigo"),
+      v.literal("blue"),
+      v.literal("emerald"),
+      v.literal("amber"),
+      v.literal("rose"),
+      v.literal("purple"),
+      v.literal("cyan"),
+      v.literal("zinc")
+    ),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_mailbox", ["mailboxId", "createdAt"])
+    .index("by_mailbox_normalized_name", ["mailboxId", "normalizedName"])
+    .index("by_domain", ["domainId"]),
+
+  /**
+   * Zero-filter join table mapping custom labels to messages for O(limit) label folder queries.
+   * Prefix queries on `mailboxId` and `messageId` reuse the composite indexes below.
+   */
+  messageLabels: defineTable({
+    domainId: v.id("domains"),
+    mailboxId: v.id("mailboxes"),
+    labelId: v.id("labels"),
+    messageId: v.id("messages"),
+    isTrashed: v.boolean(),
+    receivedAt: v.number(),
+  })
+    .index("by_mailbox_label_received", [
+      "mailboxId",
+      "labelId",
+      "isTrashed",
+      "receivedAt",
+    ])
+    .index("by_message_label", ["messageId", "labelId"])
+    .index("by_label", ["labelId"])
+    .index("by_domain", ["domainId"]),
+
+  /** Mailbox-scoped inbound automation rules evaluated server-side with bounded work per message. */
+  inboxRules: defineTable({
+    domainId: v.id("domains"),
+    mailboxId: v.id("mailboxes"),
+    name: v.string(),
+    enabled: v.boolean(),
+    priority: v.number(),
+    matchMode: v.union(v.literal("all"), v.literal("any")),
+    conditions: v.object({
+      fromContains: v.optional(v.string()),
+      toContains: v.optional(v.string()),
+      subjectContains: v.optional(v.string()),
+      hasAttachment: v.optional(v.boolean()),
+    }),
+    actions: v.object({
+      applyLabelId: v.optional(v.id("labels")),
+      archive: v.optional(v.boolean()),
+      markRead: v.optional(v.boolean()),
+      star: v.optional(v.boolean()),
+    }),
+    stopProcessing: v.optional(v.boolean()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_mailbox", ["mailboxId", "priority", "createdAt"])
+    .index("by_mailbox_enabled", ["mailboxId", "enabled", "priority", "createdAt"])
+    .index("by_domain", ["domainId"]),
 });

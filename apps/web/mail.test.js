@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
   EMAIL_IFRAME_CSP,
   MAX_COMPOSE_ATTACHMENT_BYTES,
@@ -91,6 +92,27 @@ import AnalyticsPage, {
 import SecurityPage, {
   buildDomainSecurityChecks,
 } from "./app/(app)/(private)/dashboard/security/page";
+import LabelFolderPage, {
+  safeDecodeLabelIdParam,
+} from "./app/(app)/(private)/mail/label/[labelId]/page";
+import MailRulesPage from "./app/(app)/(private)/mail/rules/page";
+import MailLayout from "./app/(app)/(private)/mail/layout";
+import { LabelManagementDialogs } from "./components/mail/label-management-dialogs";
+import { ShortcutHelpDialog } from "./components/mail/shortcut-help-dialog";
+import { handleMailLabelsPost } from "./lib/api/mail-labels";
+import { handleMailRulesPost } from "./lib/api/mail-rules";
+import {
+  formatRuleActionsSummary,
+  formatRuleConditionsSummary,
+  resolveMessageDisplayLabels,
+  validateLabelNameClient,
+  validateRuleFormValues,
+} from "./lib/labels";
+import {
+  MAIL_SHORTCUT_GROUPS,
+  isEditableTarget,
+  matchesShortcut,
+} from "./lib/shortcuts";
 
 describe("Email HTML sanitization & hardened sandboxed srcDoc (apps/web/lib/mail.ts)", () => {
   test("strips scripts, event handlers, dangerous containers, tracking pixels, and disallowed URLs", () => {
@@ -1668,5 +1690,676 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
         )
       )
     ).toContain("uncertain after 24 hours");
+  });
+});
+
+describe("Custom Labels, Inbox Rules APIs, Keyboard-First Triage & SSR UI", () => {
+  test("POST /api/mail/labels & /api/mail/rules enforce 401/403 Pro gate (with upgradeUrl), 400 validation, pk_test_ compatibility, private headers, and zero token leak", async () => {
+    const makeReq = (url, body) =>
+      new Request(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const testEnv = {
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_demo",
+      CLERK_SECRET_KEY: "sk_test_demo",
+      RESEND_API_KEY: "re_test_shared_secret",
+      NEXT_PUBLIC_CONVEX_URL: "https://rare-swan-648.convex.cloud",
+    };
+
+    // 1. Unauthenticated -> 401
+    const unauthRes = await handleMailLabelsPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/labels", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "VIP",
+        color: "indigo",
+      }),
+      {
+        getAuth: async () => ({
+          userId: null,
+          has: () => false,
+          getToken: async () => null,
+        }),
+        getEnv: () => testEnv,
+      }
+    );
+    expect(unauthRes.status).toBe(401);
+    expect(unauthRes.headers.get("cache-control")).toBe("no-store, private");
+    expect(unauthRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+    // 2. Free user -> 403 with upgradeUrl="/dashboard/billing" on BOTH labels & rules
+    const freeAuth = async () => ({
+      userId: "user_free",
+      has: () => false,
+      getToken: async () => "jwt_free",
+    });
+    const freeLabelRes = await handleMailLabelsPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/labels", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "VIP",
+        color: "indigo",
+      }),
+      { getAuth: freeAuth, getEnv: () => testEnv }
+    );
+    expect(freeLabelRes.status).toBe(403);
+    const freeLabelJson = await freeLabelRes.json();
+    expect(freeLabelJson.upgradeUrl).toBe("/dashboard/billing");
+
+    const freeRuleRes = await handleMailRulesPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/rules", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "Auto archive",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "news@" },
+        actions: { archive: true },
+      }),
+      { getAuth: freeAuth, getEnv: () => testEnv }
+    );
+    expect(freeRuleRes.status).toBe(403);
+    expect((await freeRuleRes.json()).upgradeUrl).toBe("/dashboard/billing");
+
+    // 3. Pro user succeeds EVEN under pk_test_ (no accidental relay test-mode 503), mints server-only HMAC token, never leaks token in response!
+    const proAuth = async () => ({
+      userId: "user_pro",
+      has: ({ plan }) => plan === "pro",
+      getToken: async () => "jwt_pro",
+    });
+
+    let capturedLabelToken = "";
+    const okLabelRes = await handleMailLabelsPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/labels", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "Receipts",
+        color: "emerald",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: () => testEnv,
+        callCreate: async (args) => {
+          capturedLabelToken = args.proGateToken;
+          return {
+            _id: "lbl_1",
+            domainId: "dom_1",
+            mailboxId: args.mailboxId,
+            name: args.name,
+            normalizedName: args.name.toLowerCase(),
+            color: args.color,
+            createdAt: 1,
+            updatedAt: 1,
+          };
+        },
+      }
+    );
+    expect(okLabelRes.status).toBe(200);
+    expect(capturedLabelToken.startsWith("v1.")).toBe(true);
+    const okLabelText = await okLabelRes.text();
+    expect(okLabelText).not.toContain(capturedLabelToken);
+    expect(okLabelText).not.toContain("proGateToken");
+
+    // 4. Duplicate label -> 409, invalid conditions -> 400, missing secret -> 503
+    const dupLabelRes = await handleMailLabelsPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/labels", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "Receipts",
+        color: "emerald",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: () => testEnv,
+        callCreate: async () => {
+          throw new Error("Label name already exists in this mailbox");
+        },
+      }
+    );
+    expect(dupLabelRes.status).toBe(409);
+
+    const badRuleRes = await handleMailRulesPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/rules", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "Empty",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "   " },
+        actions: { star: true },
+      }),
+      { getAuth: proAuth, getEnv: () => testEnv }
+    );
+    expect(badRuleRes.status).toBe(400);
+
+    const noSecretRes = await handleMailRulesPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/rules", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "Valid",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "stripe.com" },
+        actions: { archive: true },
+      }),
+      { getAuth: proAuth, getEnv: () => ({ NEXT_PUBLIC_CONVEX_URL: testEnv.NEXT_PUBLIC_CONVEX_URL }) }
+    );
+    expect(noSecretRes.status).toBe(503);
+
+    // 5. Pro rule creation & reorder succeed cleanly with zero token leak
+    let capturedRuleToken = "";
+    const okRuleRes = await handleMailRulesPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/rules", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "Invoices",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "stripe.com", hasAttachment: true },
+        actions: { applyLabelId: "lbl_1", archive: true, markRead: true, star: true },
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: () => testEnv,
+        callCreate: async (args) => {
+          capturedRuleToken = args.proGateToken;
+          return {
+            _id: "rule_1",
+            domainId: "dom_1",
+            mailboxId: args.mailboxId,
+            priority: 0,
+            createdAt: 1,
+            updatedAt: 1,
+            ...args.rule,
+          };
+        },
+      }
+    );
+    expect(okRuleRes.status).toBe(200);
+    expect(capturedRuleToken.startsWith("v1.")).toBe(true);
+    const okRuleText = await okRuleRes.text();
+    expect(okRuleText).not.toContain(capturedRuleToken);
+
+    // 6. ArgumentValidationError maps to 400 (never 502) and null Convex token maps to 401
+    const valErrLabelRes = await handleMailLabelsPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/labels", {
+        action: "apply",
+        mailboxId: "mb_1",
+        messageId: "not_a_real_convex_id",
+        labelId: "lbl_1",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: () => testEnv,
+        callApply: async () => {
+          throw new Error("ArgumentValidationError: Expected ID for table messages");
+        },
+      }
+    );
+    expect(valErrLabelRes.status).toBe(400);
+
+    const valErrRuleRes = await handleMailRulesPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/rules", {
+        action: "update",
+        mailboxId: "mb_1",
+        ruleId: "not_a_real_convex_id",
+        name: "Test",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "a@b.com" },
+        actions: { star: true },
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: () => testEnv,
+        callUpdate: async () => {
+          throw new Error("Value does not match validator");
+        },
+      }
+    );
+    expect(valErrRuleRes.status).toBe(400);
+
+    const nullJwtRes = await handleMailLabelsPost(
+      makeReq("https://mail.hustlelaunch.com/api/mail/labels", {
+        action: "create",
+        mailboxId: "mb_1",
+        name: "VIP",
+        color: "indigo",
+      }),
+      {
+        getAuth: async () => ({
+          userId: "user_pro",
+          has: ({ plan }) => plan === "pro",
+          getToken: async () => null,
+        }),
+        getEnv: () => testEnv,
+      }
+    );
+    expect(nullJwtRes.status).toBe(401);
+  });
+
+  test("Keyboard-first triage shortcut matcher handles j/k/e/l/s/r/#/? and blocks inputs, ARIA textboxes, IME, repeats, Cmd/Ctrl chords, and open overlays", () => {
+    const emptyDoc = { querySelectorAll: () => [] };
+    const bodyTarget = { tagName: "BODY", isContentEditable: false, closest: () => null };
+
+    // All required triage shortcuts match on clean body target
+    for (const [key, extra] of [
+      ["j", { allowRepeat: true }],
+      ["k", { allowRepeat: true }],
+      ["e", {}],
+      ["l", {}],
+      ["s", {}],
+      ["r", {}],
+      ["#", {}],
+      ["?", {}],
+    ]) {
+      expect(matchesShortcut({ key, target: bodyTarget }, { key, ...extra }, emptyDoc)).toBe(true);
+    }
+
+    // Shifted '#' / '?' and macOS UK Option+3 '#' match naturally
+    expect(matchesShortcut({ key: "#", shiftKey: true, target: bodyTarget }, { key: "#" }, emptyDoc)).toBe(true);
+    expect(matchesShortcut({ key: "#", altKey: true, target: bodyTarget }, { key: "#" }, emptyDoc)).toBe(true);
+    expect(matchesShortcut({ key: "?", shiftKey: true, target: bodyTarget }, { key: "?" }, emptyDoc)).toBe(true);
+
+    // Repeat is ALLOWED for j/k and BLOCKED for destructive/single-shot keys (#, e, l, s, r, ?)
+    expect(matchesShortcut({ key: "j", repeat: true, target: bodyTarget }, { key: "j", allowRepeat: true }, emptyDoc)).toBe(true);
+    expect(matchesShortcut({ key: "k", repeat: true, target: bodyTarget }, { key: "k", allowRepeat: true }, emptyDoc)).toBe(true);
+    for (const key of ["e", "l", "s", "r", "#", "?"]) {
+      expect(matchesShortcut({ key, repeat: true, target: bodyTarget }, { key }, emptyDoc)).toBe(false);
+    }
+
+    // Cmd/Ctrl browser chords are NEVER hijacked
+    expect(matchesShortcut({ key: "r", metaKey: true, target: bodyTarget }, { key: "r" }, emptyDoc)).toBe(false);
+    expect(matchesShortcut({ key: "s", ctrlKey: true, target: bodyTarget }, { key: "s" }, emptyDoc)).toBe(false);
+    expect(matchesShortcut({ key: "l", metaKey: true, target: bodyTarget }, { key: "l" }, emptyDoc)).toBe(false);
+
+    // NEVER fire inside INPUT, TEXTAREA, SELECT, contentEditable, ARIA textbox/combobox/searchbox/spinbutton, or IME composing
+    const editableTargets = [
+      { tagName: "INPUT" },
+      { tagName: "TEXTAREA" },
+      { tagName: "SELECT" },
+      { tagName: "DIV", isContentEditable: true },
+      { tagName: "DIV", getAttribute: (n) => (n === "role" ? "textbox" : null) },
+      { tagName: "DIV", getAttribute: (n) => (n === "role" ? "searchbox" : null) },
+      { tagName: "DIV", getAttribute: (n) => (n === "role" ? "combobox" : null) },
+      { tagName: "SPAN", closest: () => ({}) },
+    ];
+    for (const target of editableTargets) {
+      expect(isEditableTarget(target)).toBe(true);
+      for (const key of ["j", "k", "e", "l", "s", "r", "#", "?"]) {
+        expect(matchesShortcut({ key, target }, { key }, emptyDoc)).toBe(false);
+      }
+    }
+    expect(matchesShortcut({ key: "e", isComposing: true, target: bodyTarget }, { key: "e" }, emptyDoc)).toBe(false);
+    expect(matchesShortcut({ key: "e", keyCode: 229, target: bodyTarget }, { key: "e" }, emptyDoc)).toBe(false);
+
+    // Open dialog / alertdialog / menu blocks triage keys; '?' toggles ONLY when [data-shortcut-help="true"] is the sole open overlay
+    const genericDialogDoc = {
+      querySelectorAll: () => [{ matches: () => false }],
+    };
+    expect(matchesShortcut({ key: "e", target: bodyTarget }, { key: "e" }, genericDialogDoc)).toBe(false);
+    expect(
+      matchesShortcut(
+        { key: "?", target: bodyTarget },
+        { key: "?", allowWhenOnlySelectorOpen: '[data-shortcut-help="true"]' },
+        genericDialogDoc
+      )
+    ).toBe(false);
+
+    const helpDialogOnlyDoc = {
+      querySelectorAll: () => [{ matches: (sel) => sel === '[data-shortcut-help="true"]' }],
+    };
+    expect(matchesShortcut({ key: "e", target: bodyTarget }, { key: "e" }, helpDialogOnlyDoc)).toBe(false);
+    expect(
+      matchesShortcut(
+        { key: "?", target: bodyTarget },
+        { key: "?", allowWhenOnlySelectorOpen: '[data-shortcut-help="true"]' },
+        helpDialogOnlyDoc
+      )
+    ).toBe(true);
+  });
+
+  test("Custom label helpers, search labelIds resolution, buildSwitchMailboxHref, and formatConvexError mappings", () => {
+    expect(validateLabelNameClient("  Receipts ").valid).toBe(true);
+    expect(validateLabelNameClient("   ").valid).toBe(false);
+    expect(validateLabelNameClient("a\nb").valid).toBe(false);
+
+    const labelsById = new Map([
+      ["lbl_1", { _id: "lbl_1", name: "Receipts", color: "emerald" }],
+      ["lbl_2", { _id: "lbl_2", name: "VIP", color: "rose" }],
+      ["lbl_3", { _id: "lbl_3", name: "Urgent", color: "amber" }],
+    ]);
+
+    // Never exposes deleted/orphan labelIds; resolves live labels & preserves legacy labels
+    const resolved = resolveMessageDisplayLabels(
+      { labelIds: ["lbl_1", "lbl_deleted_orphan", "lbl_2"], labels: ["Legacy"] },
+      labelsById
+    );
+    expect(resolved.map((l) => l.name)).toEqual(["Receipts", "VIP", "Legacy"]);
+
+    // Search filterMessageSummaries resolves custom labelIds for label:<name>
+    const searchMsg = {
+      _id: "m1",
+      domainId: "d1",
+      mailboxId: "mb1",
+      messageId: "<1@a.test>",
+      from: { address: "a@b.test" },
+      to: [{ address: "u@a.test" }],
+      subject: "Hello",
+      snippet: "Hi",
+      attachments: [],
+      labels: [],
+      labelIds: ["lbl_1"],
+      isRead: false,
+      isStarred: false,
+      isArchived: false,
+      isDraft: false,
+      isSent: false,
+      isSpam: false,
+      isTrashed: false,
+      date: Date.now(),
+      receivedAt: Date.now(),
+    };
+    const matched = filterMessageSummaries(
+      [searchMsg],
+      parseMailSearchQuery("label:receipts"),
+      labelsById
+    );
+    expect(matched).toHaveLength(1);
+
+    // Mailbox switch preserves /mail/rules and safely redirects /mail/label/* -> /mail/inbox
+    expect(buildSwitchMailboxHref("/mail/rules", "mailboxId=mb_1", "mb_2")).toEqual({
+      method: "replace",
+      href: "/mail/rules?mailboxId=mb_2",
+    });
+    expect(buildSwitchMailboxHref("/mail/label/lbl_1", "mailboxId=mb_1", "mb_2")).toEqual({
+      method: "push",
+      href: "/mail/inbox?mailboxId=mb_2",
+    });
+
+    // Rule form validation & summaries
+    const badForm = validateRuleFormValues({
+      name: "Test",
+      enabled: true,
+      matchMode: "all",
+      fromContains: "",
+      toContains: "",
+      subjectContains: "",
+      attachmentChoice: "any",
+      applyLabelId: "",
+      archive: false,
+      markRead: false,
+      star: false,
+      stopProcessing: false,
+    });
+    expect(badForm.valid).toBe(false);
+
+    const goodForm = validateRuleFormValues({
+      name: "Invoices",
+      enabled: true,
+      matchMode: "all",
+      fromContains: "stripe.com",
+      toContains: "",
+      subjectContains: "Invoice",
+      attachmentChoice: "has",
+      applyLabelId: "lbl_1",
+      archive: true,
+      markRead: true,
+      star: false,
+      stopProcessing: true,
+    });
+    expect(goodForm.valid).toBe(true);
+    expect(formatRuleConditionsSummary(goodForm.value.conditions)).toEqual([
+      'From contains "stripe.com"',
+      'Subject contains "Invoice"',
+      "Has attachment",
+    ]);
+    expect(formatRuleActionsSummary(goodForm.value.actions, labelsById)).toEqual([
+      'Apply label "Receipts"',
+      "Archive",
+      "Mark as read",
+    ]);
+
+    // formatConvexError allowlist covers label & rule errors cleanly
+    expect(formatConvexError(new Error("Label name already exists in this mailbox"))).toContain("already exists");
+    expect(formatConvexError(new Error("Label limit reached (maximum 50 per mailbox)"))).toContain("50 custom labels");
+    expect(formatConvexError(new Error("Rule limit reached (maximum 25 per mailbox)"))).toContain("25 inbox rules");
+    expect(formatConvexError(new Error("Unauthorized: Pro authorization token mismatch"))).toContain("HustleMail Pro");
+  });
+
+  test("SSR / UI tests for live Sidebar labels & Inbox Rules, MessageList custom label badges (+N overflow), MessageView Labels button, ShortcutHelpDialog, and /mail/label & /mail/rules fallbacks", () => {
+    const activeMb = {
+      _id: "mb_1",
+      domainId: "dom_1",
+      name: "support",
+      type: "shared",
+      createdAt: 1000,
+      role: "owner",
+      domain: { _id: "dom_1", name: "acme.test", status: "active" },
+    };
+    const customLabels = [
+      { _id: "lbl_1", domainId: "dom_1", mailboxId: "mb_1", name: "Receipts", normalizedName: "receipts", color: "emerald", createdAt: 1, updatedAt: 1 },
+      { _id: "lbl_2", domainId: "dom_1", mailboxId: "mb_1", name: "Clients", normalizedName: "clients", color: "indigo", createdAt: 2, updatedAt: 2 },
+      { _id: "lbl_3", domainId: "dom_1", mailboxId: "mb_1", name: "VIP", normalizedName: "vip", color: "rose", createdAt: 3, updatedAt: 3 },
+    ];
+    const labelsById = new Map(customLabels.map((l) => [l._id, l]));
+
+    // 1. Sidebar renders live custom label folder links, Create button, Inbox Rules, Shortcuts (?), and ZERO fake hardcoded labels
+    const sidebarHtml = renderToStaticMarkup(
+      React.createElement(
+        ClerkEnabledContext.Provider,
+        { value: false },
+        React.createElement(
+          MailWorkspaceContext.Provider,
+          {
+            value: {
+              ...createMailWorkspaceLoadingFallbackValue(),
+              isAuthLoading: false,
+              isAuthenticated: true,
+              isPro: true,
+              isProLoading: false,
+              mailboxesLoading: false,
+              labelsLoading: false,
+              selectedMailboxId: "mb_1",
+              selectedMailbox: activeMb,
+              webmailMailboxes: [activeMb],
+              writableMailboxes: [activeMb],
+              labels: customLabels,
+              labelsById,
+            },
+          },
+          React.createElement(Sidebar)
+        )
+      )
+    );
+    expect(sidebarHtml).toContain("/mail/label/lbl_1?mailboxId=mb_1");
+    expect(sidebarHtml).toContain("Receipts");
+    expect(sidebarHtml).toContain('aria-label="Create custom label"');
+    expect(sidebarHtml).toContain('aria-label="Actions for label Receipts"');
+    expect(sidebarHtml).toContain("/mail/rules?mailboxId=mb_1");
+    expect(sidebarHtml).toContain("Inbox Rules");
+    expect(sidebarHtml).toContain("Shortcuts");
+    expect(sidebarHtml).not.toContain("label:work");
+
+    // Readonly sidebar hides Create & per-label Actions buttons
+    const roSidebarHtml = renderToStaticMarkup(
+      React.createElement(
+        ClerkEnabledContext.Provider,
+        { value: false },
+        React.createElement(
+          MailWorkspaceContext.Provider,
+          {
+            value: {
+              ...createMailWorkspaceLoadingFallbackValue(),
+              isAuthLoading: false,
+              isAuthenticated: true,
+              mailboxesLoading: false,
+              labelsLoading: false,
+              selectedMailboxId: "mb_1",
+              selectedMailbox: { ...activeMb, role: "readonly" },
+              isSelectedReadonly: true,
+              webmailMailboxes: [{ ...activeMb, role: "readonly" }],
+              labels: customLabels,
+              labelsById,
+            },
+          },
+          React.createElement(Sidebar)
+        )
+      )
+    );
+    expect(roSidebarHtml).toContain("Receipts");
+    expect(roSidebarHtml).not.toContain('aria-label="Create custom label"');
+    expect(roSidebarHtml).not.toContain('aria-label="Actions for label Receipts"');
+
+    // 2. MessageList renders resolved custom labels, +1 overflow badge, and never leaks raw orphan IDs
+    const listHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageList, {
+          mailboxId: "mb_1",
+          labelsById,
+          canMutate: true,
+          canReply: true,
+          messages: [
+            {
+              _id: "m_1",
+              from: { name: "Stripe", address: "billing@stripe.com" },
+              subject: "Receipt #9",
+              snippet: "Thank you",
+              date: Date.UTC(2026, 11, 14, 10, 0, 0),
+              isRead: false,
+              isStarred: false,
+              labels: [],
+              labelIds: ["lbl_1", "lbl_2", "lbl_3", "lbl_deleted_raw_id"],
+              attachments: [],
+            },
+          ],
+        })
+      )
+    );
+    expect(listHtml).toContain("Receipts");
+    expect(listHtml).toContain("Clients");
+    expect(listHtml).toContain("+1");
+    expect(listHtml).not.toContain("lbl_deleted_raw_id");
+
+    // 3. MessageView renders Labels (l) toolbar button + resolved custom labels (hidden when readonly)
+    const msgDoc = {
+      _id: "m_1",
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      messageId: "<m1@a.test>",
+      from: { name: "Stripe", address: "billing@stripe.com" },
+      to: [{ address: "support@acme.test" }],
+      subject: "Receipt #9",
+      snippet: "Thank you",
+      bodyText: "Thank you",
+      attachments: [],
+      labels: [],
+      labelIds: ["lbl_1", "lbl_deleted_raw_id"],
+      isRead: true,
+      isStarred: false,
+      isArchived: false,
+      isDraft: false,
+      isSent: false,
+      isSpam: false,
+      isTrashed: false,
+      date: Date.UTC(2026, 11, 14, 10, 0, 0),
+      receivedAt: Date.UTC(2026, 11, 14, 10, 0, 0),
+    };
+    const mvHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageView, {
+          message: msgDoc,
+          labelsById,
+          backHref: "/mail/inbox",
+          canMutate: true,
+          canReply: true,
+          onLabel: () => {},
+        })
+      )
+    );
+    expect(mvHtml).toContain('aria-label="Manage labels"');
+    expect(mvHtml).toContain("Receipts");
+    expect(mvHtml).not.toContain("lbl_deleted_raw_id");
+
+    // 4. ShortcutHelpDialog registry covers all required triage keys (j/k, e, l, s, r, #, ?)
+    const allHelpKeys = MAIL_SHORTCUT_GROUPS.flatMap((g) => g.items.flatMap((i) => i.keys));
+    for (const k of ["J", "K", "E", "L", "S", "R", "#", "?"]) {
+      expect(allHelpKeys).toContain(k);
+    }
+    // ShortcutHelpDialog renders safely without throwing during SSR
+    expect(() =>
+      renderToStaticMarkup(
+        React.createElement(ShortcutHelpDialog, {
+          open: false,
+          onOpenChange: () => {},
+        })
+      )
+    ).not.toThrow();
+
+    // 5. /mail/label/[labelId], /mail/rules, MailLayout, & LabelManagementDialogs render safely when ConvexProvider is unmounted + malformed URI param never throws URIError
+    for (const [PageComp, expectedTestId] of [
+      [LabelFolderPage, "mail-label-backend-unavailable"],
+      [MailRulesPage, "mail-rules-backend-unavailable"],
+    ]) {
+      const html = renderToStaticMarkup(
+        React.createElement(
+          ConvexEnabledContext.Provider,
+          { value: false },
+          React.createElement(PageComp)
+        )
+      );
+      expect(html).toContain(expectedTestId);
+    }
+
+    const stubRouter = {
+      back: () => {},
+      forward: () => {},
+      refresh: () => {},
+      push: () => {},
+      replace: () => {},
+      prefetch: () => {},
+    };
+
+    const layoutHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          ClerkEnabledContext.Provider,
+          { value: false },
+          React.createElement(
+            ConvexEnabledContext.Provider,
+            { value: false },
+            React.createElement(
+              MailLayout,
+              null,
+              React.createElement("div", null, "child-content")
+            )
+          )
+        )
+      )
+    );
+    expect(layoutHtml).toContain("child-content");
+
+    expect(
+      renderToStaticMarkup(
+        React.createElement(
+          ConvexEnabledContext.Provider,
+          { value: false },
+          React.createElement(LabelManagementDialogs)
+        )
+      )
+    ).toBe("");
+
+    expect(safeDecodeLabelIdParam("%ZZ")).toBe("");
+    expect(safeDecodeLabelIdParam("%E0%A4%A")).toBe("");
+    expect(safeDecodeLabelIdParam("lbl_abc%20123")).toBe("lbl_abc 123");
   });
 });

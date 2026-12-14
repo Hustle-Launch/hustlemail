@@ -28,6 +28,8 @@ import {
   AlertTriangle,
   ShieldAlert,
   Send,
+  Tag,
+  Reply,
 } from "lucide-react";
 import { cn, formatDate, truncate, getInitials } from "@/lib/utils";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -49,10 +51,13 @@ import { useMailShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import type {
   DeliveryBounceType,
   DeliveryStatus,
+  LabelItem,
   MailFolder,
   MailAddress,
 } from "@/lib/convex-api";
+import { resolveMessageDisplayLabels } from "@/lib/labels";
 import { buildMailRouteHref, getDeliveryStatusMeta } from "@/lib/mail";
+import { hasBlockingOverlay } from "@/lib/shortcuts";
 
 export interface MessageListItem {
   _id: string;
@@ -71,17 +76,21 @@ export interface MessageListItem {
   deliveryBounceType?: DeliveryBounceType;
   deliveryUpdatedAt?: number;
   labels: string[];
+  labelIds?: string[];
   attachments: { filename: string }[];
 }
 
 export interface MessageListProps {
   messages: MessageListItem[];
   mailboxId?: string | null;
-  folder?: MailFolder;
+  folder?: MailFolder | "label";
+  labelsById?: ReadonlyMap<string, LabelItem>;
   showRecipients?: boolean;
   density?: "comfortable" | "compact";
   canMutate?: boolean;
+  canReply?: boolean;
   focusResetKey?: string;
+  focusCurrentRowRef?: React.MutableRefObject<(() => void) | null>;
   selectedId?: string;
   emptyTitle?: string;
   emptyDescription?: string;
@@ -95,16 +104,11 @@ export interface MessageListProps {
   onRestore?: (id: string) => void;
   onDeletePermanent?: (id: string) => void;
   onMarkRead?: (id: string, read: boolean) => void;
+  onLabel?: (message: MessageListItem, restoreFocusEl?: HTMLElement | null) => void;
+  onReply?: (id: string) => void;
   onCompose?: () => void;
   onSearch?: () => void;
 }
-
-const labelColors: Record<string, string> = {
-  work: "bg-blue-500/20 text-blue-300 border-blue-500/40",
-  personal: "bg-green-500/20 text-green-300 border-green-500/40",
-  important: "bg-red-500/20 text-red-300 border-red-500/40",
-  updates: "bg-yellow-500/20 text-yellow-300 border-yellow-500/40",
-};
 
 function DeliveryStatusIcon({
   status,
@@ -152,10 +156,13 @@ export function MessageList({
   messages,
   mailboxId,
   folder = "inbox",
+  labelsById,
   showRecipients = false,
   density = "comfortable",
   canMutate = true,
+  canReply = false,
   focusResetKey,
+  focusCurrentRowRef,
   selectedId,
   emptyTitle = "No messages",
   emptyDescription = "This folder is empty.",
@@ -169,26 +176,117 @@ export function MessageList({
   onRestore,
   onDeletePermanent,
   onMarkRead,
+  onLabel,
+  onReply,
   onCompose,
   onSearch,
 }: MessageListProps) {
-  const [focusedIndex, setFocusedIndex] = useState(0);
+  const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
+  const [fallbackIndex, setFallbackIndex] = useState(0);
   const linkRefs = useRef<Map<string, HTMLAnchorElement>>(new Map());
+  const emptyFallbackRef = useRef<HTMLDivElement | null>(null);
+  const listFocusActiveRef = useRef(false);
+  const prevStateRef = useRef<{ ids: string[]; focusedId: string | null; focusedIdx: number }>({
+    ids: [],
+    focusedId: null,
+    focusedIdx: -1,
+  });
 
   useEffect(() => {
-    setFocusedIndex(0);
+    setFocusedMessageId(null);
+    setFallbackIndex(0);
+    listFocusActiveRef.current = false;
   }, [focusResetKey]);
 
-  const safeFocusedIndex =
-    messages.length === 0
-      ? -1
-      : Math.min(Math.max(0, focusedIndex), messages.length - 1);
+  const safeFocusedIndex = (() => {
+    if (messages.length === 0) return -1;
+    if (focusedMessageId) {
+      const idx = messages.findIndex((m) => m._id === focusedMessageId);
+      if (idx >= 0) return idx;
+    }
+    return Math.min(Math.max(0, fallbackIndex), messages.length - 1);
+  })();
+
+  const focusedMessage =
+    safeFocusedIndex >= 0 ? (messages[safeFocusedIndex] ?? null) : null;
+
+  const focusCurrentRow = useCallback(() => {
+    if (focusedMessage) {
+      const el = linkRefs.current.get(focusedMessage._id);
+      if (el && el.isConnected) {
+        el.focus();
+        el.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
+    if (emptyFallbackRef.current?.isConnected) {
+      emptyFallbackRef.current.focus();
+    }
+  }, [focusedMessage]);
+
+  useEffect(() => {
+    if (!focusCurrentRowRef) return;
+    focusCurrentRowRef.current = focusCurrentRow;
+    return () => {
+      if (focusCurrentRowRef.current === focusCurrentRow) {
+        focusCurrentRowRef.current = null;
+      }
+    };
+  }, [focusCurrentRowRef, focusCurrentRow]);
+
+  // Preserve real DOM focus when archiving, deleting, or unlabeling removes the focused row
+  // (never steal focus while a dialog/menu such as LabelPickerDialog is open)
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    const currentIds = messages.map((m) => m._id);
+
+    if (
+      listFocusActiveRef.current &&
+      prev.focusedId &&
+      !currentIds.includes(prev.focusedId)
+    ) {
+      const overlayOpen =
+        typeof document !== "undefined" && hasBlockingOverlay(document);
+      if (messages.length > 0) {
+        const nextIndex = Math.min(
+          Math.max(0, prev.focusedIdx),
+          messages.length - 1
+        );
+        const replacement = messages[nextIndex];
+        if (replacement) {
+          setFocusedMessageId(replacement._id);
+          setFallbackIndex(nextIndex);
+          if (!overlayOpen) {
+            const el = linkRefs.current.get(replacement._id);
+            if (el) {
+              el.focus();
+              el.scrollIntoView({ block: "nearest" });
+            }
+          }
+        }
+      } else {
+        setFocusedMessageId(null);
+        setFallbackIndex(0);
+        if (!overlayOpen) {
+          emptyFallbackRef.current?.focus();
+        }
+      }
+    }
+
+    prevStateRef.current = {
+      ids: currentIds,
+      focusedId: focusedMessage?._id ?? null,
+      focusedIdx: safeFocusedIndex,
+    };
+  }, [messages, focusedMessage?._id, safeFocusedIndex]);
 
   const focusRowAtIndex = useCallback(
     (nextIndex: number) => {
-      setFocusedIndex(nextIndex);
       const target = messages[nextIndex];
       if (!target) return;
+      setFocusedMessageId(target._id);
+      setFallbackIndex(nextIndex);
+      listFocusActiveRef.current = true;
       const el = linkRefs.current.get(target._id);
       if (el) {
         el.focus();
@@ -200,63 +298,93 @@ export function MessageList({
 
   const handleNavigateUp = useCallback(() => {
     if (messages.length === 0) return;
-    const base = Math.min(Math.max(0, focusedIndex), messages.length - 1);
+    const activeEl =
+      typeof document !== "undefined" ? document.activeElement : null;
+    const activeLink = focusedMessage
+      ? linkRefs.current.get(focusedMessage._id)
+      : null;
+    if (activeLink && activeEl !== activeLink && !focusedMessageId) {
+      focusRowAtIndex(0);
+      return;
+    }
+    const base = safeFocusedIndex >= 0 ? safeFocusedIndex : 0;
     focusRowAtIndex(Math.max(0, base - 1));
-  }, [focusedIndex, messages.length, focusRowAtIndex]);
+  }, [messages.length, focusedMessage, focusedMessageId, safeFocusedIndex, focusRowAtIndex]);
 
   const handleNavigateDown = useCallback(() => {
     if (messages.length === 0) return;
-    const base = Math.min(Math.max(0, focusedIndex), messages.length - 1);
+    const activeEl =
+      typeof document !== "undefined" ? document.activeElement : null;
+    const activeLink = focusedMessage
+      ? linkRefs.current.get(focusedMessage._id)
+      : null;
+    // First 'j' on entering a folder focuses row 0 instead of skipping straight to row 1
+    if (!focusedMessageId && activeLink && activeEl !== activeLink) {
+      focusRowAtIndex(0);
+      return;
+    }
+    const base = safeFocusedIndex >= 0 ? safeFocusedIndex : 0;
     focusRowAtIndex(Math.min(messages.length - 1, base + 1));
-  }, [focusedIndex, messages.length, focusRowAtIndex]);
+  }, [messages.length, focusedMessage, focusedMessageId, safeFocusedIndex, focusRowAtIndex]);
 
   const handleOpen = useCallback(() => {
-    if (safeFocusedIndex >= 0 && messages[safeFocusedIndex]) {
-      onSelect?.(messages[safeFocusedIndex]._id);
+    if (focusedMessage) {
+      onSelect?.(focusedMessage._id);
     }
-  }, [messages, safeFocusedIndex, onSelect]);
+  }, [focusedMessage, onSelect]);
 
   const handleArchiveShortcut = useCallback(() => {
-    if (!canMutate || safeFocusedIndex < 0) return;
-    const target = messages[safeFocusedIndex];
-    if (!target || target.isTrashed || target.isSent || target.isSpam) return;
+    if (!canMutate || !focusedMessage) return;
+    const target = focusedMessage;
+    if (target.isTrashed || target.isSent || target.isSpam) return;
     if (folder === "sent" || folder === "spam" || folder === "trash") return;
+    listFocusActiveRef.current = true;
     if (folder === "archive" || target.isArchived) {
       onUnarchive?.(target._id);
     } else {
       onArchive?.(target._id);
     }
-  }, [canMutate, folder, messages, safeFocusedIndex, onArchive, onUnarchive]);
+  }, [canMutate, folder, focusedMessage, onArchive, onUnarchive]);
 
   const handleStarShortcut = useCallback(() => {
-    if (!canMutate || safeFocusedIndex < 0) return;
-    const target = messages[safeFocusedIndex];
-    if (target) onStar?.(target._id);
-  }, [canMutate, messages, safeFocusedIndex, onStar]);
+    if (!canMutate || !focusedMessage) return;
+    onStar?.(focusedMessage._id);
+  }, [canMutate, focusedMessage, onStar]);
 
   const handleDeleteShortcut = useCallback(() => {
-    if (!canMutate || safeFocusedIndex < 0) return;
-    const target = messages[safeFocusedIndex];
-    if (!target) return;
-    if (folder === "trash" || target.isTrashed) {
-      onDeletePermanent?.(target._id);
+    if (!canMutate || !focusedMessage) return;
+    listFocusActiveRef.current = true;
+    if (folder === "trash" || focusedMessage.isTrashed) {
+      onDeletePermanent?.(focusedMessage._id);
     } else {
-      onTrash?.(target._id);
+      onTrash?.(focusedMessage._id);
     }
-  }, [
-    canMutate,
-    folder,
-    messages,
-    safeFocusedIndex,
-    onTrash,
-    onDeletePermanent,
-  ]);
+  }, [canMutate, folder, focusedMessage, onTrash, onDeletePermanent]);
 
   const handleMarkReadShortcut = useCallback(() => {
-    if (!canMutate || safeFocusedIndex < 0) return;
-    const target = messages[safeFocusedIndex];
-    if (target) onMarkRead?.(target._id, !target.isRead);
-  }, [canMutate, messages, safeFocusedIndex, onMarkRead]);
+    if (!canMutate || !focusedMessage) return;
+    onMarkRead?.(focusedMessage._id, !focusedMessage.isRead);
+  }, [canMutate, focusedMessage, onMarkRead]);
+
+  const handleLabelShortcut = useCallback(() => {
+    if (!canMutate || !focusedMessage || !onLabel) return;
+    listFocusActiveRef.current = true;
+    const rowLink = linkRefs.current.get(focusedMessage._id) ?? null;
+    onLabel(focusedMessage, rowLink);
+  }, [canMutate, focusedMessage, onLabel]);
+
+  const handleReplyShortcut = useCallback(() => {
+    if (!canReply || !focusedMessage || !onReply) return;
+    if (
+      folder === "spam" ||
+      folder === "trash" ||
+      focusedMessage.isSpam ||
+      focusedMessage.isTrashed
+    ) {
+      return;
+    }
+    onReply(focusedMessage._id);
+  }, [canReply, folder, focusedMessage, onReply]);
 
   const allowArchiveShortcut =
     canMutate &&
@@ -266,15 +394,27 @@ export function MessageList({
     folder !== "trash" &&
     Boolean(onArchive || onUnarchive);
 
+  const allowReplyShortcut =
+    canReply &&
+    messages.length > 0 &&
+    folder !== "spam" &&
+    folder !== "trash" &&
+    Boolean(onReply);
+
   useMailShortcuts({
     onNavigateUp: messages.length > 0 ? handleNavigateUp : undefined,
     onNavigateDown: messages.length > 0 ? handleNavigateDown : undefined,
     onOpen: messages.length > 0 && onSelect ? handleOpen : undefined,
     onArchive: allowArchiveShortcut ? handleArchiveShortcut : undefined,
+    onLabel:
+      canMutate && messages.length > 0 && onLabel
+        ? handleLabelShortcut
+        : undefined,
     onStar:
       canMutate && messages.length > 0 && onStar
         ? handleStarShortcut
         : undefined,
+    onReply: allowReplyShortcut ? handleReplyShortcut : undefined,
     onDelete:
       canMutate && messages.length > 0 && (onTrash || onDeletePermanent)
         ? handleDeleteShortcut
@@ -290,8 +430,10 @@ export function MessageList({
   if (messages.length === 0) {
     return (
       <div
+        ref={emptyFallbackRef}
+        tabIndex={-1}
         data-testid={`mail-empty-${folder}`}
-        className="flex flex-col items-center justify-center min-h-[320px] h-full text-center p-8"
+        className="flex flex-col items-center justify-center min-h-[320px] h-full text-center p-8 focus:outline-none"
       >
         <div className="h-12 w-12 rounded-full bg-muted flex items-center justify-center mb-4">
           <Mail className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
@@ -348,7 +490,11 @@ export function MessageList({
                 }
               }}
               href={messageHref}
-              onFocus={() => setFocusedIndex(index)}
+              onFocus={() => {
+                setFocusedMessageId(message._id);
+                setFallbackIndex(index);
+                listFocusActiveRef.current = true;
+              }}
               className="flex flex-1 items-start gap-3 min-w-0 focus-visible:outline-none focus-visible:underline"
             >
               {!message.isRead && <span className="sr-only">Unread: </span>}
@@ -422,18 +568,46 @@ export function MessageList({
                       );
                     })()}
 
-                  {message.labels.slice(0, 2).map((label) => (
-                    <Badge
-                      key={label}
-                      variant="outline"
-                      className={cn(
-                        "text-[10px] px-1.5 py-0 h-4 shrink-0",
-                        labelColors[label.toLowerCase()] || "border-border"
-                      )}
-                    >
-                      {label}
-                    </Badge>
-                  ))}
+                  {(() => {
+                    const resolvedLabels = resolveMessageDisplayLabels(
+                      message,
+                      labelsById
+                    );
+                    const visible = resolvedLabels.slice(0, 2);
+                    const extraCount = resolvedLabels.length - visible.length;
+                    return (
+                      <>
+                        {visible.map((label) => (
+                          <Badge
+                            key={label.key}
+                            variant="outline"
+                            className={cn(
+                              "inline-flex items-center gap-1 text-[10px] px-1.5 py-0 h-4 shrink-0",
+                              label.badgeClass
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "h-1.5 w-1.5 rounded-full shrink-0",
+                                label.dotClass
+                              )}
+                              aria-hidden="true"
+                            />
+                            {label.name}
+                          </Badge>
+                        ))}
+                        {extraCount > 0 && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] px-1.5 py-0 h-4 shrink-0 text-muted-foreground border-border"
+                            aria-label={`${extraCount} more ${extraCount === 1 ? "label" : "labels"}`}
+                          >
+                            +{extraCount}
+                          </Badge>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {!isCompact && (
@@ -602,6 +776,35 @@ export function MessageList({
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      {onLabel && (
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            const rowLink =
+                              linkRefs.current.get(message._id) ?? null;
+                            onLabel(message, rowLink);
+                          }}
+                        >
+                          <Tag
+                            className="mr-2 h-4 w-4"
+                            aria-hidden="true"
+                          />
+                          Labels…
+                        </DropdownMenuItem>
+                      )}
+                      {canReply &&
+                        onReply &&
+                        !isTrashRow &&
+                        !isSpamRow && (
+                          <DropdownMenuItem
+                            onSelect={() => onReply(message._id)}
+                          >
+                            <Reply
+                              className="mr-2 h-4 w-4"
+                              aria-hidden="true"
+                            />
+                            Reply
+                          </DropdownMenuItem>
+                        )}
                       {onMarkRead && (
                         <DropdownMenuItem
                           onSelect={() =>

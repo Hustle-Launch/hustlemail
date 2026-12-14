@@ -41,6 +41,7 @@ import {
   Clock,
   AlertTriangle,
   Send,
+  Tag,
 } from "lucide-react";
 import { cn, formatDate, formatFileSize, getInitials } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -62,6 +63,7 @@ import {
 import { useMailShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import type {
   DeliveryStatus,
+  LabelItem,
   MessageAttachment,
   MessageFullItem,
 } from "@/lib/convex-api";
@@ -69,6 +71,7 @@ import {
   formatAttachmentSkippedReason,
   toSafeAttachmentDownloadPath,
 } from "@/lib/attachments";
+import { resolveMessageDisplayLabels } from "@/lib/labels";
 import {
   buildMailRouteHref,
   buildSafeEmailSrcDoc,
@@ -79,12 +82,15 @@ import {
 export interface MessageViewProps {
   message: MessageFullItem;
   threadMessages?: MessageFullItem[];
+  labelsById?: ReadonlyMap<string, LabelItem>;
   backHref: string;
   canMutate: boolean;
   canReply: boolean;
   isDomainOwner?: boolean;
   isBusy?: boolean;
+  labelButtonRef?: React.RefObject<HTMLButtonElement | null>;
   onStar?: () => void;
+  onLabel?: () => void;
   onArchive?: () => void;
   onUnarchive?: () => void;
   onTrash?: () => void;
@@ -508,12 +514,15 @@ export function mergeThreadWithPrimaryMessage(
 export function MessageView({
   message,
   threadMessages = [],
+  labelsById,
   backHref,
   canMutate,
   canReply,
   isDomainOwner = false,
   isBusy = false,
+  labelButtonRef,
   onStar,
+  onLabel,
   onArchive,
   onUnarchive,
   onTrash,
@@ -566,6 +575,7 @@ export function MessageView({
         ? onUnarchive
         : onArchive
       : undefined,
+    onLabel: canMutate && onLabel ? onLabel : undefined,
     onStar: canMutate ? onStar : undefined,
     onDelete: canMutate
       ? message.isTrashed
@@ -576,10 +586,15 @@ export function MessageView({
     onReply: canReply ? onReply : undefined,
   });
 
+  const resolvedLabels = useMemo(
+    () => resolveMessageDisplayLabels(message, labelsById),
+    [message, labelsById]
+  );
+
   return (
     <div className="flex flex-col h-full print:block print:h-auto">
-      {/* Toolbar */}
-      <div className="flex items-center gap-1.5 px-3 py-3 sm:px-4 border-b shrink-0 print:hidden">
+      {/* Toolbar (wraps cleanly at 320px-375px WCAG 1.4.10 viewports) */}
+      <div className="flex flex-wrap items-center gap-1.5 px-3 py-2.5 sm:px-4 border-b shrink-0 print:hidden">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -712,6 +727,25 @@ export function MessageView({
           </Tooltip>
         )}
 
+        {canMutate && onLabel && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                ref={labelButtonRef}
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={isBusy}
+                aria-label="Manage labels"
+                onClick={onLabel}
+              >
+                <Tag className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Labels (l)</TooltipContent>
+          </Tooltip>
+        )}
+
         {!canMutate && (
           <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
             <Eye className="h-3 w-3" aria-hidden="true" />
@@ -782,6 +816,12 @@ export function MessageView({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {canMutate && onLabel && (
+              <DropdownMenuItem onSelect={onLabel}>
+                <Tag className="mr-2 h-4 w-4" aria-hidden="true" />
+                Labels…
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onSelect={() => window.print()}>
               <Printer className="mr-2 h-4 w-4" aria-hidden="true" />
               Print
@@ -848,9 +888,20 @@ export function MessageView({
               Spam
             </Badge>
           )}
-          {message.labels.map((label) => (
-            <Badge key={label} variant="secondary" className="text-xs">
-              {label}
+          {resolvedLabels.map((label) => (
+            <Badge
+              key={label.key}
+              variant="outline"
+              className={cn(
+                "inline-flex items-center gap-1 text-xs",
+                label.badgeClass
+              )}
+            >
+              <span
+                className={cn("h-1.5 w-1.5 rounded-full shrink-0", label.dotClass)}
+                aria-hidden="true"
+              />
+              {label.name}
             </Badge>
           ))}
           {allMessages.length > 1 && (

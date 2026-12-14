@@ -861,6 +861,48 @@ export function formatConvexError(
   if (/Cannot retry because one or more recipients are now suppressed/i.test(raw)) {
     return "Cannot retry because one or more recipients are now suppressed for this domain.";
   }
+  if (/Label name already exists/i.test(raw)) {
+    return "A label with that name already exists in this mailbox.";
+  }
+  if (/Label limit reached/i.test(raw)) {
+    return "You have reached the maximum of 50 custom labels for this mailbox.";
+  }
+  if (/Message label limit reached/i.test(raw)) {
+    return "This message has reached the maximum of 20 labels.";
+  }
+  if (/Invalid label name/i.test(raw)) {
+    return "Enter a valid label name (1-40 characters without control characters).";
+  }
+  if (/Invalid label color/i.test(raw)) {
+    return "Select a valid label color.";
+  }
+  if (/Alias mailboxes cannot manage labels/i.test(raw)) {
+    return "Forwarding aliases cannot manage custom labels.";
+  }
+  if (/Unauthorized: Label not found or access denied/i.test(raw)) {
+    return "Label not found or you do not have access.";
+  }
+  if (/Rule limit reached/i.test(raw)) {
+    return "You have reached the maximum of 25 inbox rules for this mailbox.";
+  }
+  if (/Rule requires at least one condition/i.test(raw)) {
+    return "Add at least one match condition to this inbox rule.";
+  }
+  if (/Rule requires at least one action/i.test(raw)) {
+    return "Choose at least one action for this inbox rule.";
+  }
+  if (/Invalid rule name|Invalid rule match mode|Rule condition exceeds|Invalid from condition|Invalid to condition|Invalid subject condition|Invalid rule order|Duplicate rule identifier/i.test(raw)) {
+    return "Please check your inbox rule name, conditions, and actions.";
+  }
+  if (/Alias mailboxes cannot manage inbox rules/i.test(raw)) {
+    return "Forwarding aliases cannot manage inbox rules.";
+  }
+  if (/Unauthorized: Rule not found or access denied/i.test(raw)) {
+    return "Inbox rule not found or you do not have access.";
+  }
+  if (/Pro authorization|Pro feature verification|Use the Pro custom labels API/i.test(raw)) {
+    return "HustleMail Pro is required for custom labels and inbox rules.";
+  }
   if (/Unauthorized: Member access required/i.test(raw)) {
     return "This mailbox is read-only for your account.";
   }

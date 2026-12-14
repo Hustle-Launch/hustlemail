@@ -18,6 +18,7 @@ import type * as domains from "../domains.js";
 import type * as drafts from "../drafts.js";
 import type * as http from "../http.js";
 import type * as inbound from "../inbound.js";
+import type * as labels from "../labels.js";
 import type * as lib_attachments from "../lib/attachments.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_auth_config from "../lib/auth_config.js";
@@ -30,12 +31,15 @@ import type * as lib_domains from "../lib/domains.js";
 import type * as lib_drafts from "../lib/drafts.js";
 import type * as lib_inbound from "../lib/inbound.js";
 import type * as lib_invitations from "../lib/invitations.js";
+import type * as lib_labels from "../lib/labels.js";
 import type * as lib_limits from "../lib/limits.js";
 import type * as lib_mailboxes from "../lib/mailboxes.js";
 import type * as lib_messages from "../lib/messages.js";
 import type * as lib_outbound from "../lib/outbound.js";
 import type * as lib_outbound_worker from "../lib/outbound_worker.js";
+import type * as lib_pro_gate from "../lib/pro_gate.js";
 import type * as lib_queries from "../lib/queries.js";
+import type * as lib_rules from "../lib/rules.js";
 import type * as lib_sent_receipt from "../lib/sent_receipt.js";
 import type * as lib_stats from "../lib/stats.js";
 import type * as lib_svix from "../lib/svix.js";
@@ -45,6 +49,7 @@ import type * as mutations from "../mutations.js";
 import type * as outbound from "../outbound.js";
 import type * as outboundActions from "../outboundActions.js";
 import type * as queries from "../queries.js";
+import type * as rules from "../rules.js";
 import type * as users from "../users.js";
 
 import type {
@@ -64,6 +69,7 @@ declare const fullApi: ApiFromModules<{
   drafts: typeof drafts;
   http: typeof http;
   inbound: typeof inbound;
+  labels: typeof labels;
   "lib/attachments": typeof lib_attachments;
   "lib/auth": typeof lib_auth;
   "lib/auth_config": typeof lib_auth_config;
@@ -76,12 +82,15 @@ declare const fullApi: ApiFromModules<{
   "lib/drafts": typeof lib_drafts;
   "lib/inbound": typeof lib_inbound;
   "lib/invitations": typeof lib_invitations;
+  "lib/labels": typeof lib_labels;
   "lib/limits": typeof lib_limits;
   "lib/mailboxes": typeof lib_mailboxes;
   "lib/messages": typeof lib_messages;
   "lib/outbound": typeof lib_outbound;
   "lib/outbound_worker": typeof lib_outbound_worker;
+  "lib/pro_gate": typeof lib_pro_gate;
   "lib/queries": typeof lib_queries;
+  "lib/rules": typeof lib_rules;
   "lib/sent_receipt": typeof lib_sent_receipt;
   "lib/stats": typeof lib_stats;
   "lib/svix": typeof lib_svix;
@@ -91,6 +100,7 @@ declare const fullApi: ApiFromModules<{
   outbound: typeof outbound;
   outboundActions: typeof outboundActions;
   queries: typeof queries;
+  rules: typeof rules;
   users: typeof users;
 }>;
 

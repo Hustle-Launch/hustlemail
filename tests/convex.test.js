@@ -83,8 +83,43 @@ import {
   markAsSpamHandler,
   recordSentMessageHandler,
   restoreMessageHandler,
+  trashMessageHandler,
   unarchiveMessageHandler,
 } from "../convex/lib/messages";
+import {
+  PRO_GATE_TOKEN_TTL_MS,
+  resolveProGateSecret,
+  signProGateToken,
+  verifyProGateToken,
+} from "../convex/lib/pro_gate";
+import {
+  resolveProGateSecret as webResolveProGateSecret,
+  signProGateToken as webSignProGateToken,
+  verifyProGateToken as webVerifyProGateToken,
+} from "../apps/web/lib/pro-gate";
+import {
+  applyLabelToMessageHandler,
+  createLabelHandler,
+  deleteMessageLabelsForMessage,
+  getLabelHandler,
+  hardenedRemoveLegacyLabelsHandler,
+  listLabelsByMailboxHandler,
+  listMessagesByLabelHandler,
+  removeLabelFromMessageHandler,
+  removeLabelHandler,
+  renameLabelHandler,
+} from "../convex/lib/labels";
+import {
+  applyInboundRulesForMessage,
+  createRuleHandler,
+  disableRuleHandler,
+  evaluateInboxRules,
+  listRulesByMailboxHandler,
+  matchesInboxRule,
+  removeRuleHandler,
+  reorderRulesHandler,
+  updateRuleHandler,
+} from "../convex/lib/rules";
 import {
   computeOutboundPayloadHash,
   signOutboundEnqueueToken,
@@ -142,6 +177,7 @@ import {
   pruneStaleDraftsAndQueueBatch,
   purgeDomainDataBatch,
   purgeExpiredPendingAttachmentsBatch,
+  purgeLabelDataBatch,
   purgeMailboxDataBatch,
   purgeUserAccessBatch,
 } from "../convex/lib/cleanup";
@@ -270,12 +306,33 @@ describe("Convex static egress & security invariants", () => {
       // Zero public Convex CDN URLs: ctx.storage.getUrl is banned across convex/**/*.ts
       expect(code).not.toMatch(/storage\s*\??\.\s*getUrl\s*\(/);
 
-      // Every ctx.db.query("messages") must chain .withIndex( or .withSearchIndex(
-      const msgQueryMatches = [...code.matchAll(/ctx\.db\s*\.query\(\s*["']messages["']\s*\)/g)];
-      for (const m of msgQueryMatches) {
+      // Every ctx.db.query("messages" | "labels" | "messageLabels" | "inboxRules") must chain .withIndex( or .withSearchIndex(
+      const indexedQueryMatches = [
+        ...code.matchAll(
+          /ctx\.db\s*\.query\(\s*["'](?:messages|labels|messageLabels|inboxRules)["']\s*\)/g
+        ),
+      ];
+      for (const m of indexedQueryMatches) {
         const after = code.slice(m.index, m.index + 240);
         expect(after).toMatch(/\.with(?:Search)?Index\s*\(/);
       }
+    }
+
+    // apps/web must stay self-contained (zero out-of-root ../../convex/ imports for Vercel Root Directory apps/web)
+    const webDir = path.join(REPO_ROOT, "apps/web");
+    const walkWeb = (dir) => {
+      const out = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name === ".next") continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkWeb(full));
+        else if (/\.(ts|tsx|js|mjs)$/.test(entry.name)) out.push(full);
+      }
+      return out;
+    };
+    for (const webFile of walkWeb(webDir)) {
+      const code = stripComments(fs.readFileSync(webFile, "utf8"));
+      expect(code).not.toMatch(/from\s+["'](?:\.\.\/)+convex\//);
     }
   });
 
@@ -7197,5 +7254,858 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(pruneCtx.deletedStorageIds).toContain("st_old_f");
     expect((await pruneCtx.db.get("udc_p")).count).toBe(1);
     expect((await pruneCtx.db.get("mc_p")).outboundFailed).toBe(1);
+  });
+
+  test("Pro-gate HMAC token signing, verification, domain isolation, and Convex/Web cross-runtime parity", async () => {
+    const secret = "test-shared-secret-pro-gate-v1";
+    const now = Date.UTC(2026, 11, 14, 18, 0, 0);
+    const payload = {
+      userId: "clerk_pro_1",
+      mailboxId: "mailboxes_1",
+      action: "labels:create",
+      targetId: "receipts",
+    };
+
+    expect(resolveProGateSecret({ SENT_RECEIPT_SECRET: " s1 ", RESEND_API_KEY: "r1" })).toBe("s1");
+    expect(resolveProGateSecret({ RESEND_API_KEY: " r1 " })).toBe("r1");
+    expect(resolveProGateSecret({})).toBeNull();
+    expect(webResolveProGateSecret({ RESEND_API_KEY: " r1 " })).toBe("r1");
+
+    const convexTok = await signProGateToken({ secret, payload, nowMs: now });
+    const webTok = await webSignProGateToken({ secret, payload, nowMs: now });
+    expect(convexTok).toBe(webTok);
+
+    // Cross-runtime verify succeeds
+    expect(await verifyProGateToken({ secret, token: webTok, payload, nowMs: now + 1000 })).toEqual({ ok: true });
+    expect(await webVerifyProGateToken({ secret, token: convexTok, payload, nowMs: now + 1000 })).toEqual({ ok: true });
+
+    // Tampered userId, mailboxId, action, targetId, or expired token all fail closed
+    expect((await verifyProGateToken({ secret, token: webTok, payload: { ...payload, userId: "clerk_other" }, nowMs: now })).ok).toBe(false);
+    expect((await verifyProGateToken({ secret, token: webTok, payload: { ...payload, mailboxId: "mailboxes_2" }, nowMs: now })).ok).toBe(false);
+    expect((await verifyProGateToken({ secret, token: webTok, payload: { ...payload, action: "labels:rename" }, nowMs: now })).ok).toBe(false);
+    expect((await verifyProGateToken({ secret, token: webTok, payload: { ...payload, targetId: "other" }, nowMs: now })).ok).toBe(false);
+    expect((await verifyProGateToken({ secret, token: webTok, payload, nowMs: now + PRO_GATE_TOKEN_TTL_MS + 1000 })).ok).toBe(false);
+    expect((await verifyProGateToken({ secret: null, token: webTok, payload, nowMs: now })).ok).toBe(false);
+
+    // Domain isolation: outbound retry token cannot verify as a Pro gate token
+    const retryTok = await signOutboundRetryToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_pro_1", queueId: "oq_1", expectedManualRetryCount: 0 },
+    });
+    expect((await verifyProGateToken({ secret, token: retryTok, payload, nowMs: now })).ok).toBe(false);
+  });
+
+  test("Custom Webmail Labels: Pro-gated CRUD, O(1) rename, messageLabels zero-filter folder & isTrashed sync, purgeLabelData, RBAC, and legacy updateLabels lockdown", async () => {
+    const secret = "test-pro-gate-secret-labels";
+    const now = Date.UTC(2026, 11, 14, 18, 30, 0);
+    const ownerIdentity = { subject: "clerk_owner", email: "owner@acme.test", emailVerified: true };
+    const readonlyIdentity = { subject: "clerk_ro", email: "ro@acme.test", emailVerified: true };
+    const purgeRef = "internal:cleanup:purgeLabelData";
+
+    const baseTables = {
+      domains: [{ _id: "domains_1", name: "acme.test", ownerId: "clerk_owner", status: "active" }],
+      users: [{ _id: "users_ro", clerkId: "clerk_ro", email: "ro@acme.test", name: "RO", createdAt: now }],
+      mailboxes: [
+        { _id: "mailboxes_1", domainId: "domains_1", name: "support", type: "shared", createdAt: now },
+        { _id: "mailboxes_2", domainId: "domains_1", name: "sales", type: "personal", createdAt: now },
+        { _id: "mailboxes_alias", domainId: "domains_1", name: "info", type: "alias", forwardTo: ["support@acme.test"], createdAt: now },
+      ],
+      mailboxAccess: [
+        { _id: "ma_ro", userId: "users_ro", mailboxId: "mailboxes_1", role: "readonly", createdAt: now },
+      ],
+      messages: [
+        {
+          _id: "messages_1",
+          domainId: "domains_1",
+          mailboxId: "mailboxes_1",
+          messageId: "<m1@acme.test>",
+          from: { address: "billing@stripe.com" },
+          to: [{ address: "support@acme.test" }],
+          subject: "Receipt #1",
+          bodyHtml: "<p>Secret HTML</p>",
+          bodyText: "Secret body",
+          authHeaders: "Authentication-Results: spf=pass",
+          snippet: "Receipt #1",
+          attachments: [{ filename: "inv.pdf", contentType: "application/pdf", size: 100, storageId: "st_1" }],
+          labels: ["LegacyKeep", "LegacyDrop"],
+          isRead: false,
+          isStarred: false,
+          isArchived: false,
+          isDraft: false,
+          isSent: false,
+          isSpam: false,
+          isTrashed: false,
+          date: now,
+          receivedAt: now,
+        },
+        {
+          _id: "messages_mb2",
+          domainId: "domains_1",
+          mailboxId: "mailboxes_2",
+          messageId: "<m2@acme.test>",
+          from: { address: "a@b.test" },
+          to: [{ address: "sales@acme.test" }],
+          subject: "Other mailbox",
+          snippet: "Other",
+          attachments: [],
+          labels: [],
+          isRead: false,
+          isStarred: false,
+          isArchived: false,
+          isDraft: false,
+          isSent: false,
+          isSpam: false,
+          isTrashed: false,
+          date: now,
+          receivedAt: now,
+        },
+      ],
+      labels: [],
+      messageLabels: [],
+      inboxRules: [],
+      mailboxCounters: [
+        { _id: "mc_1", mailboxId: "mailboxes_1", domainId: "domains_1", unreadInbox: 1, unreadSpam: 0, updatedAt: now },
+      ],
+    };
+
+    const ctx = createFakeCtx(baseTables, ownerIdentity);
+    const deps = { proGateSecret: secret, nowMs: now };
+
+    // 1. Create rejects bad Pro token, alias mailbox, and readonly role
+    await expect(
+      createLabelHandler(ctx, { mailboxId: "mailboxes_1", name: "Receipts", color: "emerald", proGateToken: "bad" }, deps)
+    ).rejects.toThrow(/Unauthorized/i);
+
+    const aliasTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_alias", action: "labels:create", targetId: "receipts" },
+    });
+    await expect(
+      createLabelHandler(ctx, { mailboxId: "mailboxes_alias", name: "Receipts", color: "emerald", proGateToken: aliasTok }, deps)
+    ).rejects.toThrow(/Alias mailboxes/i);
+
+    const roCtx = createFakeCtx(baseTables, readonlyIdentity);
+    const roTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_ro", mailboxId: "mailboxes_1", action: "labels:create", targetId: "receipts" },
+    });
+    await expect(
+      createLabelHandler(roCtx, { mailboxId: "mailboxes_1", name: "Receipts", color: "emerald", proGateToken: roTok }, deps)
+    ).rejects.toThrow(/Member access required/i);
+
+    // 2. Create succeeds & enforces case-insensitive uniqueness
+    const createTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "labels:create", targetId: "receipts" },
+    });
+    const receiptsLabel = await createLabelHandler(
+      ctx,
+      { mailboxId: "mailboxes_1", name: "Receipts", color: "emerald", proGateToken: createTok },
+      deps
+    );
+    expect(receiptsLabel.name).toBe("Receipts");
+    expect(receiptsLabel.normalizedName).toBe("receipts");
+
+    await expect(
+      createLabelHandler(ctx, { mailboxId: "mailboxes_1", name: "  RECEIPTS ", color: "blue", proGateToken: createTok }, deps)
+    ).rejects.toThrow(/already exists/i);
+
+    // 3. O(1) rename allows case-only change & recolor
+    const renameTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "labels:rename", targetId: receiptsLabel._id },
+    });
+    const renamed = await renameLabelHandler(
+      ctx,
+      { mailboxId: "mailboxes_1", labelId: receiptsLabel._id, name: "receipts", color: "indigo", proGateToken: renameTok },
+      deps
+    );
+    expect(renamed.name).toBe("receipts");
+    expect(renamed.color).toBe("indigo");
+
+    // 4. Apply label to message (idempotent; cross-mailbox rejected)
+    const applyTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "labels:apply", targetId: `messages_1:${receiptsLabel._id}` },
+    });
+    const firstApply = await applyLabelToMessageHandler(
+      ctx,
+      { mailboxId: "mailboxes_1", messageId: "messages_1", labelId: receiptsLabel._id, proGateToken: applyTok },
+      deps
+    );
+    expect(firstApply).toEqual({ success: true, alreadyApplied: false });
+    const dupApply = await applyLabelToMessageHandler(
+      ctx,
+      { mailboxId: "mailboxes_1", messageId: "messages_1", labelId: receiptsLabel._id, proGateToken: applyTok },
+      deps
+    );
+    expect(dupApply).toEqual({ success: true, alreadyApplied: true });
+    expect(ctx.tables.get("messageLabels")).toHaveLength(1);
+
+    const crossMbTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "labels:apply", targetId: `messages_mb2:${receiptsLabel._id}` },
+    });
+    await expect(
+      applyLabelToMessageHandler(ctx, { mailboxId: "mailboxes_1", messageId: "messages_mb2", labelId: receiptsLabel._id, proGateToken: crossMbTok }, deps)
+    ).rejects.toThrow(/Unauthorized: Message not found or access denied/i);
+
+    // 5. listMessagesByLabel strips heavy/sensitive fields & bogus labelId degrades safely to null/[]
+    const labelMsgs = await listMessagesByLabelHandler(ctx, { mailboxId: "mailboxes_1", labelId: receiptsLabel._id });
+    expect(labelMsgs).toHaveLength(1);
+    expect("bodyHtml" in labelMsgs[0]).toBe(false);
+    expect("authHeaders" in labelMsgs[0]).toBe(false);
+    expect("storageId" in labelMsgs[0].attachments[0]).toBe(false);
+    expect(await getLabelHandler(ctx, { mailboxId: "mailboxes_1", labelId: "not-a-valid-id" })).toBeNull();
+    expect(await listMessagesByLabelHandler(ctx, { mailboxId: "mailboxes_1", labelId: "not-a-valid-id" })).toEqual([]);
+    expect(await listLabelsByMailboxHandler(ctx, { mailboxId: "mailboxes_1" })).toHaveLength(1);
+
+    // 6. Trash & Restore sync messageLabels.isTrashed
+    await trashMessageHandler(ctx, { messageId: "messages_1" });
+    expect(ctx.tables.get("messageLabels")[0].isTrashed).toBe(true);
+    expect(await listMessagesByLabelHandler(ctx, { mailboxId: "mailboxes_1", labelId: receiptsLabel._id })).toHaveLength(0);
+
+    await restoreMessageHandler(ctx, { messageId: "messages_1" });
+    expect(ctx.tables.get("messageLabels")[0].isTrashed).toBe(false);
+    expect(await listMessagesByLabelHandler(ctx, { mailboxId: "mailboxes_1", labelId: receiptsLabel._id })).toHaveLength(1);
+
+    // 7. Legacy updateLabels is strictly removal-only (zero Pro bypass / replacement!)
+    await expect(
+      hardenedRemoveLegacyLabelsHandler(ctx, { messageId: "messages_1", labels: ["LegacyKeep", "InjectedNew"] })
+    ).rejects.toThrow(/Pro custom labels API/i);
+    await hardenedRemoveLegacyLabelsHandler(ctx, { messageId: "messages_1", labels: ["LegacyKeep"] });
+    expect((await ctx.db.get("messages_1")).labels).toEqual(["LegacyKeep"]);
+
+    // 8. Delete label removes parent first, disables 0-action stopProcessing rule, and schedules null-safe purgeLabelData
+    const ruleTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "rules:create", targetId: "receipt rule" },
+    });
+    const receiptRule = await createRuleHandler(
+      ctx,
+      {
+        mailboxId: "mailboxes_1",
+        name: "Receipt Rule",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "stripe.com" },
+        actions: { applyLabelId: receiptsLabel._id },
+        stopProcessing: true,
+        proGateToken: ruleTok,
+      },
+      deps
+    );
+    expect(receiptRule.enabled).toBe(true);
+
+    // Add an orphan messageLabels row pointing to a deleted message to verify null-safe purgeLabelData
+    await ctx.db.insert("messageLabels", {
+      domainId: "domains_1",
+      mailboxId: "mailboxes_1",
+      labelId: receiptsLabel._id,
+      messageId: "messages_deleted_ghost",
+      isTrashed: false,
+      receivedAt: now - 1000,
+    });
+
+    // Live label guard prevents accidental purge before deletion
+    expect(await purgeLabelDataBatch(ctx, { labelId: receiptsLabel._id }, purgeRef)).toEqual({ done: true, deleted: 0 });
+
+    const delRes = await removeLabelHandler(ctx, { mailboxId: "mailboxes_1", labelId: receiptsLabel._id }, purgeRef, now + 5000);
+    expect(delRes).toEqual({ success: true, updatedRules: 1 });
+    expect(await ctx.db.get(receiptsLabel._id)).toBeNull();
+    const ruleAfterDel = await ctx.db.get(receiptRule._id);
+    expect(ruleAfterDel.actions.applyLabelId).toBeUndefined();
+    expect(ruleAfterDel.enabled).toBe(false); // 0-action stopProcessing rule disabled!
+    expect(ctx.scheduled.some((s) => s.ref === purgeRef)).toBe(true);
+
+    // Deleting a label referenced by a rule WITH another action (e.g. star: true) strips applyLabelId while keeping enabled: true!
+    const keepLblTok = await signProGateToken({
+      secret,
+      nowMs: now + 6000,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "labels:create", targetId: "temp" },
+    });
+    const tempLabel = await createLabelHandler(
+      ctx,
+      { mailboxId: "mailboxes_1", name: "Temp", color: "cyan", proGateToken: keepLblTok },
+      { proGateSecret: secret, nowMs: now + 6000 }
+    );
+    const multiActRuleTok = await signProGateToken({
+      secret,
+      nowMs: now + 6000,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "rules:create", targetId: "label and star" },
+    });
+    const multiActRule = await createRuleHandler(
+      ctx,
+      {
+        mailboxId: "mailboxes_1",
+        name: "Label and Star",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "vip@acme.test" },
+        actions: { applyLabelId: tempLabel._id, star: true },
+        proGateToken: multiActRuleTok,
+      },
+      { proGateSecret: secret, nowMs: now + 6000 }
+    );
+    await removeLabelHandler(ctx, { mailboxId: "mailboxes_1", labelId: tempLabel._id }, purgeRef, now + 7000);
+    const multiAfter = await ctx.db.get(multiActRule._id);
+    expect(multiAfter.actions.applyLabelId).toBeUndefined();
+    expect(multiAfter.actions.star).toBe(true);
+    expect(multiAfter.enabled).toBe(true);
+
+    const purgeStep = await purgeLabelDataBatch(ctx, { labelId: receiptsLabel._id }, purgeRef);
+    expect(purgeStep).toEqual({ done: true, deleted: 2 });
+    expect(ctx.tables.get("messageLabels")).toHaveLength(0);
+    expect((await ctx.db.get("messages_1")).labelIds).toEqual([]);
+
+    // Permanent delete helper cleans messageLabels
+    await ctx.db.insert("messageLabels", {
+      domainId: "domains_1",
+      mailboxId: "mailboxes_1",
+      labelId: "labels_x",
+      messageId: "messages_1",
+      isTrashed: true,
+      receivedAt: now,
+    });
+    expect(await deleteMessageLabelsForMessage(ctx, "messages_1")).toBe(1);
+    expect(ctx.tables.get("messageLabels")).toHaveLength(0);
+
+    // Downgrade-safe removeFromMessage works even when label doc is already gone
+    await ctx.db.patch("messages_1", { labelIds: ["labels_gone"] });
+    await removeLabelFromMessageHandler(ctx, { mailboxId: "mailboxes_1", messageId: "messages_1", labelId: "labels_gone" });
+    expect((await ctx.db.get("messages_1")).labelIds).toEqual([]);
+  });
+
+  test("Inbox Rules matching unit tests: from/to/cc/subject/hasAttachment, spoofing defense, all/any, priority, stopProcessing, and <= 10 deduped labels cap", () => {
+    const sampleMsg = {
+      from: { name: "ceo@acme.com", address: "phisher@evil.test" },
+      to: [{ name: "Billing Team", address: "support@acme.test" }],
+      cc: [{ name: "Finance", address: "billing@acme.test" }],
+      subject: "Quarterly Invoice #42",
+      hasAttachment: true,
+    };
+
+    // Display-name spoofing MUST NOT match fromContains!
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "ceo@acme.com" },
+      })
+    ).toBe(false);
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "EVIL.TEST" },
+      })
+    ).toBe(true);
+
+    // toContains matches to[] & cc[] addresses per recipient, never display names or cross-recipient concat
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "all",
+        conditions: { toContains: "billing@acme.test" },
+      })
+    ).toBe(true);
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "all",
+        conditions: { toContains: "Billing Team" },
+      })
+    ).toBe(false);
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "all",
+        conditions: { toContains: "acme.test,billing" },
+      })
+    ).toBe(false);
+
+    // Subject + hasAttachment + all vs any + empty-condition safety
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "all",
+        conditions: { subjectContains: "invoice", hasAttachment: true },
+      })
+    ).toBe(true);
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "all",
+        conditions: { subjectContains: "invoice", hasAttachment: false },
+      })
+    ).toBe(false);
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "any",
+        conditions: { fromContains: "nope@x.test", subjectContains: "INVOICE" },
+      })
+    ).toBe(true);
+    // 0 active conditions NEVER match (no [].every() === true vacuous catch-all!)
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "   " },
+      })
+    ).toBe(false);
+    // Disabled rule never matches
+    expect(
+      matchesInboxRule(sampleMsg, {
+        enabled: false,
+        matchMode: "all",
+        conditions: { subjectContains: "invoice" },
+      })
+    ).toBe(false);
+
+    // stopProcessing ONLY stops when the rule matches; duplicate labels deduplicated
+    const evalRes = evaluateInboxRules(sampleMsg, [
+      {
+        _id: "r_nonmatch_stop",
+        enabled: true,
+        priority: 0,
+        matchMode: "all",
+        conditions: { fromContains: "does-not-match" },
+        actions: { archive: true },
+        stopProcessing: true,
+      },
+      {
+        _id: "r_1",
+        enabled: true,
+        priority: 1,
+        matchMode: "all",
+        conditions: { subjectContains: "invoice" },
+        actions: { applyLabelId: "lbl_1", star: true },
+      },
+      {
+        _id: "r_2_dup_label_and_stop",
+        enabled: true,
+        priority: 2,
+        matchMode: "all",
+        conditions: { hasAttachment: true },
+        actions: { applyLabelId: "lbl_1", markRead: true },
+        stopProcessing: true,
+      },
+      {
+        _id: "r_3_blocked_by_stop",
+        enabled: true,
+        priority: 3,
+        matchMode: "all",
+        conditions: { subjectContains: "invoice" },
+        actions: { applyLabelId: "lbl_2", archive: true },
+      },
+    ]);
+    expect(evalRes).toEqual({
+      matchedRuleIds: ["r_1", "r_2_dup_label_and_stop"],
+      appliedLabelIds: ["lbl_1"],
+      isArchived: false,
+      isRead: true,
+      isStarred: true,
+    });
+
+    // Bounded <= 10 unique labels applied even if 15 rules match
+    const fifteenRules = Array.from({ length: 15 }, (_, i) => ({
+      _id: `r_${i}`,
+      enabled: true,
+      priority: i,
+      matchMode: "all",
+      conditions: { hasAttachment: true },
+      actions: { applyLabelId: `lbl_${i}` },
+    }));
+    const cappedRes = evaluateInboxRules(sampleMsg, fifteenRules);
+    expect(cappedRes.appliedLabelIds).toHaveLength(10);
+  });
+
+  test("Inbound server-side rule execution, unread counter accuracy, spam isolation, Svix idempotency, rules CRUD/reorder, and domain/mailbox cleanup", async () => {
+    const secret = "test-pro-gate-secret-rules";
+    const now = Date.UTC(2026, 11, 14, 19, 0, 0);
+    const ownerIdentity = { subject: "clerk_owner", email: "owner@acme.test", emailVerified: true };
+    const deps = { proGateSecret: secret, nowMs: now };
+
+    const ctx = createFakeCtx(
+      {
+        domains: [
+          {
+            _id: "domains_1",
+            name: "acme.test",
+            ownerId: "clerk_owner",
+            status: "active",
+            config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 10 * 1024 * 1024 },
+          },
+        ],
+        mailboxes: [
+          { _id: "mailboxes_1", domainId: "domains_1", name: "support", type: "shared", createdAt: now },
+          { _id: "mailboxes_2", domainId: "domains_1", name: "sales", type: "personal", createdAt: now },
+        ],
+        users: [],
+        mailboxAccess: [],
+        messages: [],
+        labels: [],
+        messageLabels: [],
+        inboxRules: [],
+        storedAttachments: [],
+        mailboxCounters: [
+          { _id: "mc_1", mailboxId: "mailboxes_1", domainId: "domains_1", unreadInbox: 0, unreadSpam: 0, updatedAt: now },
+        ],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+      },
+      ownerIdentity
+    );
+
+    const lblTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "labels:create", targetId: "invoices" },
+    });
+    const invoicesLabel = await createLabelHandler(
+      ctx,
+      { mailboxId: "mailboxes_1", name: "Invoices", color: "amber", proGateToken: lblTok },
+      deps
+    );
+
+    // Create 2 rules (first auto-labels + archives + marks read + stars)
+    const r1Tok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "rules:create", targetId: "auto-file invoices" },
+    });
+    const r1 = await createRuleHandler(
+      ctx,
+      {
+        mailboxId: "mailboxes_1",
+        name: "Auto-file Invoices",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "stripe.com", subjectContains: "invoice", hasAttachment: true },
+        actions: { applyLabelId: invoicesLabel._id, archive: true, markRead: true, star: true },
+        proGateToken: r1Tok,
+      },
+      deps
+    );
+
+    const r2Tok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "rules:create", targetId: "vip star" },
+    });
+    const r2 = await createRuleHandler(
+      ctx,
+      {
+        mailboxId: "mailboxes_1",
+        name: "VIP Star",
+        enabled: true,
+        matchMode: "any",
+        conditions: { fromContains: "vip@partner.test" },
+        actions: { star: true },
+        proGateToken: r2Tok,
+      },
+      deps
+    );
+
+    // Reject empty conditions, empty actions, foreign labelId, duplicate reorder IDs
+    await expect(
+      createRuleHandler(
+        ctx,
+        {
+          mailboxId: "mailboxes_1",
+          name: "Bad",
+          enabled: true,
+          matchMode: "all",
+          conditions: { fromContains: "   " },
+          actions: { star: true },
+          proGateToken: r2Tok,
+        },
+        deps
+      )
+    ).rejects.toThrow(/at least one condition/i);
+
+    const reorderTok = await signProGateToken({
+      secret,
+      nowMs: now,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "rules:reorder", targetId: `${r2._id},${r1._id}` },
+    });
+    await reorderRulesHandler(
+      ctx,
+      { mailboxId: "mailboxes_1", orderedRuleIds: [r2._id, r1._id], proGateToken: reorderTok },
+      deps
+    );
+    expect((await ctx.db.get(r2._id)).priority).toBe(0);
+    expect((await ctx.db.get(r1._id)).priority).toBe(1);
+
+    // 1. Matching non-spam inbound message -> label + archive + markRead + star applied atomically; unreadInbox stays 0!
+    const inboundRes = await createInboundMessageHandler(
+      ctx,
+      {
+        domainId: "domains_1",
+        mailboxId: "mailboxes_1",
+        messageId: "<inv-1@stripe.com>",
+        providerMessageId: "resend:inv_1",
+        from: { name: "Stripe Billing", address: "billing@stripe.com" },
+        to: [{ address: "support@acme.test" }],
+        subject: "Your Stripe Invoice",
+        bodyText: "Attached",
+        attachments: [{ filename: "inv.pdf", contentType: "application/pdf", size: 2048 }],
+        date: now,
+        isSpam: false,
+      },
+      now
+    );
+    expect(inboundRes.deduplicated).toBe(false);
+    const savedMsg = await ctx.db.get(inboundRes.messageId);
+    expect(savedMsg.labelIds).toEqual([invoicesLabel._id]);
+    expect(savedMsg.isArchived).toBe(true);
+    expect(savedMsg.isRead).toBe(true);
+    expect(savedMsg.isStarred).toBe(true);
+    expect(ctx.tables.get("messageLabels")).toHaveLength(1);
+    expect((await ctx.db.get("mc_1")).unreadInbox).toBe(0);
+
+    // 2. Svix retry hits providerMessageId idempotency -> zero duplicate messages or messageLabels!
+    const retryRes = await createInboundMessageHandler(
+      ctx,
+      {
+        domainId: "domains_1",
+        mailboxId: "mailboxes_1",
+        messageId: "<inv-1@stripe.com>",
+        providerMessageId: "resend:inv_1",
+        from: { address: "billing@stripe.com" },
+        to: [{ address: "support@acme.test" }],
+        subject: "Your Stripe Invoice",
+        bodyText: "Attached",
+        attachments: [{ filename: "inv.pdf", contentType: "application/pdf", size: 2048 }],
+        date: now,
+        isSpam: false,
+      },
+      now + 1000
+    );
+    expect(retryRes.deduplicated).toBe(true);
+    expect(ctx.tables.get("messageLabels")).toHaveLength(1);
+
+    // 2b. Legacy by_mailbox_message_id idempotency (omitting providerMessageId) also skips re-running rules
+    const legacyFirst = await createInboundMessageHandler(
+      ctx,
+      {
+        domainId: "domains_1",
+        mailboxId: "mailboxes_1",
+        messageId: "<legacy-inv-1@stripe.com>",
+        from: { address: "billing@stripe.com" },
+        to: [{ address: "support@acme.test" }],
+        subject: "Legacy Invoice",
+        bodyText: "Attached",
+        attachments: [{ filename: "inv.pdf", contentType: "application/pdf", size: 500 }],
+        date: now + 1200,
+        isSpam: false,
+      },
+      now + 1200
+    );
+    expect(legacyFirst.deduplicated).toBe(false);
+    expect(ctx.tables.get("messageLabels")).toHaveLength(2);
+    const legacyRetry = await createInboundMessageHandler(
+      ctx,
+      {
+        domainId: "domains_1",
+        mailboxId: "mailboxes_1",
+        messageId: "<legacy-inv-1@stripe.com>",
+        from: { address: "billing@stripe.com" },
+        to: [{ address: "support@acme.test" }],
+        subject: "Legacy Invoice",
+        bodyText: "Attached",
+        attachments: [{ filename: "inv.pdf", contentType: "application/pdf", size: 500 }],
+        date: now + 1300,
+        isSpam: false,
+      },
+      now + 1300
+    );
+    expect(legacyRetry.deduplicated).toBe(true);
+    expect(ctx.tables.get("messageLabels")).toHaveLength(2);
+
+    // 2c. TOCTOU safety: if a rule's applyLabelId points to a concurrently deleted or foreign-mailbox label, inbound silently skips it without dangling IDs/join rows
+    const foreignLabelId = await ctx.db.insert("labels", {
+      domainId: "domains_1",
+      mailboxId: "mailboxes_2",
+      name: "Foreign",
+      normalizedName: "foreign",
+      color: "rose",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const staleRuleId = await ctx.db.insert("inboxRules", {
+      domainId: "domains_1",
+      mailboxId: "mailboxes_1",
+      name: "Stale/Foreign Label Rule",
+      enabled: true,
+      priority: 99,
+      matchMode: "all",
+      conditions: { fromContains: "toctou@partner.test" },
+      actions: { applyLabelId: foreignLabelId, star: true },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const deletedGhostRuleId = await ctx.db.insert("inboxRules", {
+      domainId: "domains_1",
+      mailboxId: "mailboxes_1",
+      name: "Deleted Label Rule",
+      enabled: true,
+      priority: 100,
+      matchMode: "all",
+      conditions: { fromContains: "toctou@partner.test" },
+      actions: { applyLabelId: "labels_concurrently_deleted" },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const toctouInbound = await createInboundMessageHandler(
+      ctx,
+      {
+        domainId: "domains_1",
+        mailboxId: "mailboxes_1",
+        messageId: "<toctou-1@partner.test>",
+        providerMessageId: "resend:toctou_1",
+        from: { address: "toctou@partner.test" },
+        to: [{ address: "support@acme.test" }],
+        subject: "TOCTOU check",
+        bodyText: "Hi",
+        attachments: [],
+        date: now + 1500,
+        isSpam: false,
+      },
+      now + 1500
+    );
+    const toctouDoc = await ctx.db.get(toctouInbound.messageId);
+    expect(toctouDoc.isStarred).toBe(true);
+    expect(toctouDoc.labelIds).toBeUndefined();
+    expect(ctx.tables.get("messageLabels")).toHaveLength(2);
+    await ctx.db.delete(staleRuleId);
+    await ctx.db.delete(deletedGhostRuleId);
+
+    // 3. Spam message (via spamScore >= spamThreshold) SKIPS rules (no isSpam && isArchived corruption!)
+    const spamRes = await createInboundMessageHandler(
+      ctx,
+      {
+        domainId: "domains_1",
+        mailboxId: "mailboxes_1",
+        messageId: "<spam-inv@stripe.com>",
+        providerMessageId: "resend:spam_1",
+        from: { address: "billing@stripe.com" },
+        to: [{ address: "support@acme.test" }],
+        subject: "Fake Invoice",
+        bodyText: "Phishing",
+        attachments: [{ filename: "bad.pdf", contentType: "application/pdf", size: 100 }],
+        date: now,
+        isSpam: false,
+        spamScore: 0.9,
+      },
+      now + 2000
+    );
+    const spamDoc = await ctx.db.get(spamRes.messageId);
+    expect(spamDoc.isSpam).toBe(true);
+    expect(spamDoc.isArchived).toBe(false);
+    expect(spamDoc.isRead).toBe(false);
+    expect(spamDoc.labelIds).toBeUndefined();
+    expect((await ctx.db.get("mc_1")).unreadSpam).toBe(1);
+
+    // 4. Multi-mailbox isolation: inbound mail to mailboxes_2 does NOT run mailboxes_1 rules
+    const mb2Res = await createInboundMessageHandler(
+      ctx,
+      {
+        domainId: "domains_1",
+        mailboxId: "mailboxes_2",
+        messageId: "<mb2-inv@stripe.com>",
+        providerMessageId: "resend:mb2_1",
+        from: { address: "billing@stripe.com" },
+        to: [{ address: "sales@acme.test" }],
+        subject: "Your Stripe Invoice",
+        bodyText: "Attached",
+        attachments: [{ filename: "inv.pdf", contentType: "application/pdf", size: 2048 }],
+        date: now,
+        isSpam: false,
+      },
+      now + 3000
+    );
+    const mb2Doc = await ctx.db.get(mb2Res.messageId);
+    expect(mb2Doc.isArchived).toBe(false);
+    expect(mb2Doc.labelIds).toBeUndefined();
+
+    // 5. Downgrade-safe disable & Pro-gated update & delete
+    await disableRuleHandler(ctx, { mailboxId: "mailboxes_1", ruleId: r1._id }, now + 4000);
+    expect((await ctx.db.get(r1._id)).enabled).toBe(false);
+
+    const updTok = await signProGateToken({
+      secret,
+      nowMs: now + 5000,
+      payload: { userId: "clerk_owner", mailboxId: "mailboxes_1", action: "rules:update", targetId: r1._id },
+    });
+    const updatedR1 = await updateRuleHandler(
+      ctx,
+      {
+        mailboxId: "mailboxes_1",
+        ruleId: r1._id,
+        name: "Auto-file Invoices v2",
+        enabled: true,
+        matchMode: "all",
+        conditions: { fromContains: "stripe.com" },
+        actions: { archive: true },
+        proGateToken: updTok,
+      },
+      { proGateSecret: secret, nowMs: now + 5000 }
+    );
+    expect(updatedR1.name).toBe("Auto-file Invoices v2");
+    expect(updatedR1.actions.applyLabelId).toBeUndefined(); // wholesale replacement cleared label!
+    expect(await listRulesByMailboxHandler(ctx, { mailboxId: "mailboxes_1" })).toHaveLength(2);
+
+    await removeRuleHandler(ctx, { mailboxId: "mailboxes_1", ruleId: r2._id });
+    expect(await listRulesByMailboxHandler(ctx, { mailboxId: "mailboxes_1" })).toHaveLength(1);
+
+    // 6. purgeMailboxDataBatch (deleteMessages: false, WITH mailboxAccess present!) drains messageLabels, inboxRules & labels BEFORE Stage 5!
+    await ctx.db.insert("mailboxAccess", {
+      userId: "users_1",
+      mailboxId: "mailboxes_1",
+      role: "member",
+      createdAt: now,
+    });
+    const nextRef = "internal:cleanup:next";
+    for (let i = 0; i < 15; i++) {
+      const step = await purgeMailboxDataBatch(
+        ctx,
+        { mailboxId: "mailboxes_1", deleteMessages: false },
+        nextRef
+      );
+      if (step.done) break;
+    }
+    expect(ctx.tables.get("messageLabels")).toHaveLength(0);
+    expect(ctx.tables.get("inboxRules")).toHaveLength(0);
+    // mailboxes_1 labels drained completely while mailboxes_2's foreignLabelId stays intact
+    expect(ctx.tables.get("labels").filter((l) => l.mailboxId === "mailboxes_1")).toHaveLength(0);
+    expect(ctx.tables.get("labels").map((l) => l._id)).toEqual([foreignLabelId]);
+    expect(ctx.tables.get("mailboxAccess")).toHaveLength(0);
+
+    // 7. purgeDomainDataBatch also drains labels, inboxRules, and messageLabels BEFORE Stage 7
+    const domCtx = createFakeCtx({
+      domains: [{ _id: "domains_d", name: "bye.test", ownerId: "clerk_owner", status: "active" }],
+      mailboxes: [{ _id: "mailboxes_d", domainId: "domains_d", name: "hi", type: "personal", createdAt: now }],
+      labels: [{ _id: "labels_d", domainId: "domains_d", mailboxId: "mailboxes_d", name: "X", normalizedName: "x", color: "blue", createdAt: now, updatedAt: now }],
+      inboxRules: [{ _id: "rules_d", domainId: "domains_d", mailboxId: "mailboxes_d", name: "R", enabled: true, priority: 0, matchMode: "all", conditions: { fromContains: "a" }, actions: { star: true }, createdAt: now, updatedAt: now }],
+      messageLabels: [{ _id: "ml_d", domainId: "domains_d", mailboxId: "mailboxes_d", labelId: "labels_d", messageId: "messages_d", isTrashed: false, receivedAt: now }],
+    });
+    for (let i = 0; i < 15; i++) {
+      const step = await purgeDomainDataBatch(domCtx, { domainId: "domains_d" }, nextRef);
+      if (step.done) break;
+    }
+    expect(domCtx.tables.get("messageLabels")).toHaveLength(0);
+    expect(domCtx.tables.get("inboxRules")).toHaveLength(0);
+    expect(domCtx.tables.get("labels")).toHaveLength(0);
+    expect(domCtx.tables.get("mailboxes")).toHaveLength(0);
   });
 });

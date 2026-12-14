@@ -60,11 +60,10 @@ const SEARCH_FILTERS = [
   { token: "before:", example: "before:2026-12-31" },
 ];
 
-const QUICK_OPERATOR_CHIPS = [
+const BASE_QUICK_OPERATOR_CHIPS = [
   "is:unread",
   "is:starred",
   "has:attachment",
-  "label:work",
 ];
 
 function SearchLiveInner() {
@@ -77,7 +76,20 @@ function SearchLiveInner() {
     selectedMailbox,
     selectedMailboxId,
     onlyAliases,
+    labels,
+    labelsById,
   } = useMailWorkspace();
+
+  const quickOperatorChips = useMemo(() => {
+    const firstLabel = labels[0];
+    if (firstLabel && !/\s/.test(firstLabel.name)) {
+      return [
+        ...BASE_QUICK_OPERATOR_CHIPS,
+        `label:${firstLabel.name.toLowerCase()}`,
+      ];
+    }
+    return BASE_QUICK_OPERATOR_CHIPS;
+  }, [labels]);
 
   const urlQuery = searchParams.get("q") || "";
   const [queryInput, setQueryInput] = useState(urlQuery);
@@ -140,8 +152,8 @@ function SearchLiveInner() {
     const base = shouldUseSubjectSearch
       ? (subjectResults ?? [])
       : (recentResults ?? []);
-    return filterMessageSummaries(base, parsedQuery);
-  }, [parsedQuery, shouldUseSubjectSearch, subjectResults, recentResults]);
+    return filterMessageSummaries(base, parsedQuery, labelsById);
+  }, [parsedQuery, shouldUseSubjectSearch, subjectResults, recentResults, labelsById]);
 
   const handleSubmitSearch = useCallback(
     (q: string) => {
@@ -296,7 +308,7 @@ function SearchLiveInner() {
         {/* Accessible quick filter buttons */}
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs text-muted-foreground">Quick filters:</span>
-          {QUICK_OPERATOR_CHIPS.map((chip) => (
+          {quickOperatorChips.map((chip) => (
             <button
               key={chip}
               type="button"
@@ -329,6 +341,7 @@ function SearchLiveInner() {
               <MessageList
                 messages={filteredResults}
                 mailboxId={selectedMailboxId}
+                labelsById={labelsById}
                 canMutate={false}
                 focusResetKey={`search:${selectedMailboxId}:${urlQuery}`}
                 onSelect={handleSelect}

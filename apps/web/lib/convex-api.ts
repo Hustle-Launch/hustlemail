@@ -11,6 +11,7 @@ import type {
   DnsVerificationState,
   DomainStatus,
 } from "@/lib/domains";
+import type { LabelColor, RuleMatchMode } from "@/lib/labels";
 
 export type MailboxType = "personal" | "shared" | "alias";
 export type MailboxRole = "owner" | "member" | "readonly";
@@ -152,6 +153,7 @@ export interface MessageSummaryItem {
   snippet: string;
   attachments: MessageAttachment[];
   labels: string[];
+  labelIds?: string[];
   isRead: boolean;
   isStarred: boolean;
   isArchived: boolean;
@@ -978,3 +980,168 @@ export const mutationsRevokeDomainUserAccessRef = makeFunctionReference<
   { domainId: string; userId: string },
   { removedCount: number; cancelledInvites: number }
 >("mutations:revokeDomainUserAccess");
+
+export interface LabelItem {
+  _id: string;
+  _creationTime?: number;
+  domainId: string;
+  mailboxId: string;
+  name: string;
+  normalizedName: string;
+  color: LabelColor;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface InboxRuleConditions {
+  fromContains?: string;
+  toContains?: string;
+  subjectContains?: string;
+  hasAttachment?: boolean;
+}
+
+export interface InboxRuleActions {
+  applyLabelId?: string;
+  archive?: boolean;
+  markRead?: boolean;
+  star?: boolean;
+}
+
+export interface InboxRuleItem {
+  _id: string;
+  _creationTime?: number;
+  domainId: string;
+  mailboxId: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  matchMode: RuleMatchMode;
+  conditions: InboxRuleConditions;
+  actions: InboxRuleActions;
+  stopProcessing?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const labelsListByMailboxRef = makeFunctionReference<
+  "query",
+  { mailboxId: string },
+  LabelItem[]
+>("labels:listByMailbox");
+
+export const labelsGetRef = makeFunctionReference<
+  "query",
+  { mailboxId: string; labelId: string },
+  LabelItem | null
+>("labels:get");
+
+export const labelsListMessagesRef = makeFunctionReference<
+  "query",
+  { mailboxId: string; labelId: string; limit?: number; cursor?: number },
+  MessageSummaryItem[]
+>("labels:listMessages");
+
+export const labelsCreateRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    name: string;
+    color: LabelColor;
+    proGateToken: string;
+  },
+  LabelItem
+>("labels:create");
+
+export const labelsRenameRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    labelId: string;
+    name: string;
+    color?: LabelColor;
+    proGateToken: string;
+  },
+  LabelItem
+>("labels:rename");
+
+export const labelsRemoveRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; labelId: string },
+  { success: boolean; updatedRules: number }
+>("labels:remove");
+
+export const labelsApplyToMessageRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    messageId: string;
+    labelId: string;
+    proGateToken: string;
+  },
+  { success: boolean; alreadyApplied: boolean }
+>("labels:applyToMessage");
+
+export const labelsRemoveFromMessageRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; messageId: string; labelId: string },
+  { success: boolean }
+>("labels:removeFromMessage");
+
+export const rulesListByMailboxRef = makeFunctionReference<
+  "query",
+  { mailboxId: string },
+  InboxRuleItem[]
+>("rules:listByMailbox");
+
+export const rulesCreateRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    name: string;
+    enabled: boolean;
+    matchMode: RuleMatchMode;
+    conditions: InboxRuleConditions;
+    actions: InboxRuleActions;
+    stopProcessing?: boolean;
+    proGateToken: string;
+  },
+  InboxRuleItem
+>("rules:create");
+
+export const rulesUpdateRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    ruleId: string;
+    name: string;
+    enabled: boolean;
+    matchMode: RuleMatchMode;
+    conditions: InboxRuleConditions;
+    actions: InboxRuleActions;
+    stopProcessing?: boolean;
+    proGateToken: string;
+  },
+  InboxRuleItem
+>("rules:update");
+
+export const rulesDisableRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; ruleId: string },
+  { success: boolean }
+>("rules:disable");
+
+export const rulesReorderRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    orderedRuleIds: string[];
+    proGateToken: string;
+  },
+  { success: boolean }
+>("rules:reorder");
+
+export const rulesRemoveRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string; ruleId: string },
+  { success: boolean }
+>("rules:remove");

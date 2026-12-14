@@ -22,6 +22,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Terminal,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -817,7 +818,54 @@ export default function SettingsPage() {
         )}
       </section>
 
-      {/* Section 3: Billing & Programmatic Access (always accessible) */}
+      {/* Section 3: Webmail Automation (always accessible, including for non-owner mailbox members) */}
+      <section
+        aria-labelledby="webmail-automation-heading"
+        className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-4"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+            <SlidersHorizontal
+              className="h-5 w-5 text-indigo-400"
+              aria-hidden="true"
+            />
+          </div>
+          <div>
+            <h2
+              id="webmail-automation-heading"
+              className="text-lg font-medium text-white"
+            >
+              Inbox Rules &amp; Custom Labels
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Automatically label, archive, mark read, or star incoming mail
+              per mailbox
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-zinc-800/80 p-4">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-white">
+              Mailbox automation rules &amp; label folders
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-400">
+              Configure server-side inbound filters and custom labels inside Web
+              Mail (HustleMail Pro)
+            </p>
+          </div>
+          <Button
+            asChild
+            variant="outline"
+            size="sm"
+            className="border-zinc-600 text-zinc-100 hover:bg-zinc-700"
+          >
+            <Link href="/mail/rules">Manage Inbox Rules</Link>
+          </Button>
+        </div>
+      </section>
+
+      {/* Section 4: Billing & Programmatic Access (always accessible) */}
       <section
         aria-labelledby="billing-api-heading"
         className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"

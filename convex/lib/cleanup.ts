@@ -208,6 +208,51 @@ export async function purgeDomainDataBatch(
     };
   }
 
+  // Stage 6c: Drain messageLabels via by_domain
+  const msgLabels = await ctx.db
+    .query("messageLabels")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (msgLabels.length > 0) {
+    for (const row of msgLabels) await ctx.db.delete(row._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "messageLabels",
+      deleted: msgLabels.length,
+    };
+  }
+
+  // Stage 6d: Drain inboxRules via by_domain
+  const rules = await ctx.db
+    .query("inboxRules")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (rules.length > 0) {
+    for (const rule of rules) await ctx.db.delete(rule._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "inboxRules",
+      deleted: rules.length,
+    };
+  }
+
+  // Stage 6e: Drain labels via by_domain
+  const domainLabels = await ctx.db
+    .query("labels")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (domainLabels.length > 0) {
+    for (const lbl of domainLabels) await ctx.db.delete(lbl._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "labels",
+      deleted: domainLabels.length,
+    };
+  }
+
   // Stage 7: Drain mailboxAccess + mailboxes within a SINGLE total budget (<= 100 ops)
   const mailboxes = await ctx.db
     .query("mailboxes")
@@ -455,6 +500,53 @@ export async function purgeMailboxDataBatch(
       done: false,
       stage: "mailboxInvitations",
       deleted: invitations.length,
+    };
+  }
+
+  // Stage 4c: Drain messageLabels ALWAYS (uses by_mailbox_label_received prefix; BEFORE Stage 5 early return)
+  const msgLabels = await ctx.db
+    .query("messageLabels")
+    .withIndex("by_mailbox_label_received", (q) =>
+      q.eq("mailboxId", args.mailboxId)
+    )
+    .take(DELETE_BATCH_SIZE);
+  if (msgLabels.length > 0) {
+    for (const row of msgLabels) await ctx.db.delete(row._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "messageLabels",
+      deleted: msgLabels.length,
+    };
+  }
+
+  // Stage 4d: Drain inboxRules ALWAYS (BEFORE Stage 5 early return)
+  const rules = await ctx.db
+    .query("inboxRules")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(DELETE_BATCH_SIZE);
+  if (rules.length > 0) {
+    for (const rule of rules) await ctx.db.delete(rule._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "inboxRules",
+      deleted: rules.length,
+    };
+  }
+
+  // Stage 4e: Drain labels ALWAYS (BEFORE Stage 5 early return)
+  const mbLabels = await ctx.db
+    .query("labels")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(DELETE_BATCH_SIZE);
+  if (mbLabels.length > 0) {
+    for (const lbl of mbLabels) await ctx.db.delete(lbl._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "labels",
+      deleted: mbLabels.length,
     };
   }
 
@@ -1020,4 +1112,59 @@ export async function pruneStaleDraftsAndQueueBatch(
   }
 
   return { done: true, stage: "complete", deleted: 0 };
+}
+
+
+/**
+ * Bounded batch cleanup for a deleted custom label:
+ * - Guards against accidental invocation on a still-live label.
+ * - Drains `messageLabels` in batches of `MESSAGE_DELETE_BATCH_SIZE` (15) to stay safely
+ *   under Convex's 16 MiB BytesRead cap while stripping `labelId` from `messages.labelIds`.
+ * - Handles concurrently deleted messages (`ctx.db.get(...) === null`) cleanly without throwing.
+ */
+export async function purgeLabelDataBatch(
+  ctx: MutationCtx,
+  args: { labelId: Id<"labels"> },
+  nextRef: FunctionReference<"mutation", "internal", { labelId: Id<"labels"> }>
+): Promise<{ done: boolean; deleted: number }> {
+  // Never purge join rows if the label still exists
+  const liveLabel = await ctx.db.get(args.labelId);
+  if (liveLabel) {
+    return { done: true, deleted: 0 };
+  }
+
+  const rows = await ctx.db
+    .query("messageLabels")
+    .withIndex("by_label", (q) => q.eq("labelId", args.labelId))
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+
+  if (rows.length === 0) {
+    return { done: true, deleted: 0 };
+  }
+
+  const uniqueMessageIds = new Set<Id<"messages">>();
+  for (const row of rows) {
+    uniqueMessageIds.add(row.messageId);
+  }
+
+  for (const messageId of uniqueMessageIds) {
+    const msg = await ctx.db.get(messageId);
+    if (msg && Array.isArray(msg.labelIds) && msg.labelIds.includes(args.labelId)) {
+      await ctx.db.patch(msg._id, {
+        labelIds: msg.labelIds.filter((id) => id !== args.labelId),
+      });
+    }
+  }
+
+  for (const row of rows) {
+    await ctx.db.delete(row._id);
+  }
+
+  const hasMore = rows.length === MESSAGE_DELETE_BATCH_SIZE;
+  if (hasMore) {
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, deleted: rows.length };
+  }
+
+  return { done: true, deleted: rows.length };
 }

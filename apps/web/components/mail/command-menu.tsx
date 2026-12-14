@@ -23,6 +23,9 @@ import {
   LogOut,
   CreditCard,
   LayoutDashboard,
+  SlidersHorizontal,
+  Keyboard,
+  Tag,
 } from "lucide-react";
 import { useClerkEnabled } from "@/components/clerk-provider";
 import { useMailWorkspace } from "@/components/mail/mail-workspace-provider";
@@ -49,6 +52,8 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
     mailboxesLoading,
     selectedMailboxId,
     canCompose,
+    labels,
+    setShortcutHelpOpen,
   } = useMailWorkspace();
 
   const composeAllowed =
@@ -93,6 +98,32 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
             <Search className="mr-2 h-4 w-4" aria-hidden="true" />
             Search emails
             <CommandShortcut>/</CommandShortcut>
+          </CommandItem>
+          <CommandItem
+            onSelect={() =>
+              runCommand(() =>
+                router.push(
+                  buildMailRouteHref("/mail/rules", selectedMailboxId)
+                )
+              )
+            }
+          >
+            <SlidersHorizontal className="mr-2 h-4 w-4" aria-hidden="true" />
+            Manage inbox rules
+          </CommandItem>
+          <CommandItem
+            onSelect={() => {
+              setOpen(false);
+              if (typeof requestAnimationFrame === "function") {
+                requestAnimationFrame(() => setShortcutHelpOpen(true));
+              } else {
+                setShortcutHelpOpen(true);
+              }
+            }}
+          >
+            <Keyboard className="mr-2 h-4 w-4" aria-hidden="true" />
+            Keyboard shortcuts
+            <CommandShortcut>?</CommandShortcut>
           </CommandItem>
         </CommandGroup>
 
@@ -180,6 +211,32 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
             Go to Trash
           </CommandItem>
         </CommandGroup>
+
+        {labels.length > 0 && (
+          <>
+            <CommandSeparator />
+            <CommandGroup heading="Labels">
+              {labels.map((label) => (
+                <CommandItem
+                  key={label._id}
+                  onSelect={() =>
+                    runCommand(() =>
+                      router.push(
+                        buildMailRouteHref(
+                          `/mail/label/${encodeURIComponent(label._id)}`,
+                          selectedMailboxId
+                        )
+                      )
+                    )
+                  }
+                >
+                  <Tag className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Label: {label.name}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </>
+        )}
 
         <CommandSeparator />
 

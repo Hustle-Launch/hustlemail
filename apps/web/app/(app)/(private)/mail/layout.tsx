@@ -15,20 +15,34 @@ import { Menu, PenSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sidebar } from "@/components/mail/sidebar";
 import { CommandMenu } from "@/components/mail/command-menu";
+import { ShortcutHelpDialog } from "@/components/mail/shortcut-help-dialog";
+import { LabelManagementDialogs } from "@/components/mail/label-management-dialogs";
 import {
   MailWorkspaceProvider,
   useMailWorkspace,
 } from "@/components/mail/mail-workspace-provider";
+import { useMailShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { buildMailRouteHref, getMailboxEmailAddress } from "@/lib/mail";
 
 function MailLayoutShell({ children }: { children: React.ReactNode }) {
   const {
+    convexEnabled,
     selectedMailbox,
     selectedMailboxId,
     canCompose,
     mobileNavOpen,
     setMobileNavOpen,
+    shortcutHelpOpen,
+    setShortcutHelpOpen,
   } = useMailWorkspace();
+
+  const toggleShortcutHelp = useCallback(() => {
+    setShortcutHelpOpen(!shortcutHelpOpen);
+  }, [shortcutHelpOpen, setShortcutHelpOpen]);
+
+  useMailShortcuts({
+    onHelp: toggleShortcutHelp,
+  });
 
   const closeNavButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -128,6 +142,11 @@ function MailLayoutShell({ children }: { children: React.ReactNode }) {
         {children}
       </main>
       <CommandMenu />
+      <ShortcutHelpDialog
+        open={shortcutHelpOpen}
+        onOpenChange={setShortcutHelpOpen}
+      />
+      {convexEnabled && <LabelManagementDialogs />}
     </div>
   );
 }

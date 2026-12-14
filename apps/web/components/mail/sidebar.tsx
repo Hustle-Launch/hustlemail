@@ -30,6 +30,12 @@ import {
   X,
   AlertTriangle,
   Clock,
+  Plus,
+  MoreHorizontal,
+  Pencil,
+  SlidersHorizontal,
+  Keyboard,
+  Lock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClerkEnabled } from "@/components/clerk-provider";
@@ -46,6 +52,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
+import { getLabelColorMeta, MAX_LABELS_PER_MAILBOX } from "@/lib/labels";
 import { buildMailRouteHref, getMailboxEmailAddress } from "@/lib/mail";
 
 const navigation: {
@@ -61,13 +68,6 @@ const navigation: {
   { name: "Archive", href: "/mail/archive", icon: Archive },
   { name: "Spam", href: "/mail/spam", icon: ShieldAlert, badgeKey: "spam" },
   { name: "Trash", href: "/mail/trash", icon: Trash },
-];
-
-const labels = [
-  { name: "Work", color: "bg-blue-500" },
-  { name: "Personal", color: "bg-green-500" },
-  { name: "Important", color: "bg-red-500" },
-  { name: "Updates", color: "bg-yellow-500" },
 ];
 
 function SidebarUserMenu({
@@ -184,13 +184,30 @@ export function Sidebar({
   const {
     convexEnabled,
     isAuthenticated,
+    isPro,
+    isProLoading,
     mailboxesLoading,
     webmailMailboxes,
     selectedMailboxId,
     canCompose,
+    isSelectedReadonly,
     unreadCounts,
+    labels,
+    labelsLoading,
     selectMailbox,
+    setShortcutHelpOpen,
+    openCreateLabelDialog,
+    openRenameLabelDialog,
+    openDeleteLabelDialog,
   } = useMailWorkspace();
+
+  const canManageLabels =
+    convexEnabled &&
+    isAuthenticated &&
+    Boolean(selectedMailboxId) &&
+    !isSelectedReadonly;
+  const labelCapReached = labels.length >= MAX_LABELS_PER_MAILBOX;
+  const showProBadge = !isProLoading && !isPro;
 
   const composeDisabled =
     convexEnabled && isAuthenticated && !mailboxesLoading && !canCompose;
@@ -413,29 +430,179 @@ export function Sidebar({
 
         <Separator className="my-2" />
 
-        {/* Labels — link into live /mail/search preserving ?mailboxId= */}
-        <div className="p-2">
-          <div className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">
-            Labels
-          </div>
-          <div className="space-y-1">
-            {labels.map((label) => (
-              <Link
-                key={label.name}
-                href={buildMailRouteHref("/mail/search", selectedMailboxId, {
-                  q: `label:${label.name.toLowerCase()}`,
-                })}
-                onClick={onNavigate}
-                className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground transition-colors"
+        {/* Live Custom Labels */}
+        <div className="p-2" data-testid="sidebar-labels-section">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+              Labels
+            </span>
+            {canManageLabels && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                disabled={labelCapReached}
+                aria-label={
+                  labelCapReached
+                    ? `Label limit reached (${MAX_LABELS_PER_MAILBOX})`
+                    : "Create custom label"
+                }
+                title={
+                  labelCapReached
+                    ? `Maximum ${MAX_LABELS_PER_MAILBOX} labels reached`
+                    : "Create custom label"
+                }
+                onClick={openCreateLabelDialog}
               >
-                <div
-                  className={cn("h-2 w-2 rounded-full", label.color)}
-                  aria-hidden="true"
-                />
-                {label.name}
-              </Link>
-            ))}
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            )}
           </div>
+
+          {labelsLoading ? (
+            <div className="px-3 py-1.5 space-y-1.5" aria-busy="true">
+              <div className="h-6 rounded bg-muted/40 animate-pulse" />
+              <div className="h-6 rounded bg-muted/40 animate-pulse" />
+            </div>
+          ) : labels.length === 0 ? (
+            <div className="px-3 py-1.5 text-xs text-muted-foreground space-y-1">
+              <p>No custom labels yet.</p>
+              {canManageLabels && showProBadge && (
+                <Link
+                  href="/dashboard/billing"
+                  onClick={onNavigate}
+                  className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200 underline"
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  Unlock with Pro
+                </Link>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-0.5" role="list" aria-label="Custom labels">
+              {labels.map((label) => {
+                const labelPath = `/mail/label/${encodeURIComponent(label._id)}`;
+                const isActive =
+                  pathname === labelPath || pathname === `/mail/label/${label._id}`;
+                const colorMeta = getLabelColorMeta(label.color);
+                return (
+                  <div
+                    key={label._id}
+                    role="listitem"
+                    className="group flex items-center gap-1 rounded-md"
+                  >
+                    <Link
+                      href={buildMailRouteHref(labelPath, selectedMailboxId)}
+                      onClick={onNavigate}
+                      aria-current={isActive ? "page" : undefined}
+                      className={cn(
+                        "flex flex-1 min-w-0 items-center gap-2.5 rounded-md px-3 py-1.5 text-sm transition-colors",
+                        isActive
+                          ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                          : "text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-2 w-2 rounded-full shrink-0",
+                          colorMeta.dotClass
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{label.name}</span>
+                    </Link>
+
+                    {canManageLabels && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Actions for label ${label.name}`}
+                            className="h-7 w-7 shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 data-[state=open]:opacity-100 text-muted-foreground hover:text-foreground"
+                          >
+                            <MoreHorizontal
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-40">
+                          <DropdownMenuItem
+                            onSelect={() => openRenameLabelDialog(label)}
+                          >
+                            <Pencil
+                              className="mr-2 h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            Rename / Color
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onSelect={() => openDeleteLabelDialog(label)}
+                            className="text-destructive focus:text-destructive"
+                          >
+                            <Trash
+                              className="mr-2 h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            Delete label
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <Separator className="my-2" />
+
+        {/* Mail Automation & Shortcuts */}
+        <div className="p-2 space-y-1">
+          <Link
+            href={buildMailRouteHref("/mail/rules", selectedMailboxId)}
+            onClick={onNavigate}
+            aria-current={pathname === "/mail/rules" ? "page" : undefined}
+            className={cn(
+              "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
+              pathname === "/mail/rules"
+                ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                : "text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+            )}
+          >
+            <SlidersHorizontal className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="flex-1 truncate">Inbox Rules</span>
+            {showProBadge && (
+              <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
+                Pro
+              </span>
+            )}
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              if (onNavigate) {
+                onNavigate();
+                if (typeof requestAnimationFrame === "function") {
+                  requestAnimationFrame(() => setShortcutHelpOpen(true));
+                } else {
+                  setShortcutHelpOpen(true);
+                }
+              } else {
+                setShortcutHelpOpen(true);
+              }
+            }}
+            className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground transition-colors text-left"
+          >
+            <Keyboard className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="flex-1 truncate">Shortcuts</span>
+            <kbd className="kbd">?</kbd>
+          </button>
         </div>
 
         <Separator className="my-2" />

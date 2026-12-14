@@ -1194,9 +1194,24 @@ export function parseMailSearchQuery(raw: string): ParsedMailSearchQuery {
 
 export function filterMessageSummaries(
   messages: readonly MessageSummaryItem[],
-  parsed: ParsedMailSearchQuery
+  parsed: ParsedMailSearchQuery,
+  labelsById?: ReadonlyMap<string, { name: string }>
 ): MessageSummaryItem[] {
   if (!parsed.hasAnyFilter) return [];
+
+  const getMessageLabelNamesLower = (m: MessageSummaryItem): string[] => {
+    const out: string[] = [];
+    for (const l of m.labels) {
+      out.push(l.toLowerCase());
+    }
+    if (labelsById && Array.isArray(m.labelIds)) {
+      for (const id of m.labelIds) {
+        const doc = labelsById.get(id);
+        if (doc) out.push(doc.name.toLowerCase());
+      }
+    }
+    return out;
+  };
 
   return messages.filter((m) => {
     if (parsed.includeTrash) {
@@ -1237,8 +1252,13 @@ export function filterMessageSummaries(
       if (!m.subject.toLowerCase().includes(term)) return false;
     }
 
+    const labelNamesLower =
+      parsed.labels.length > 0 || parsed.freeTerms.length > 0
+        ? getMessageLabelNamesLower(m)
+        : [];
+
     for (const label of parsed.labels) {
-      if (!m.labels.some((l) => l.toLowerCase() === label)) return false;
+      if (!labelNamesLower.some((l) => l === label)) return false;
     }
 
     for (const rawTerm of parsed.freeTerms) {
@@ -1253,7 +1273,7 @@ export function filterMessageSummaries(
             r.address.toLowerCase().includes(term) ||
             (r.name?.toLowerCase().includes(term) ?? false)
         ) ||
-        m.labels.some((l) => l.toLowerCase().includes(term));
+        labelNamesLower.some((l) => l.includes(term));
       if (!matched) return false;
     }
 

@@ -38,6 +38,16 @@ export const MAX_OUTBOUND_LIST_PER_STATUS = 10;
 export const MAX_OUTBOUND_QUEUE_LIST = 25;
 export const MAX_OUTBOUND_BATCH_SIZE = 10;
 
+/** Bounded custom webmail labels & inbound inbox rules caps. */
+export const MAX_LABELS_PER_MAILBOX = 50;
+export const MAX_LABELS_PER_MESSAGE = 20;
+export const MAX_LABEL_NAME_CHARS = 40;
+export const MAX_RULES_PER_MAILBOX = 25;
+export const MAX_RULE_NAME_CHARS = 80;
+export const MAX_RULE_CONDITION_CHARS = 200;
+export const MAX_RULES_EVALUATED_PER_MESSAGE = 25;
+export const MAX_RULE_LABELS_APPLIED_PER_MESSAGE = 10;
+
 export const MAX_TRACKED_SENDER_DOMAINS = 50;
 export const WEEKLY_STATS_DAYS = 7;
 

@@ -32,8 +32,13 @@ import {
   markAsSpamHandler,
   recordSentMessageHandler,
   restoreMessageHandler,
+  trashMessageHandler,
   unarchiveMessageHandler,
 } from "./lib/messages";
+import {
+  deleteMessageLabelsForMessage,
+  hardenedRemoveLegacyLabelsHandler,
+} from "./lib/labels";
 
 export const createDomain = mutation({
   args: {
@@ -125,13 +130,7 @@ export const unarchiveMessage = mutation({
 export const trashMessage = mutation({
   args: { messageId: v.id("messages") },
   handler: async (ctx, args) => {
-    const { message } = await requireMessageAccess(ctx, args.messageId, "member");
-    await ctx.db.patch(args.messageId, { isTrashed: true });
-    await applyMessageCounterDelta(ctx, message, {
-      ...message,
-      isTrashed: true,
-    });
-    return { success: true };
+    return await trashMessageHandler(ctx, args);
   },
 });
 
@@ -193,6 +192,8 @@ export const deleteMessage = mutation({
       await ctx.db.delete(row._id);
     }
 
+    await deleteMessageLabelsForMessage(ctx, args.messageId);
+
     await ctx.db.delete(args.messageId);
 
     for (const sid of storageIdsToCheck) {
@@ -222,9 +223,7 @@ export const updateLabels = mutation({
     labels: v.array(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireMessageAccess(ctx, args.messageId, "member");
-    await ctx.db.patch(args.messageId, { labels: args.labels });
-    return { success: true };
+    return await hardenedRemoveLegacyLabelsHandler(ctx, args);
   },
 });
 

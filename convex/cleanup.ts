@@ -12,6 +12,7 @@ import {
   pruneStaleDraftsAndQueueBatch,
   purgeDomainDataBatch,
   purgeExpiredPendingAttachmentsBatch,
+  purgeLabelDataBatch,
   purgeMailboxDataBatch,
   purgeUserAccessBatch,
 } from "./lib/cleanup";
@@ -40,6 +41,13 @@ export const purgeMailboxData = internalMutation({
       args,
       internal.cleanup.purgeMailboxData
     );
+  },
+});
+
+export const purgeLabelData = internalMutation({
+  args: { labelId: v.id("labels") },
+  handler: async (ctx, args): Promise<{ done: boolean; deleted: number }> => {
+    return await purgeLabelDataBatch(ctx, args, internal.cleanup.purgeLabelData);
   },
 });
 

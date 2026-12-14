@@ -51,6 +51,8 @@ import {
   readSingleMailboxUnreadCounts,
   recordDailyMessageStat,
 } from "./stats";
+import { syncMessageLabelsTrashState } from "./labels";
+import { applyInboundRulesForMessage } from "./rules";
 
 export type MessageFolder =
   | "inbox"
@@ -520,7 +522,27 @@ export async function markAsSpamHandler(
 }
 
 /**
- * Restores a trashed message out of Trash and updates O(1) unread counters.
+ * Moves a message to Trash, syncs `messageLabels.isTrashed`, and updates O(1) unread counters.
+ * Shared by both `mutations:trashMessage` and `messages:trash`.
+ */
+export async function trashMessageHandler(
+  ctx: MutationCtx,
+  args: { messageId: Id<"messages"> }
+) {
+  const { message } = await requireMessageAccess(ctx, args.messageId, "member");
+  if (message.isTrashed) {
+    return { success: true };
+  }
+  const before = { ...message };
+  const updated = { ...before, isTrashed: true };
+  await ctx.db.patch(args.messageId, { isTrashed: true });
+  await syncMessageLabelsTrashState(ctx, args.messageId, true);
+  await applyMessageCounterDelta(ctx, before, updated);
+  return { success: true };
+}
+
+/**
+ * Restores a trashed message out of Trash, syncs `messageLabels.isTrashed`, and updates O(1) unread counters.
  */
 export async function restoreMessageHandler(
   ctx: MutationCtx,
@@ -533,6 +555,7 @@ export async function restoreMessageHandler(
   const before = { ...message };
   const updated = { ...before, isTrashed: false };
   await ctx.db.patch(args.messageId, { isTrashed: false });
+  await syncMessageLabelsTrashState(ctx, args.messageId, false);
   await applyMessageCounterDelta(ctx, before, updated);
   return { success: true };
 }
@@ -1479,6 +1502,27 @@ export async function createInboundMessageHandler(
       ? args.spamReason.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200)
       : undefined;
 
+  // Apply bounded mailbox inbound rules strictly AFTER idempotency checks and ONLY for non-spam mail
+  const ruleOutcome = !isSpam
+    ? await applyInboundRulesForMessage(ctx, {
+        domainId: args.domainId,
+        mailboxId: args.mailboxId,
+        message: {
+          from,
+          to: safeTo,
+          cc: ccList.length > 0 ? ccList : undefined,
+          subject,
+          hasAttachment: sanitizedAttachments.length > 0,
+        },
+      })
+    : {
+        labelIds: [] as Id<"labels">[],
+        isArchived: false,
+        isRead: false,
+        isStarred: false,
+        matchedRuleIds: [] as string[],
+      };
+
   const newDoc = {
     domainId: args.domainId,
     mailboxId: args.mailboxId,
@@ -1497,9 +1541,12 @@ export async function createInboundMessageHandler(
     snippet: buildMessageSnippet(bodyText, bodyHtml),
     attachments: sanitizedAttachments,
     labels: [],
-    isRead: false,
-    isStarred: false,
-    isArchived: false,
+    ...(ruleOutcome.labelIds.length > 0
+      ? { labelIds: ruleOutcome.labelIds }
+      : {}),
+    isRead: ruleOutcome.isRead,
+    isStarred: ruleOutcome.isStarred,
+    isArchived: ruleOutcome.isArchived,
     isDraft: false,
     isSent: false,
     isSpam,
@@ -1515,6 +1562,18 @@ export async function createInboundMessageHandler(
   };
 
   const insertedId = await ctx.db.insert("messages", newDoc);
+
+  // Insert zero-filter join rows for rule-applied labels (bounded <= 10)
+  for (const labelId of ruleOutcome.labelIds) {
+    await ctx.db.insert("messageLabels", {
+      domainId: args.domainId,
+      mailboxId: args.mailboxId,
+      labelId,
+      messageId: insertedId,
+      isTrashed: false,
+      receivedAt: nowMs,
+    });
+  }
 
   // Promote pending inbound storedAttachments rows (or insert attached tracking rows)
   for (const att of sanitizedAttachments) {

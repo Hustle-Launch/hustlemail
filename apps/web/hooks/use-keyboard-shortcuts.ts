@@ -1,101 +1,44 @@
 /**
- * Accessible hooks for keyboard shortcut handling in the mail interface.
- * Ignores text inputs, selects, contenteditable descendants, open modal dialogs/menus,
- * and never hijacks Enter/Space on focused interactive controls.
+ * Accessible hooks for keyboard-first triage shortcut handling in Web Mail.
+ * Delegates guard/matching logic to pure `apps/web/lib/shortcuts.ts` so every
+ * input/ARIA/IME/overlay/repeat edge case is unit-tested cleanly.
  */
 
 "use client";
 
 import { useEffect, useCallback } from "react";
+import {
+  matchesShortcut,
+  type ShortcutDefinition,
+} from "@/lib/shortcuts";
 
-type ShortcutHandler = () => void;
-
-interface Shortcut {
-  /** The key to listen for (case-insensitive). */
-  key: string;
-  /** Handler function to call when shortcut is triggered. */
-  handler: ShortcutHandler;
-  /** Whether Ctrl key must be pressed. */
-  ctrl?: boolean;
-  /** Whether Meta/Cmd key must be pressed. */
-  meta?: boolean;
-  /** Whether Shift key must be pressed (omit for punctuation keys like '#' or '/'). */
-  shift?: boolean;
-  /** Whether Alt key must be pressed. */
-  alt?: boolean;
-  /** Whether to prevent default browser behavior (default: true). */
-  preventDefault?: boolean;
-}
-
-const INTERACTIVE_TARGET_SELECTOR =
-  'a, button, summary, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"]';
-
-function isEditableElement(target: HTMLElement | null): boolean {
-  if (!target) return false;
-  if (
-    target.tagName === "INPUT" ||
-    target.tagName === "TEXTAREA" ||
-    target.tagName === "SELECT" ||
-    target.isContentEditable
-  ) {
-    return true;
-  }
-  return Boolean(target.closest?.('[contenteditable="true"], [contenteditable=""]'));
-}
-
-function hasOpenModalOrMenu(): boolean {
-  if (typeof document === "undefined") return false;
-  return Boolean(
-    document.querySelector(
-      '[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]'
-    )
-  );
-}
+export type Shortcut = ShortcutDefinition;
 
 export function useKeyboardShortcuts(shortcuts: Shortcut[]) {
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
       if (shortcuts.length === 0) return;
 
       const target =
         event.target instanceof HTMLElement ? event.target : null;
 
-      if (isEditableElement(target)) {
-        if (event.key !== "Escape") return;
-      }
+      const eventLike = {
+        key: event.key,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        repeat: event.repeat,
+        isComposing: event.isComposing,
+        keyCode: event.keyCode,
+        defaultPrevented: event.defaultPrevented,
+        target,
+      };
 
-      if (event.key !== "Escape" && hasOpenModalOrMenu()) {
-        return;
-      }
-
-      // Never hijack Enter or Space when focus is on an interactive control
-      if (
-        (event.key === "Enter" || event.key === " ") &&
-        target?.closest?.(INTERACTIVE_TARGET_SELECTOR)
-      ) {
-        return;
-      }
+      const doc = typeof document !== "undefined" ? document : null;
 
       for (const shortcut of shortcuts) {
-        const keyMatch = event.key.toLowerCase() === shortcut.key.toLowerCase();
-        const ctrlMatch = shortcut.ctrl ? event.ctrlKey : !event.ctrlKey;
-        const metaMatch = shortcut.meta ? event.metaKey : !event.metaKey;
-        const altMatch = shortcut.alt ? event.altKey : !event.altKey;
-        // For shifted punctuation (e.g. '#' produced via Shift+3), allow shiftKey naturally
-        // unless shortcut.shift is explicitly specified as a boolean.
-        const isShiftedSymbol =
-          shortcut.key.length === 1 && !/[a-zA-Z0-9]/.test(shortcut.key);
-        const shiftMatch =
-          typeof shortcut.shift === "boolean"
-            ? shortcut.shift
-              ? event.shiftKey
-              : !event.shiftKey
-            : isShiftedSymbol
-              ? true
-              : !event.shiftKey;
-
-        if (keyMatch && ctrlMatch && metaMatch && shiftMatch && altMatch) {
+        if (matchesShortcut(eventLike, shortcut, doc)) {
           if (shortcut.preventDefault !== false) {
             event.preventDefault();
           }
@@ -113,10 +56,11 @@ export function useKeyboardShortcuts(shortcuts: Shortcut[]) {
   }, [handleKeyDown]);
 }
 
-interface MailShortcutHandlers {
+export interface MailShortcutHandlers {
   onNavigateUp?: () => void;
   onNavigateDown?: () => void;
   onArchive?: () => void;
+  onLabel?: () => void;
   onReply?: () => void;
   onCompose?: () => void;
   onSearch?: () => void;
@@ -124,12 +68,14 @@ interface MailShortcutHandlers {
   onDelete?: () => void;
   onMarkRead?: () => void;
   onOpen?: () => void;
+  onHelp?: () => void;
 }
 
 export function useMailShortcuts({
   onNavigateUp,
   onNavigateDown,
   onArchive,
+  onLabel,
   onReply,
   onCompose,
   onSearch,
@@ -137,11 +83,17 @@ export function useMailShortcuts({
   onDelete,
   onMarkRead,
   onOpen,
+  onHelp,
 }: MailShortcutHandlers) {
   const shortcuts: Shortcut[] = [];
-  if (onNavigateDown) shortcuts.push({ key: "j", handler: onNavigateDown });
-  if (onNavigateUp) shortcuts.push({ key: "k", handler: onNavigateUp });
+  if (onNavigateDown) {
+    shortcuts.push({ key: "j", handler: onNavigateDown, allowRepeat: true });
+  }
+  if (onNavigateUp) {
+    shortcuts.push({ key: "k", handler: onNavigateUp, allowRepeat: true });
+  }
   if (onArchive) shortcuts.push({ key: "e", handler: onArchive });
+  if (onLabel) shortcuts.push({ key: "l", handler: onLabel });
   if (onReply) shortcuts.push({ key: "r", handler: onReply });
   if (onCompose) shortcuts.push({ key: "c", handler: onCompose });
   if (onSearch) shortcuts.push({ key: "/", handler: onSearch });
@@ -151,6 +103,13 @@ export function useMailShortcuts({
   if (onOpen) {
     shortcuts.push({ key: "Enter", handler: onOpen });
     shortcuts.push({ key: "o", handler: onOpen });
+  }
+  if (onHelp) {
+    shortcuts.push({
+      key: "?",
+      handler: onHelp,
+      allowWhenOnlySelectorOpen: '[data-shortcut-help="true"]',
+    });
   }
 
   useKeyboardShortcuts(shortcuts);
