@@ -1,25 +1,26 @@
 /**
  * Message-specific queries and mutations.
  * Bounded zero-filter index queries, lossless native pagination,
- * and incremental O(1) counter/daily rollup updates.
+ * authHeaders stripping, guarded folder transitions, and idempotent inbound creation.
  */
 
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { requireMailboxAccess, requireMessageAccess } from "./lib/auth";
+import { stripAuthHeaders } from "./lib/limits";
 import {
+  applyThreadBodyBudget,
+  archiveMessageHandler,
   countMailboxUnread,
+  createInboundMessageHandler,
   getThreadMessages,
   listMailboxMessages,
   listMailboxMessagesPaginated,
+  markAsSpamHandler,
   searchMailboxMessages,
 } from "./lib/messages";
-import {
-  applyDailySpamDelta,
-  applyMessageCounterDelta,
-  recordDailyMessageStat,
-} from "./lib/stats";
+import { applyMessageCounterDelta } from "./lib/stats";
 
 const filterValidator = v.union(
   v.literal("all"),
@@ -28,6 +29,12 @@ const filterValidator = v.union(
   v.literal("archived"),
   v.literal("spam"),
   v.literal("trash")
+);
+
+const searchFolderFilterValidator = v.union(
+  v.literal("exclude"),
+  v.literal("only"),
+  v.literal("all")
 );
 
 export const list = query({
@@ -68,7 +75,7 @@ export const get = query({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
     const { message } = await requireMessageAccess(ctx, args.id);
-    return message;
+    return stripAuthHeaders(message);
   },
 });
 
@@ -79,7 +86,8 @@ export const getThread = query({
   },
   handler: async (ctx, args) => {
     await requireMailboxAccess(ctx, args.mailboxId);
-    return await getThreadMessages(ctx, args.mailboxId, args.threadId);
+    const thread = await getThreadMessages(ctx, args.mailboxId, args.threadId);
+    return applyThreadBodyBudget(thread);
   },
 });
 
@@ -88,6 +96,8 @@ export const search = query({
     mailboxId: v.id("mailboxes"),
     query: v.string(),
     limit: v.optional(v.number()),
+    trashFilter: v.optional(searchFolderFilterValidator),
+    spamFilter: v.optional(searchFolderFilterValidator),
   },
   handler: async (ctx, args) => {
     await requireMailboxAccess(ctx, args.mailboxId);
@@ -100,6 +110,7 @@ export const create = internalMutation({
     domainId: v.id("domains"),
     mailboxId: v.id("mailboxes"),
     messageId: v.string(),
+    providerMessageId: v.optional(v.string()),
     inReplyTo: v.optional(v.string()),
     references: v.optional(v.array(v.string())),
     from: v.object({
@@ -142,65 +153,12 @@ export const create = internalMutation({
     isSpam: v.boolean(),
     spamScore: v.optional(v.number()),
     spamReason: v.optional(v.string()),
+    spfResult: v.optional(v.string()),
+    dkimResult: v.optional(v.string()),
+    authHeaders: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const snippet = (args.bodyText || args.bodyHtml || "")
-      .replace(/<[^>]*>/g, "")
-      .slice(0, 150)
-      .trim();
-
-    // Mailbox-scoped indexed lookup for threading (no full-table scan or cross-tenant link)
-    let threadId = args.messageId;
-    if (args.inReplyTo) {
-      const replyToId = args.inReplyTo;
-      const original = await ctx.db
-        .query("messages")
-        .withIndex("by_mailbox_message_id", (q) =>
-          q.eq("mailboxId", args.mailboxId).eq("messageId", replyToId)
-        )
-        .first();
-      if (original?.threadId) {
-        threadId = original.threadId;
-      }
-    }
-
-    const receivedAt = Date.now();
-    const newDoc = {
-      domainId: args.domainId,
-      mailboxId: args.mailboxId,
-      messageId: args.messageId,
-      inReplyTo: args.inReplyTo,
-      references: args.references,
-      threadId,
-      from: args.from,
-      to: args.to,
-      cc: args.cc,
-      replyTo: args.replyTo,
-      subject: args.subject,
-      bodyText: args.bodyText,
-      bodyHtml: args.bodyHtml,
-      snippet,
-      attachments: args.attachments,
-      labels: [],
-      isRead: false,
-      isStarred: false,
-      isArchived: false,
-      isDraft: false,
-      isSent: false,
-      isSpam: args.isSpam,
-      isTrashed: false,
-      spamScore: args.spamScore,
-      spamReason: args.spamReason,
-      date: args.date,
-      receivedAt,
-      statsRecorded: true,
-    };
-
-    const messageId = await ctx.db.insert("messages", newDoc);
-    await applyMessageCounterDelta(ctx, null, newDoc);
-    await recordDailyMessageStat(ctx, newDoc);
-
-    return messageId;
+    return await createInboundMessageHandler(ctx, args);
   },
 });
 
@@ -230,12 +188,7 @@ export const toggleStar = mutation({
 export const archive = mutation({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
-    const { message } = await requireMessageAccess(ctx, args.id, "member");
-    await ctx.db.patch(args.id, { isArchived: true });
-    await applyMessageCounterDelta(ctx, message, {
-      ...message,
-      isArchived: true,
-    });
+    await archiveMessageHandler(ctx, { messageId: args.id });
   },
 });
 
@@ -254,11 +207,7 @@ export const trash = mutation({
 export const markSpam = mutation({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
-    const { message } = await requireMessageAccess(ctx, args.id, "member");
-    const updated = { ...message, isSpam: true };
-    await ctx.db.patch(args.id, { isSpam: true });
-    await applyMessageCounterDelta(ctx, message, updated);
-    await applyDailySpamDelta(ctx, message, updated);
+    await markAsSpamHandler(ctx, { messageId: args.id, isSpam: true });
   },
 });
 

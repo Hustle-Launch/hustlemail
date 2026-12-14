@@ -14,7 +14,6 @@ import {
   requireVerifiedIdentityEmail,
 } from "./lib/auth";
 import {
-  applyDailySpamDelta,
   applyMessageCounterDelta,
 } from "./lib/stats";
 import { createDomainHandler, markDomainVerifiedHandler } from "./lib/domains";
@@ -26,6 +25,8 @@ import {
   revokeDomainUserAccessHandler,
 } from "./lib/invitations";
 import {
+  archiveMessageHandler,
+  markAsSpamHandler,
   recordSentMessageHandler,
   restoreMessageHandler,
   unarchiveMessageHandler,
@@ -114,13 +115,7 @@ export const toggleStar = mutation({
 export const archiveMessage = mutation({
   args: { messageId: v.id("messages") },
   handler: async (ctx, args) => {
-    const { message } = await requireMessageAccess(ctx, args.messageId, "member");
-    await ctx.db.patch(args.messageId, { isArchived: true });
-    await applyMessageCounterDelta(ctx, message, {
-      ...message,
-      isArchived: true,
-    });
-    return { success: true };
+    return await archiveMessageHandler(ctx, args);
   },
 });
 
@@ -161,6 +156,7 @@ export const recordSentMessage = mutation({
     bodyHtml: v.optional(v.string()),
     inReplyTo: v.optional(v.string()),
     providerMessageId: v.string(),
+    deliveryReceipt: v.string(),
     attachments: v.optional(
       v.array(
         v.object({
@@ -197,12 +193,7 @@ export const markAsSpam = mutation({
     isSpam: v.boolean(),
   },
   handler: async (ctx, args) => {
-    const { message } = await requireMessageAccess(ctx, args.messageId, "member");
-    const updated = { ...message, isSpam: args.isSpam };
-    await ctx.db.patch(args.messageId, { isSpam: args.isSpam });
-    await applyMessageCounterDelta(ctx, message, updated);
-    await applyDailySpamDelta(ctx, message, updated);
-    return { success: true };
+    return await markAsSpamHandler(ctx, args);
   },
 });
 
@@ -218,7 +209,10 @@ export const updateLabels = mutation({
   },
 });
 
-export const queueOutboundEmail = mutation({
+/**
+ * Internal outbound email queue helper (restricted to server-side callers).
+ */
+export const queueOutboundEmail = internalMutation({
   args: {
     mailboxId: v.id("mailboxes"),
     to: v.array(v.string()),

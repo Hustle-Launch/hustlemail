@@ -1,18 +1,17 @@
 /**
  * Live Compose page wired to auth-scoped Convex mailboxes/messages (`queries:getMessage`,
  * `mutations:recordSentMessage`) and `POST /api/send`.
- * - Hydrates live Reply / Reply-All / Forward context with escaped quoting.
- * - Verifies writable non-alias mailbox access; shows clear read-only / no-mailbox states.
- * - Sends via `POST /api/send` with server-side `mailboxId` RBAC (never sends `from`/`replyTo`).
- * - Handles 401/403 (with `/dashboard/billing` upgrade link)/400/413/502/503/5xx cleanly.
- * - On `/api/send` 200 + `recordSentMessage` failure, freezes the delivered payload into
- *   a safe Retry-Save recovery flow using a stable idempotency key (zero double-sends).
+ * - Hydrates live Reply / Reply-All / Forward context (`includeThread: false` to save egress).
+ * - Pre-validates `In-Reply-To`/`References` headers before delivery and forwards them to `/api/send`.
+ * - Persists Sent copies using the server-minted HMAC-SHA256 `deliveryReceipt` and locks
+ *   Send / Cmd+Enter through `isRedirectingAfterSend` to eliminate duplicate send windows.
+ * - Handles unreadable file `arrayBuffer()` errors cleanly and resets stale errors across query changes.
  * @module app/(private)/mail/compose/page
  */
 
 "use client";
 
-import { Suspense, useCallback, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
@@ -44,12 +43,14 @@ import {
   buildForwardHtml,
   buildForwardSubject,
   buildMailRouteHref,
+  buildOutboundReferences,
   buildQuotedReplyHtml,
   buildReplyRecipients,
   buildReplySubject,
   formatMailSendApiError,
   getMailboxEmailAddress,
   sanitizeAttachmentMimeType,
+  sanitizeOutboundHeaderMessageId,
 } from "@/lib/mail";
 
 type ComposeMode = "new" | "reply" | "replyAll" | "forward";
@@ -63,18 +64,9 @@ interface FrozenSentRecord {
   bodyHtml: string;
   inReplyTo?: string;
   providerMessageId: string;
+  deliveryReceipt: string;
   attachments: Array<{ filename: string; contentType: string; size: number }>;
   errorMessage: string;
-}
-
-function generateAttemptId(): string {
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.randomUUID === "function"
-  ) {
-    return `attempt-${crypto.randomUUID()}`;
-  }
-  return `attempt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function ComposeLiveInner() {
@@ -106,7 +98,7 @@ function ComposeLiveInner() {
   const originalMessage = useQuery(
     queriesGetMessageRef,
     isAuthenticated && sourceMessageId
-      ? { messageId: sourceMessageId }
+      ? { messageId: sourceMessageId, includeThread: false }
       : "skip"
   );
 
@@ -117,8 +109,21 @@ function ComposeLiveInner() {
   );
   const [frozenSent, setFrozenSent] = useState<FrozenSentRecord | null>(null);
   const [isRetryingSave, setIsRetryingSave] = useState(false);
+  const [isRedirectingAfterSend, setIsRedirectingAfterSend] = useState(false);
   const [resetCounter, setResetCounter] = useState(0);
+  const sendingRef = useRef(false);
   const retryingSaveRef = useRef(false);
+  const redirectingRef = useRef(false);
+
+  // Clear stale error/recovery state whenever compose mode or source message changes
+  useEffect(() => {
+    setSubmitError(null);
+    setFrozenSent(null);
+    setIsRedirectingAfterSend(false);
+    sendingRef.current = false;
+    retryingSaveRef.current = false;
+    redirectingRef.current = false;
+  }, [mode, sourceMessageId]);
 
   const defaultMailboxId = useMemo(() => {
     if (
@@ -179,132 +184,212 @@ function ComposeLiveInner() {
 
   const handleSend = useCallback(
     async (data: ComposeSubmitPayload) => {
-      setSubmitError(null);
-      const clientAttemptId = generateAttemptId();
-
-      // Encode attachments safely with chunked base64 (never overflowing stack)
-      const encodedAttachments: Array<{
-        filename: string;
-        content: string;
-        contentType?: string;
-      }> = [];
-      const attachmentMeta: Array<{
-        filename: string;
-        contentType: string;
-        size: number;
-      }> = [];
-
-      for (const file of data.attachments) {
-        const buffer = await file.arrayBuffer();
-        const safeMime = sanitizeAttachmentMimeType(file.type);
-        encodedAttachments.push({
-          filename: file.name.trim(),
-          content: arrayBufferToBase64(buffer),
-          ...(safeMime ? { contentType: safeMime } : {}),
-        });
-        attachmentMeta.push({
-          filename: file.name.trim(),
-          contentType: safeMime ?? "application/octet-stream",
-          size: file.size,
-        });
+      if (sendingRef.current || redirectingRef.current || isRedirectingAfterSend) {
+        return;
       }
+      sendingRef.current = true;
+      setSubmitError(null);
 
-      let res: Response;
       try {
-        res = await fetch("/api/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+        // Precompute and validate threading headers ONCE before outbound dispatch so
+        // `/api/send`, deliveryReceipt, and `recordSentMessage` always agree exactly.
+        const inReplyTo =
+          (mode === "reply" || mode === "replyAll") &&
+          originalMessage &&
+          originalMessage.mailboxId === data.mailboxId
+            ? sanitizeOutboundHeaderMessageId(originalMessage.messageId)
+            : undefined;
+        const references = inReplyTo
+          ? buildOutboundReferences(originalMessage?.references, inReplyTo)
+          : undefined;
+
+        // Encode attachments safely with chunked base64 and catch file read failures
+        const encodedAttachments: Array<{
+          filename: string;
+          content: string;
+          contentType: string;
+        }> = [];
+        const fallbackAttachmentMeta: Array<{
+          filename: string;
+          contentType: string;
+          size: number;
+        }> = [];
+
+        try {
+          for (const file of data.attachments) {
+            const buffer = await file.arrayBuffer();
+            const safeMime =
+              sanitizeAttachmentMimeType(file.type) ??
+              "application/octet-stream";
+            encodedAttachments.push({
+              filename: file.name.trim(),
+              content: arrayBufferToBase64(buffer),
+              contentType: safeMime,
+            });
+            fallbackAttachmentMeta.push({
+              filename: file.name.trim(),
+              contentType: safeMime,
+              size: buffer.byteLength,
+            });
+          }
+        } catch {
+          setSubmitError({
+            message:
+              "Could not read one of your attachments. Remove and re-attach it, then try again.",
+          });
+          return;
+        }
+
+        let res: Response;
+        try {
+          res = await fetch("/api/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              mailboxId: data.mailboxId,
+              to: data.to,
+              cc: data.cc.length > 0 ? data.cc : undefined,
+              bcc: data.bcc.length > 0 ? data.bcc : undefined,
+              subject: data.subject,
+              text: data.bodyText,
+              html: data.bodyHtml,
+              inReplyTo,
+              references,
+              attachments:
+                encodedAttachments.length > 0 ? encodedAttachments : undefined,
+            }),
+          });
+        } catch {
+          setSubmitError({
+            message:
+              "Network error while contacting the outbound email relay. Your draft is intact—please try again.",
+          });
+          return;
+        }
+
+        // Safely parse JSON or non-JSON responses (e.g. Vercel plain-text 413)
+        type SendApiResponseBody = {
+          success?: boolean;
+          id?: string | null;
+          deliveryReceipt?: string | null;
+          attachments?: Array<{
+            filename: string;
+            contentType: string;
+            size: number;
+          }>;
+          error?: unknown;
+          upgradeUrl?: unknown;
+        };
+        const parsedBody: SendApiResponseBody | null = await (async () => {
+          try {
+            const rawText = await res.text();
+            if (!rawText) return null;
+            return JSON.parse(rawText) as SendApiResponseBody;
+          } catch {
+            return null;
+          }
+        })();
+
+        if (!res.ok) {
+          setSubmitError(formatMailSendApiError(res.status, parsedBody));
+          return;
+        }
+
+        const providerMessageId =
+          typeof parsedBody?.id === "string" ? parsedBody.id.trim() : "";
+        const deliveryReceipt =
+          typeof parsedBody?.deliveryReceipt === "string"
+            ? parsedBody.deliveryReceipt.trim()
+            : "";
+        const attachmentMeta = Array.isArray(parsedBody?.attachments)
+          ? parsedBody.attachments
+          : fallbackAttachmentMeta;
+
+        if (!providerMessageId || !deliveryReceipt) {
+          setFrozenSent({
+            mailboxId: data.mailboxId,
+            to: data.to,
+            cc: data.cc,
+            subject: data.subject,
+            bodyText: data.bodyText,
+            bodyHtml: data.bodyHtml,
+            inReplyTo,
+            providerMessageId,
+            deliveryReceipt,
+            attachments: attachmentMeta,
+            errorMessage:
+              "Relay confirmed delivery without a verifiable save receipt.",
+          });
+          return;
+        }
+
+        // Persist sent message in Convex Sent folder using the server-minted receipt
+        try {
+          await recordSentMessage({
             mailboxId: data.mailboxId,
             to: data.to,
             cc: data.cc.length > 0 ? data.cc : undefined,
-            bcc: data.bcc.length > 0 ? data.bcc : undefined,
             subject: data.subject,
-            text: data.bodyText,
-            html: data.bodyHtml,
+            bodyText: data.bodyText,
+            bodyHtml: data.bodyHtml,
+            inReplyTo,
+            providerMessageId,
+            deliveryReceipt,
             attachments:
-              encodedAttachments.length > 0 ? encodedAttachments : undefined,
-          }),
-        });
-      } catch {
-        setSubmitError({
-          message:
-            "Network error while contacting the outbound email relay. Your draft is intact—please try again.",
-        });
-        return;
-      }
-
-      // Safely parse JSON or non-JSON responses (e.g. Vercel plain-text 413)
-      type SendApiResponseBody = {
-        success?: boolean;
-        id?: string | null;
-        error?: unknown;
-        upgradeUrl?: unknown;
-      };
-      const parsedBody: SendApiResponseBody | null = await (async () => {
-        try {
-          const rawText = await res.text();
-          if (!rawText) return null;
-          return JSON.parse(rawText) as SendApiResponseBody;
-        } catch {
-          return null;
+              attachmentMeta.length > 0 ? attachmentMeta : undefined,
+          });
+          // Lock editor synchronously + in state until unmount so async router.push
+          // cannot permit duplicate external sends even within the same microtask tick
+          redirectingRef.current = true;
+          setIsRedirectingAfterSend(true);
+          router.push(buildMailRouteHref("/mail/sent", data.mailboxId));
+        } catch (err: unknown) {
+          setFrozenSent({
+            mailboxId: data.mailboxId,
+            to: data.to,
+            cc: data.cc,
+            subject: data.subject,
+            bodyText: data.bodyText,
+            bodyHtml: data.bodyHtml,
+            inReplyTo,
+            providerMessageId,
+            deliveryReceipt,
+            attachments: attachmentMeta,
+            errorMessage: formatConvexError(
+              err,
+              "Temporary backend error while recording Sent message."
+            ),
+          });
         }
-      })();
-
-      if (!res.ok) {
-        setSubmitError(formatMailSendApiError(res.status, parsedBody));
-        return;
-      }
-
-      const candidateProviderId =
-        typeof parsedBody?.id === "string" ? parsedBody.id.trim() : "";
-      const rawProviderId = /^[a-zA-Z0-9._:-]{1,128}$/.test(candidateProviderId)
-        ? candidateProviderId
-        : clientAttemptId;
-      const inReplyTo =
-        (mode === "reply" || mode === "replyAll") &&
-        originalMessage &&
-        originalMessage.mailboxId === data.mailboxId
-          ? originalMessage.messageId
-          : undefined;
-
-      // Persist sent message in Convex Sent folder with stable idempotency key
-      try {
-        await recordSentMessage({
-          mailboxId: data.mailboxId,
-          to: data.to,
-          cc: data.cc.length > 0 ? data.cc : undefined,
-          subject: data.subject,
-          bodyText: data.bodyText,
-          bodyHtml: data.bodyHtml,
-          inReplyTo,
-          providerMessageId: rawProviderId,
-          attachments: attachmentMeta.length > 0 ? attachmentMeta : undefined,
-        });
-        router.push(buildMailRouteHref("/mail/sent", data.mailboxId));
-      } catch (err: unknown) {
-        setFrozenSent({
-          mailboxId: data.mailboxId,
-          to: data.to,
-          cc: data.cc,
-          subject: data.subject,
-          bodyText: data.bodyText,
-          bodyHtml: data.bodyHtml,
-          inReplyTo,
-          providerMessageId: rawProviderId,
-          attachments: attachmentMeta,
-          errorMessage: formatConvexError(
-            err,
-            "Temporary backend error while recording Sent message."
-          ),
-        });
+      } finally {
+        sendingRef.current = false;
       }
     },
-    [mode, originalMessage, recordSentMessage, router]
+    [isRedirectingAfterSend, mode, originalMessage, recordSentMessage, router]
   );
 
   const handleRetrySaveToSent = useCallback(async () => {
-    if (!frozenSent || retryingSaveRef.current) return;
+    if (
+      !frozenSent ||
+      retryingSaveRef.current ||
+      redirectingRef.current ||
+      isRedirectingAfterSend
+    ) {
+      return;
+    }
+    if (!frozenSent.providerMessageId || !frozenSent.deliveryReceipt) {
+      setFrozenSent((prev) =>
+        prev
+          ? {
+              ...prev,
+              errorMessage:
+                "No valid delivery receipt is available for retry. Your email was already delivered.",
+            }
+          : null
+      );
+      return;
+    }
+
     retryingSaveRef.current = true;
     setIsRetryingSave(true);
     try {
@@ -317,14 +402,16 @@ function ComposeLiveInner() {
         bodyHtml: frozenSent.bodyHtml,
         inReplyTo: frozenSent.inReplyTo,
         providerMessageId: frozenSent.providerMessageId,
+        deliveryReceipt: frozenSent.deliveryReceipt,
         attachments:
           frozenSent.attachments.length > 0
             ? frozenSent.attachments
             : undefined,
       });
-      const targetMailboxId = frozenSent.mailboxId;
-      setFrozenSent(null);
-      router.push(buildMailRouteHref("/mail/sent", targetMailboxId));
+      // Keep frozenSent + redirectingRef + isRedirectingAfterSend locked until unmount
+      redirectingRef.current = true;
+      setIsRedirectingAfterSend(true);
+      router.push(buildMailRouteHref("/mail/sent", frozenSent.mailboxId));
     } catch (err: unknown) {
       setFrozenSent((prev) =>
         prev
@@ -341,18 +428,20 @@ function ComposeLiveInner() {
       retryingSaveRef.current = false;
       setIsRetryingSave(false);
     }
-  }, [frozenSent, recordSentMessage, router]);
+  }, [frozenSent, isRedirectingAfterSend, recordSentMessage, router]);
 
   const handleDismissRecovery = useCallback(() => {
+    if (redirectingRef.current || isRedirectingAfterSend) return;
     setFrozenSent(null);
     setSubmitError(null);
     setResetCounter((c) => c + 1);
     router.replace(buildMailRouteHref("/mail/compose", selectedMailboxId));
-  }, [router, selectedMailboxId]);
+  }, [isRedirectingAfterSend, router, selectedMailboxId]);
 
   const handleDiscard = useCallback(() => {
+    if (redirectingRef.current || isRedirectingAfterSend) return;
     router.push(buildMailRouteHref("/mail/inbox", selectedMailboxId));
-  }, [router, selectedMailboxId]);
+  }, [isRedirectingAfterSend, router, selectedMailboxId]);
 
   if (
     isAuthLoading ||
@@ -433,7 +522,7 @@ function ComposeLiveInner() {
       {missingSourceNotice && (
         <div
           role="status"
-          className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/20 px-3.5 py-2.5 text-sm text-amber-700 dark:text-amber-200 shrink-0"
+          className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3.5 py-2.5 text-sm text-amber-200 shrink-0"
         >
           <AlertCircle
             className="mt-0.5 h-4 w-4 shrink-0"
@@ -459,6 +548,7 @@ function ComposeLiveInner() {
           submitError={submitError}
           deliveredRecovery={deliveredRecovery}
           isRetryingSave={isRetryingSave}
+          isRedirecting={isRedirectingAfterSend}
           onRetrySaveToSent={handleRetrySaveToSent}
           onDismissRecovery={handleDismissRecovery}
           onSend={handleSend}

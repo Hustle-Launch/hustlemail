@@ -12,17 +12,23 @@ import {
   MAX_DOMAINS,
   MAX_MAILBOXES_PER_DOMAIN,
   MAX_MEMBERS_PER_MAILBOX,
+  MAX_SECURITY_SPAM_LIST,
+  MAX_STORAGE_URLS_PER_QUERY,
   MAX_USERS_PER_DOMAIN,
   getRecentUtcDayRange,
+  stripAuthHeaders,
+  toMessageSummary,
   toSafeDomain,
   toSafeMember,
 } from "./limits";
 import {
+  applyThreadBodyBudget,
   countMailboxUnread,
   getThreadMessages,
   listMailboxMessages,
   listRecentMailboxMessages,
   MessageFolder,
+  SearchFolderFilter,
   searchMailboxMessages,
 } from "./messages";
 import {
@@ -283,23 +289,27 @@ export async function getWritableMailboxForSendHandler(
   role: MailboxRole | null;
   address: string | null;
   type: "personal" | "shared" | "alias" | null;
+  reason?: "unauthorized" | "alias" | "domain_inactive";
 }> {
-  const denied = {
+  const denied = (
+    reason: "unauthorized" | "alias" | "domain_inactive" = "unauthorized"
+  ) => ({
     allowed: false as const,
     role: null,
     address: null,
     type: null,
-  };
+    reason,
+  });
 
   const identity = await ctx.auth.getUserIdentity();
-  if (!identity) return denied;
+  if (!identity) return denied("unauthorized");
 
   const trimmed =
     typeof args.mailboxId === "string" ? args.mailboxId.trim() : "";
-  if (!trimmed) return denied;
+  if (!trimmed) return denied("unauthorized");
 
   const normalizedId = ctx.db.normalizeId("mailboxes", trimmed);
-  if (!normalizedId) return denied;
+  if (!normalizedId) return denied("unauthorized");
 
   const access = await resolveMailboxAccess(
     ctx,
@@ -307,23 +317,39 @@ export async function getWritableMailboxForSendHandler(
     normalizedId,
     "member"
   );
-  if (!access.allowed || !access.role || !access.mailbox) return denied;
-  if (access.mailbox.type === "alias") return denied;
-
-  const domain = await ctx.db.get(access.mailbox.domainId);
-  if (!domain) return denied;
+  if (!access.allowed || !access.role || !access.mailbox || !access.domain) {
+    return denied("unauthorized");
+  }
+  if (access.mailbox.type === "alias") {
+    return {
+      allowed: false,
+      role: access.role,
+      address: null,
+      type: access.mailbox.type,
+      reason: "alias",
+    };
+  }
+  if (access.domain.status !== "active") {
+    return {
+      allowed: false,
+      role: access.role,
+      address: null,
+      type: access.mailbox.type,
+      reason: "domain_inactive",
+    };
+  }
 
   return {
     allowed: true,
     role: access.role,
-    address: `${access.mailbox.name}@${domain.name}`,
+    address: `${access.mailbox.name}@${access.domain.name}`,
     type: access.mailbox.type,
   };
 }
 
 export async function getMessageHandler(
   ctx: QueryCtx,
-  args: { messageId: string }
+  args: { messageId: string; includeThread?: boolean }
 ) {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) return null;
@@ -343,22 +369,49 @@ export async function getMessageHandler(
     identity.subject,
     message.mailboxId
   );
-  if (!access.allowed || !access.role || !access.mailbox) return null;
+  if (!access.allowed || !access.role || !access.mailbox || !access.domain) {
+    return null;
+  }
 
-  const [thread, domain] = await Promise.all([
-    message.threadId
-      ? getThreadMessages(ctx, message.mailboxId, message.threadId)
-      : Promise.resolve([]),
-    ctx.db.get(access.mailbox.domainId),
-  ]);
+  const mailboxAddress = `${access.mailbox.name}@${access.domain.name}`;
+  const includeThread = args.includeThread !== false;
+  const safePrimary = stripAuthHeaders(message);
 
-  // Deduplicate & resolve Convex storage download URLs ONLY after mailbox access passes
+  // Compose quote path skips thread fetch and attachment storage URL resolution
+  if (!includeThread) {
+    return {
+      ...safePrimary,
+      attachments: safePrimary.attachments ?? [],
+      thread: [],
+      mailboxRole: access.role,
+      mailboxAddress,
+    };
+  }
+
+  const rawThread = message.threadId
+    ? await getThreadMessages(ctx, message.mailboxId, message.threadId)
+    : [];
+
+  // Apply newest-first cumulative body budget and omit duplicate primary message body
+  const budgetedThread = applyThreadBodyBudget(rawThread, {
+    primaryMessage: message,
+    deduplicatePrimaryId: message._id,
+  });
+
+  // Deduplicate & cap Convex storage download URLs ONLY after mailbox access passes.
+  // Reserve primary message attachments first, then traverse thread newest-to-oldest.
   const uniqueStorageIds = new Set<Id<"_storage">>();
   for (const att of message.attachments ?? []) {
+    if (uniqueStorageIds.size >= MAX_STORAGE_URLS_PER_QUERY) break;
     if (att.storageId) uniqueStorageIds.add(att.storageId);
   }
-  for (const threadMsg of thread) {
-    for (const att of threadMsg.attachments ?? []) {
+  for (
+    let i = budgetedThread.length - 1;
+    i >= 0 && uniqueStorageIds.size < MAX_STORAGE_URLS_PER_QUERY;
+    i--
+  ) {
+    for (const att of budgetedThread[i].attachments ?? []) {
+      if (uniqueStorageIds.size >= MAX_STORAGE_URLS_PER_QUERY) break;
       if (att.storageId) uniqueStorageIds.add(att.storageId);
     }
   }
@@ -391,16 +444,14 @@ export async function getMessageHandler(
     });
 
   return {
-    ...message,
-    attachments: enrichAttachments(message.attachments),
-    thread: thread.map((threadMsg) => ({
+    ...safePrimary,
+    attachments: enrichAttachments(safePrimary.attachments),
+    thread: budgetedThread.map((threadMsg) => ({
       ...threadMsg,
       attachments: enrichAttachments(threadMsg.attachments),
     })),
     mailboxRole: access.role,
-    mailboxAddress: domain
-      ? `${access.mailbox.name}@${domain.name}`
-      : undefined,
+    mailboxAddress,
   };
 }
 
@@ -408,18 +459,31 @@ export async function getUnreadCountsHandler(
   ctx: QueryCtx,
   args: { mailboxId: Id<"mailboxes"> }
 ) {
+  const empty = {
+    inbox: 0,
+    spam: 0,
+    capped: false,
+    inboxCapped: false,
+    spamCapped: false,
+  };
   const identity = await ctx.auth.getUserIdentity();
-  if (!identity) return { inbox: 0, spam: 0, capped: false };
+  if (!identity) return empty;
 
   const allowed = await hasMailboxAccess(ctx, identity.subject, args.mailboxId);
-  if (!allowed) return { inbox: 0, spam: 0, capped: false };
+  if (!allowed) return empty;
 
   return await countMailboxUnread(ctx, args.mailboxId);
 }
 
 export async function searchMessagesHandler(
   ctx: QueryCtx,
-  args: { mailboxId: Id<"mailboxes">; query: string; limit?: number }
+  args: {
+    mailboxId: Id<"mailboxes">;
+    query: string;
+    limit?: number;
+    trashFilter?: SearchFolderFilter;
+    spamFilter?: SearchFolderFilter;
+  }
 ) {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) return [];
@@ -441,6 +505,42 @@ export async function getAnalyticsHandler(
   if (!domain || domain.ownerId !== identity.subject) return null;
 
   return await readDomainAnalytics(ctx, args.domainId, args.sinceDay);
+}
+
+/**
+ * Bounded owner-scoped security overview for `/dashboard/security`.
+ * Strips `dkimPrivateKey`, reads O(7) `domainDailyStats`, and fetches up to
+ * MAX_SECURITY_SPAM_LIST (10) non-trashed spam summaries via zero-filter `by_domain_spam`.
+ */
+export async function getDomainSecuritySummaryHandler(
+  ctx: QueryCtx,
+  args: { domainId: Id<"domains">; sinceDay?: string }
+) {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) return null;
+
+  const domain = await ctx.db.get(args.domainId);
+  if (!domain || domain.ownerId !== identity.subject) return null;
+
+  const [analytics, recentSpamRows] = await Promise.all([
+    readDomainAnalytics(ctx, args.domainId, args.sinceDay),
+    ctx.db
+      .query("messages")
+      .withIndex("by_domain_spam", (q) =>
+        q
+          .eq("domainId", args.domainId)
+          .eq("isSpam", true)
+          .eq("isTrashed", false)
+      )
+      .order("desc")
+      .take(MAX_SECURITY_SPAM_LIST),
+  ]);
+
+  return {
+    domain: toSafeDomain(domain),
+    analytics,
+    recentBlocked: recentSpamRows.map(toMessageSummary),
+  };
 }
 
 const ROLE_RANK: Record<MailboxRole, number> = {

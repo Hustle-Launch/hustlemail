@@ -10,6 +10,17 @@ import type { UserIdentity } from "convex/server";
 
 export type MailboxRole = "owner" | "member" | "readonly";
 
+const ROLE_RANK: Record<MailboxRole, number> = {
+  readonly: 1,
+  member: 2,
+  owner: 3,
+};
+
+function pickHigherRole(a: MailboxRole | null, b: MailboxRole): MailboxRole {
+  if (!a) return b;
+  return ROLE_RANK[b] > ROLE_RANK[a] ? b : a;
+}
+
 function hasSufficientRole(
   actual: MailboxRole,
   required?: MailboxRole
@@ -96,16 +107,17 @@ export async function resolveMailboxAccess(
   allowed: boolean;
   role: MailboxRole | null;
   mailbox: Doc<"mailboxes"> | null;
+  domain: Doc<"domains"> | null;
   user: Doc<"users"> | null;
 }> {
   const mailbox = await ctx.db.get(mailboxId);
   if (!mailbox) {
-    return { allowed: false, role: null, mailbox: null, user: null };
+    return { allowed: false, role: null, mailbox: null, domain: null, user: null };
   }
 
   const domain = await ctx.db.get(mailbox.domainId);
   if (!domain) {
-    return { allowed: false, role: null, mailbox: null, user: null };
+    return { allowed: false, role: null, mailbox: null, domain: null, user: null };
   }
 
   const user = await ctx.db
@@ -118,29 +130,41 @@ export async function resolveMailboxAccess(
       allowed: hasSufficientRole("owner", requiredRole),
       role: "owner",
       mailbox,
+      domain,
       user,
     };
   }
 
   if (!user) {
-    return { allowed: false, role: null, mailbox, user: null };
+    return { allowed: false, role: null, mailbox, domain, user: null };
   }
 
-  const access = await ctx.db
+  // Bounded read aligns with listMailboxesHandler (higherRole across any legacy duplicate rows)
+  const accessRows = await ctx.db
     .query("mailboxAccess")
     .withIndex("by_user_mailbox", (q) =>
       q.eq("userId", user._id).eq("mailboxId", mailboxId)
     )
-    .first();
+    .take(10);
 
-  if (!access) {
-    return { allowed: false, role: null, mailbox, user };
+  if (accessRows.length === 0) {
+    return { allowed: false, role: null, mailbox, domain, user };
+  }
+
+  let effectiveRole: MailboxRole | null = null;
+  for (const row of accessRows) {
+    effectiveRole = pickHigherRole(effectiveRole, row.role);
+  }
+
+  if (!effectiveRole) {
+    return { allowed: false, role: null, mailbox, domain, user };
   }
 
   return {
-    allowed: hasSufficientRole(access.role, requiredRole),
-    role: access.role,
+    allowed: hasSufficientRole(effectiveRole, requiredRole),
+    role: effectiveRole,
     mailbox,
+    domain,
     user,
   };
 }
@@ -176,7 +200,7 @@ export async function requireMailboxAccess(
     requiredRole
   );
 
-  if (!result.mailbox || !result.role) {
+  if (!result.mailbox || !result.domain || !result.role) {
     throw new Error("Unauthorized: No access to this mailbox");
   }
 
@@ -191,6 +215,7 @@ export async function requireMailboxAccess(
     identity,
     user: result.user,
     mailbox: result.mailbox,
+    domain: result.domain,
     role: result.role,
   };
 }
@@ -219,7 +244,7 @@ export async function requireMessageAccess(
     requiredRole
   );
 
-  if (!result.mailbox || !result.role) {
+  if (!result.mailbox || !result.domain || !result.role) {
     throw new Error("Unauthorized: Message not found or access denied");
   }
 
@@ -235,6 +260,7 @@ export async function requireMessageAccess(
     user: result.user,
     message,
     mailbox: result.mailbox,
+    domain: result.domain,
     role: result.role,
   };
 }

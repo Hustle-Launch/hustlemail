@@ -1,6 +1,7 @@
 /**
  * Mail section layout with live MailWorkspaceProvider, desktop sidebar,
- * accessible mobile navigation drawer (< md WCAG 1.4.10 reflow),
+ * accessible Radix Dialog mobile navigation drawer (< md WCAG 1.4.10 reflow,
+ * focus trap, background inert/aria-hidden, desktop-resize auto-close),
  * print-safe overflow styles, and command menu.
  * @module app/(private)/mail/layout
  */
@@ -9,6 +10,7 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Menu, PenSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sidebar } from "@/components/mail/sidebar";
@@ -28,30 +30,28 @@ function MailLayoutShell({ children }: { children: React.ReactNode }) {
     setMobileNavOpen,
   } = useMailWorkspace();
 
-  const openNavButtonRef = useRef<HTMLButtonElement | null>(null);
   const closeNavButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  const closeMobileNav = useCallback(
-    (restoreFocus = false) => {
-      setMobileNavOpen(false);
-      if (restoreFocus) {
-        requestAnimationFrame(() => openNavButtonRef.current?.focus());
-      }
-    },
-    [setMobileNavOpen]
-  );
+  const closeMobileNav = useCallback(() => {
+    setMobileNavOpen(false);
+  }, [setMobileNavOpen]);
 
+  // Automatically close the mobile drawer when crossing into desktop (>= md) so
+  // `[role="dialog"]` never stays mounted while hidden and suppresses desktop shortcuts.
   useEffect(() => {
-    if (!mobileNavOpen) return;
-    closeNavButtonRef.current?.focus();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        closeMobileNav(true);
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const handleChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        setMobileNavOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileNavOpen, closeMobileNav]);
+    if (mq.matches && mobileNavOpen) {
+      setMobileNavOpen(false);
+    }
+    mq.addEventListener("change", handleChange);
+    return () => mq.removeEventListener("change", handleChange);
+  }, [mobileNavOpen, setMobileNavOpen]);
 
   return (
     <div className="flex h-screen flex-col md:flex-row overflow-hidden print:block print:h-auto print:overflow-visible">
@@ -59,7 +59,6 @@ function MailLayoutShell({ children }: { children: React.ReactNode }) {
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b bg-sidebar px-3 md:hidden print:hidden">
         <div className="flex items-center gap-2 min-w-0">
           <Button
-            ref={openNavButtonRef}
             type="button"
             variant="ghost"
             size="icon"
@@ -91,30 +90,38 @@ function MailLayoutShell({ children }: { children: React.ReactNode }) {
         <Sidebar idPrefix="desktop" />
       </div>
 
-      {/* Mobile slide-over drawer */}
-      {mobileNavOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Mail navigation"
-          className="fixed inset-0 z-50 flex md:hidden print:hidden"
-        >
-          <div
-            className="fixed inset-0 bg-black/60"
-            onClick={() => closeMobileNav(true)}
-            aria-hidden="true"
-          />
-          <div className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col bg-sidebar shadow-xl">
+      {/* Mobile slide-over drawer powered by Radix Dialog (focus trap, inert bg, nested Escape) */}
+      <DialogPrimitive.Root
+        open={mobileNavOpen}
+        onOpenChange={setMobileNavOpen}
+      >
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 md:hidden print:hidden" />
+          <DialogPrimitive.Content
+            onOpenAutoFocus={(e) => {
+              if (closeNavButtonRef.current) {
+                e.preventDefault();
+                closeNavButtonRef.current.focus();
+              }
+            }}
+            className="fixed inset-y-0 left-0 z-50 flex h-full w-72 max-w-[85vw] flex-col bg-sidebar shadow-xl outline-none md:hidden print:hidden"
+          >
+            <DialogPrimitive.Title className="sr-only">
+              Mail navigation
+            </DialogPrimitive.Title>
+            <DialogPrimitive.Description className="sr-only">
+              Switch mailboxes, compose email, and navigate mail folders.
+            </DialogPrimitive.Description>
             <Sidebar
               idPrefix="mobile"
               className="w-full border-r-0"
-              onNavigate={() => closeMobileNav(false)}
-              onClose={() => closeMobileNav(true)}
+              onNavigate={closeMobileNav}
+              onClose={closeMobileNav}
               closeButtonRef={closeNavButtonRef}
             />
-          </div>
-        </div>
-      )}
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
 
       {/* Main route content */}
       <main className="flex-1 min-w-0 overflow-hidden print:overflow-visible print:h-auto">

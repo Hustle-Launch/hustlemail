@@ -575,6 +575,27 @@ export function formatConvexError(
   if (/Alias mailboxes cannot send email/i.test(raw)) {
     return "Forwarding alias mailboxes cannot send email. Select a personal or shared mailbox.";
   }
+  if (/Domain must be active and verified before sending/i.test(raw)) {
+    return "Verify your domain DNS records before sending email from this mailbox.";
+  }
+  if (/Sent messages cannot be archived/i.test(raw)) {
+    return "Sent messages cannot be archived.";
+  }
+  if (/Sent messages cannot be marked as spam/i.test(raw)) {
+    return "Sent messages cannot be marked as spam.";
+  }
+  if (/Restore message from Trash/i.test(raw)) {
+    return "Restore this message from Trash before performing that action.";
+  }
+  if (/Mark message as not spam before archiving/i.test(raw)) {
+    return "Mark this message as not spam before archiving it.";
+  }
+  if (/Delivery receipt expired/i.test(raw)) {
+    return "The send receipt expired after 10 minutes. Your email was already delivered, but saving a Sent copy is no longer possible.";
+  }
+  if (/Delivery receipt/i.test(raw)) {
+    return "Could not verify the outbound delivery receipt. Please contact support if this persists.";
+  }
   if (/Unauthorized: Member access required/i.test(raw)) {
     return "This mailbox is read-only for your account.";
   }

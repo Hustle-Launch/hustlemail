@@ -1,6 +1,6 @@
 /**
- * Bounded query limits, projections, and UTC day helpers to prevent unbounded
- * Convex egress and protect private keys / message bodies in list views.
+ * Bounded query limits, projections, UTF-8 safe byte helpers, and UTC day helpers
+ * to prevent unbounded Convex egress and protect private keys / raw headers / large bodies.
  */
 
 export const MAX_DOMAINS = 50;
@@ -14,8 +14,15 @@ export const DEFAULT_MESSAGES_PAGE = 50;
 export const MAX_MESSAGES_PAGE = 100;
 export const DEFAULT_SEARCH_PAGE = 20;
 export const MAX_SEARCH_PAGE = 50;
-export const MAX_THREAD_MESSAGES = 50;
+/** Aligned with MESSAGE_DELETE_BATCH_SIZE to stay safely below Convex 8 MiB return / 16 MiB read limits. */
+export const MAX_THREAD_MESSAGES = 15;
 export const MAX_UNREAD_SCAN = 100;
+export const MAX_STORAGE_URLS_PER_QUERY = 50;
+export const MAX_THREAD_BODY_BYTES = 2 * 1024 * 1024;
+export const MAX_MESSAGE_BODY_BYTES = 256 * 1024;
+export const MAX_AUTH_HEADERS_BYTES = 4 * 1024;
+export const MAX_INBOUND_ATTACHMENTS = 25;
+export const MAX_SECURITY_SPAM_LIST = 10;
 
 export const MAX_TRACKED_SENDER_DOMAINS = 50;
 export const WEEKLY_STATS_DAYS = 7;
@@ -44,6 +51,111 @@ export function clampLimit(
   if (floored < 1) return 1;
   if (floored > maxLimit) return maxLimit;
   return floored;
+}
+
+/**
+ * Zero-allocation UTF-8 byte length calculation over a JS UTF-16 string.
+ * Avoids allocating large Uint8Arrays inside reactive Convex queries.
+ */
+export function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      // Surrogate pair (4 UTF-8 bytes) if followed by a valid low surrogate
+      if (i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i += 1;
+          continue;
+        }
+      }
+      // Unpaired surrogate counts as replacement char (3 UTF-8 bytes)
+      bytes += 3;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Truncates a string to at most `maxBytes` UTF-8 bytes without splitting
+ * a UTF-16 surrogate pair and replaces any pre-existing lone surrogates
+ * (which Convex runtime validation rejects).
+ */
+export function truncateUtf8Safe(
+  str: string,
+  maxBytes: number
+): { value: string; truncated: boolean } {
+  const safeMax = Math.max(0, Math.floor(maxBytes));
+  let bytes = 0;
+  let out = "";
+  let truncated = false;
+
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    let charBytes = 0;
+    let piece = "";
+
+    if (code <= 0x7f) {
+      charBytes = 1;
+      piece = str[i];
+    } else if (code <= 0x7ff) {
+      charBytes = 2;
+      piece = str[i];
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          charBytes = 4;
+          piece = str.slice(i, i + 2);
+          if (bytes + charBytes > safeMax) {
+            truncated = true;
+            break;
+          }
+          bytes += charBytes;
+          out += piece;
+          i += 1;
+          continue;
+        }
+      }
+      // Replace lone high surrogate with U+FFFD
+      charBytes = 3;
+      piece = "\ufffd";
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Replace lone low surrogate with U+FFFD
+      charBytes = 3;
+      piece = "\ufffd";
+    } else {
+      charBytes = 3;
+      piece = str[i];
+    }
+
+    if (bytes + charBytes > safeMax) {
+      truncated = true;
+      break;
+    }
+    bytes += charBytes;
+    out += piece;
+  }
+
+  return { value: out, truncated };
+}
+
+/**
+ * Strips raw transport authentication headers before returning messages on public queries.
+ */
+export function stripAuthHeaders<T extends { authHeaders?: unknown }>(
+  doc: T
+): Omit<T, "authHeaders"> {
+  const { authHeaders: _authHeaders, ...rest } = doc;
+  return rest;
 }
 
 /**

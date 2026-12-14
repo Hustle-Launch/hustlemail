@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -9,6 +11,7 @@ import {
   buildForwardHtml,
   buildForwardSubject,
   buildMailRouteHref,
+  buildOutboundReferences,
   buildQuotedReplyHtml,
   buildReplyRecipients,
   buildReplySubject,
@@ -23,6 +26,7 @@ import {
   resolveSelectedMailboxId,
   sanitizeAttachmentMimeType,
   sanitizeEmailHtml,
+  sanitizeOutboundHeaderMessageId,
   stripHtmlToPlainText,
   toSafeHttpUrl,
   toSafeMailHref,
@@ -32,14 +36,30 @@ import {
 import { formatConvexError } from "./lib/domains";
 import { ConvexEnabledContext } from "./components/convex-provider";
 import { ClerkEnabledContext } from "./components/clerk-provider";
+import { TooltipProvider } from "./components/ui/tooltip";
+import {
+  MailWorkspaceContext,
+  createMailWorkspaceLoadingFallbackValue,
+} from "./components/mail/mail-workspace-provider";
+import {
+  MessageView,
+  mergeThreadWithPrimaryMessage,
+} from "./components/mail/message-view";
 import InboxPage from "./app/(app)/(private)/mail/inbox/page";
 import SentPage from "./app/(app)/(private)/mail/sent/page";
 import StarredPage from "./app/(app)/(private)/mail/starred/page";
 import ArchivePage from "./app/(app)/(private)/mail/archive/page";
+import SpamPage from "./app/(app)/(private)/mail/spam/page";
 import TrashPage from "./app/(app)/(private)/mail/trash/page";
 import SearchPage from "./app/(app)/(private)/mail/search/page";
 import ComposePage from "./app/(app)/(private)/mail/compose/page";
 import MessagePage from "./app/(app)/(private)/mail/[id]/page";
+import AnalyticsPage, {
+  computeAnalyticsSummary,
+} from "./app/(app)/(private)/dashboard/analytics/page";
+import SecurityPage, {
+  buildDomainSecurityChecks,
+} from "./app/(app)/(private)/dashboard/security/page";
 
 describe("Email HTML sanitization & hardened sandboxed srcDoc (apps/web/lib/mail.ts)", () => {
   test("strips scripts, event handlers, dangerous containers, tracking pixels, and disallowed URLs", () => {
@@ -449,8 +469,102 @@ describe("Compose validation, reply/forward builders, mailbox selection & search
   });
 });
 
-describe("Webmail route fallback render safety (SSR, zero mock data)", () => {
-  test("all 8 /mail/* pages render accessible unavailable fallbacks with zero mock strings when ConvexProvider is unmounted", () => {
+describe("Webmail & Dashboard route fallback render safety + Round-1 regressions", () => {
+  test("preserves legitimate URL query params (&tab=, &colon=, &amp=) while stripping entity-obfuscated JS links in HTML", () => {
+    // Already-decoded URLs passed to toSafeHttpUrl / toSafeMailHref must NOT corrupt &tab= / &colon= / &nbsp=
+    expect(
+      toSafeHttpUrl("https://app.example.com/view?id=1&tab=billing&colon=2&nbsp=3")
+    ).toBe("https://app.example.com/view?id=1&tab=billing&colon=2&nbsp=3");
+    expect(
+      toSafeMailHref("https://storage.convex.cloud/file?token=abc&amp=1&lt=2")
+    ).toBe("https://storage.convex.cloud/file?token=abc&amp=1&lt=2");
+
+    // Inside raw HTML tokenizer, entity-encoded javascript: must STILL be neutralized while &amp; in href decodes cleanly
+    const cleanHtml = sanitizeEmailHtml(
+      '<a href="java&#x09;script&#58;alert(1)">bad</a><a href="https://example.com/?a=1&amp;tab=billing">good</a><noembed>hidden</noembed><noframes>hidden2</noframes><plaintext>raw'
+    );
+    expect(cleanHtml).not.toContain("javascript:");
+    expect(cleanHtml).toContain("https://example.com/?a=1&amp;tab=billing");
+    expect(cleanHtml).not.toContain("hidden");
+    expect(cleanHtml).not.toContain("raw");
+
+    // Outbound threading header sanitization
+    expect(sanitizeOutboundHeaderMessageId("<abc-1@mail.example.com>")).toBe(
+      "<abc-1@mail.example.com>"
+    );
+    expect(sanitizeOutboundHeaderMessageId("<bad\r\nheader>")).toBeUndefined();
+    expect(sanitizeOutboundHeaderMessageId("has space")).toBeUndefined();
+    expect(
+      buildOutboundReferences(["<r1@a.com>", "bad\nid", "<r1@a.com>"], "<r2@a.com>")
+    ).toEqual(["<r1@a.com>", "<r2@a.com>"]);
+  });
+
+  test("MessageView hydrates primary body onto deduplicated thread item and renders truncation notice for older siblings", () => {
+    const primary = {
+      _id: "m_primary",
+      domainId: "d1",
+      mailboxId: "mb_1",
+      messageId: "<m2@acme.com>",
+      from: { name: "Alice", address: "alice@acme.com" },
+      to: [{ address: "support@acme.com" }],
+      subject: "Long thread",
+      snippet: "Latest reply snippet",
+      bodyText: "FULL PRIMARY REPLY BODY",
+      attachments: [],
+      labels: [],
+      isRead: true,
+      isStarred: false,
+      isArchived: false,
+      isDraft: false,
+      isSent: false,
+      isSpam: false,
+      isTrashed: false,
+      date: 2000,
+      receivedAt: 2000,
+    };
+    const dedupedThread = [
+      {
+        ...primary,
+        _id: "m_old",
+        messageId: "<m1@acme.com>",
+        snippet: "Old truncated snippet",
+        bodyText: undefined,
+        bodyHtml: undefined,
+        bodyTruncated: true,
+        date: 1000,
+        receivedAt: 1000,
+      },
+      {
+        ...primary,
+        bodyText: undefined,
+        bodyHtml: undefined,
+      },
+    ];
+
+    const merged = mergeThreadWithPrimaryMessage(primary, dedupedThread);
+    expect(merged).toHaveLength(2);
+    expect(merged[1].bodyText).toBe("FULL PRIMARY REPLY BODY");
+    expect(merged[0].bodyTruncated).toBe(true);
+
+    // SSR render of MessageView shows primary body (not blank) and links truncated message
+    const html = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageView, {
+          message: primary,
+          threadMessages: dedupedThread,
+          backHref: "/mail/inbox",
+          canMutate: true,
+          canReply: true,
+        })
+      )
+    );
+    expect(html).toContain("FULL PRIMARY REPLY BODY");
+    expect(html).toContain("Old truncated snippet");
+  });
+
+  test("all 9 /mail/* pages and /dashboard/analytics + /dashboard/security render accessible fallbacks with zero mock strings when ConvexProvider is unmounted", () => {
     const renderRoute = (Component) =>
       renderToStaticMarkup(
         React.createElement(
@@ -469,10 +583,13 @@ describe("Webmail route fallback render safety (SSR, zero mock data)", () => {
       [SentPage, "mail-sent-backend-unavailable"],
       [StarredPage, "mail-starred-backend-unavailable"],
       [ArchivePage, "mail-archive-backend-unavailable"],
+      [SpamPage, "mail-spam-backend-unavailable"],
       [TrashPage, "mail-trash-backend-unavailable"],
       [SearchPage, "mail-search-backend-unavailable"],
       [ComposePage, "mail-compose-backend-unavailable"],
       [MessagePage, "mail-message-backend-unavailable"],
+      [AnalyticsPage, "analytics-backend-unavailable"],
+      [SecurityPage, "security-backend-unavailable"],
     ];
 
     const bannedMockStrings = [
@@ -483,6 +600,11 @@ describe("Webmail route fallback render safety (SSR, zero mock data)", () => {
       "Pull request #42",
       "sarah@startup.io",
       "team@hustlemail.dev",
+      "amaz0n-support.com",
+      "crypto-gains.xyz",
+      "INV-2026-001.exe",
+      "Jan 15, 2026",
+      "Avg Response Time",
     ];
 
     for (const [Component, expectedTestId] of routes) {
@@ -493,5 +615,76 @@ describe("Webmail route fallback render safety (SSR, zero mock data)", () => {
         expect(html).not.toContain(mockStr);
       }
     }
+  });
+
+  test("MailWorkspaceProvider Suspense fallback value keeps convexEnabled=true and loading flags true (never unavailable alert)", () => {
+    const loadingCtx = createMailWorkspaceLoadingFallbackValue();
+    expect(loadingCtx.convexEnabled).toBe(true);
+    expect(loadingCtx.isAuthLoading).toBe(true);
+    expect(loadingCtx.mailboxesLoading).toBe(true);
+    expect(loadingCtx.isAuthenticated).toBe(false);
+
+    // Verify MailWorkspaceProvider wires loadingFallbackValue (not fallbackValue) into <Suspense fallback>
+    const providerSrc = fs.readFileSync(
+      path.join(import.meta.dir, "components/mail/mail-workspace-provider.tsx"),
+      "utf8"
+    );
+    expect(providerSrc).toMatch(
+      /<Suspense[\s\S]*?fallback=\{\s*<MailWorkspaceContext\.Provider value=\{loadingFallbackValue\}>/
+    );
+  });
+
+  test("Analytics & Security pure helpers compute honest zero-traffic, spam rate, and pending DKIM posture", () => {
+    const empty = computeAnalyticsSummary({
+      totals: { received: 0, sent: 0, spam: 0 },
+      daily: [{ day: "Mon", date: "2026-12-14", received: 0, sent: 0, spam: 0 }],
+      topSenders: [],
+    });
+    expect(empty.cleanDeliveryRatePct).toBeNull();
+    expect(empty.spamRatePct).toBeNull();
+    expect(empty.maxDailyBar).toBe(1);
+
+    // totals.received is total inbound (ham + spam); 10 received with 2 spam = 80% clean, 20% spam
+    const active = computeAnalyticsSummary({
+      totals: { received: 10, sent: 4, spam: 2 },
+      daily: [{ day: "Mon", date: "2026-12-14", received: 8, sent: 12, spam: 2 }],
+      topSenders: [{ email: "partner.com", count: 10 }],
+    });
+    expect(active.cleanInbox).toBe(8);
+    expect(active.cleanDeliveryRatePct).toBe(80);
+    expect(active.spamRatePct).toBe(20);
+    expect(active.maxDailyBar).toBe(12);
+
+    const pendingDomain = {
+      _id: "d1",
+      name: "acme.com",
+      ownerId: "u1",
+      status: "pending",
+      dkimSelector: "hustlemail1",
+      dkimPublicKey: "pending",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@acme.com",
+      config: {
+        spamThreshold: 0.7,
+        largeFileStrategy: "bounce",
+        maxAttachmentSize: 10 * 1024 * 1024,
+      },
+      createdAt: 1000,
+    };
+    const pendingPosture = buildDomainSecurityChecks(pendingDomain, null);
+    expect(pendingPosture.grade).toBe("C");
+    expect(
+      pendingPosture.checks.find((c) => c.id === "dkim")?.statusLabel
+    ).toBe("Pending provisioning");
+
+    const activeDomain = {
+      ...pendingDomain,
+      status: "active",
+      dkimPublicKey: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A",
+      dmarcRecord: "v=DMARC1; p=quarantine; rua=mailto:dmarc@acme.com",
+    };
+    const activePosture = buildDomainSecurityChecks(activeDomain, null);
+    expect(activePosture.grade).toBe("A");
+    expect(activePosture.passedCount).toBe(4);
   });
 });

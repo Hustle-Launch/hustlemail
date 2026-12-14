@@ -1,7 +1,7 @@
 /**
- * Mail sidebar component with live mailbox switcher, O(1) unread count badge,
- * `?mailboxId=`-preserving folder/label/compose navigation, readonly awareness,
- * and ClerkEnabledContext-guarded user profile & sign-out controls.
+ * Mail sidebar component with live mailbox switcher, O(1) inbox & spam unread badges,
+ * `?mailboxId=`-preserving folder/label/compose navigation, accessible disabled compose
+ * explanation, and ClerkEnabledContext-guarded user profile & sign-out controls.
  * @module components/mail/sidebar
  */
 
@@ -16,12 +16,11 @@ import {
   Send,
   Star,
   Archive,
+  ShieldAlert,
   Trash,
   Settings,
   PenSquare,
   Search,
-  Moon,
-  Sun,
   LogOut,
   ChevronDown,
   CreditCard,
@@ -29,7 +28,6 @@ import {
   Mail,
   X,
 } from "lucide-react";
-import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
 import { useClerkEnabled } from "@/components/clerk-provider";
 import { useMailWorkspace } from "@/components/mail/mail-workspace-provider";
@@ -44,23 +42,19 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { buildMailRouteHref, getMailboxEmailAddress } from "@/lib/mail";
 
 const navigation: {
   name: string;
   href: string;
   icon: React.ComponentType<{ className?: string }>;
-  showUnread?: boolean;
+  unreadKey?: "inbox" | "spam";
 }[] = [
-  { name: "Inbox", href: "/mail/inbox", icon: Inbox, showUnread: true },
+  { name: "Inbox", href: "/mail/inbox", icon: Inbox, unreadKey: "inbox" },
   { name: "Sent", href: "/mail/sent", icon: Send },
   { name: "Starred", href: "/mail/starred", icon: Star },
   { name: "Archive", href: "/mail/archive", icon: Archive },
+  { name: "Spam", href: "/mail/spam", icon: ShieldAlert, unreadKey: "spam" },
   { name: "Trash", href: "/mail/trash", icon: Trash },
 ];
 
@@ -180,7 +174,6 @@ export function Sidebar({
   idPrefix?: string;
 }) {
   const pathname = usePathname();
-  const { theme, setTheme } = useTheme();
   const clerkEnabled = useClerkEnabled();
   const {
     convexEnabled,
@@ -196,14 +189,25 @@ export function Sidebar({
   const composeDisabled =
     convexEnabled && isAuthenticated && !mailboxesLoading && !canCompose;
 
-  const unreadLabel =
+  const inboxCapped = unreadCounts.inboxCapped ?? unreadCounts.capped;
+  const spamCapped = unreadCounts.spamCapped ?? false;
+
+  const inboxUnreadLabel =
     unreadCounts.inbox > 0
-      ? unreadCounts.capped
+      ? inboxCapped
         ? `${unreadCounts.inbox}+`
         : String(unreadCounts.inbox)
       : null;
 
+  const spamUnreadLabel =
+    unreadCounts.spam > 0
+      ? spamCapped
+        ? `${unreadCounts.spam}+`
+        : String(unreadCounts.spam)
+      : null;
+
   const switcherId = `${idPrefix}-mailbox-selector`;
+  const composeHintId = `${idPrefix}-compose-disabled-hint`;
 
   return (
     <aside
@@ -227,43 +231,19 @@ export function Sidebar({
             HustleMail
           </span>
         </Link>
-        <div className="flex items-center gap-1 shrink-0">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8"
-                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-              >
-                <Sun
-                  className="h-4 w-4 rotate-0 scale-100 transition-transform dark:-rotate-90 dark:scale-0"
-                  aria-hidden="true"
-                />
-                <Moon
-                  className="absolute h-4 w-4 rotate-90 scale-0 transition-transform dark:rotate-0 dark:scale-100"
-                  aria-hidden="true"
-                />
-                <span className="sr-only">Toggle theme</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="right">Toggle theme</TooltipContent>
-          </Tooltip>
-          {onClose && (
-            <Button
-              ref={closeButtonRef}
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="Close mail navigation"
-              onClick={onClose}
-              className="h-8 w-8"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          )}
-        </div>
+        {onClose && (
+          <Button
+            ref={closeButtonRef}
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Close mail navigation"
+            onClick={onClose}
+            className="h-8 w-8 shrink-0"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        )}
       </div>
 
       {/* Live Mailbox Switcher */}
@@ -300,16 +280,24 @@ export function Sidebar({
       {/* Actions */}
       <div className="p-3 space-y-2">
         {composeDisabled ? (
-          <Button
-            type="button"
-            disabled
-            className="w-full justify-start gap-2"
-            size="sm"
-            title="You need member or owner access on a non-alias mailbox to compose"
-          >
-            <PenSquare className="h-4 w-4" aria-hidden="true" />
-            Compose
-          </Button>
+          <div className="space-y-1">
+            <Button
+              type="button"
+              disabled
+              aria-describedby={composeHintId}
+              className="w-full justify-start gap-2"
+              size="sm"
+            >
+              <PenSquare className="h-4 w-4" aria-hidden="true" />
+              Compose
+            </Button>
+            <p
+              id={composeHintId}
+              className="px-1 text-[11px] text-muted-foreground leading-snug"
+            >
+              Member or owner access on a non-alias mailbox is required to send.
+            </p>
+          </div>
         ) : (
           <Button asChild className="w-full justify-start gap-2" size="sm">
             <Link
@@ -346,6 +334,12 @@ export function Sidebar({
         <nav aria-label="Mail folders" className="p-2 space-y-1">
           {navigation.map((item) => {
             const isActive = pathname === item.href;
+            const badgeText =
+              item.unreadKey === "inbox"
+                ? inboxUnreadLabel
+                : item.unreadKey === "spam"
+                  ? spamUnreadLabel
+                  : null;
             return (
               <Link
                 key={item.name}
@@ -361,12 +355,17 @@ export function Sidebar({
               >
                 <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span className="flex-1 truncate">{item.name}</span>
-                {item.showUnread && unreadLabel && (
+                {badgeText && (
                   <span
-                    aria-label={`${unreadLabel} unread`}
-                    className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground"
+                    aria-label={`${badgeText} unread`}
+                    className={cn(
+                      "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold",
+                      item.unreadKey === "spam"
+                        ? "bg-muted text-muted-foreground"
+                        : "bg-primary text-primary-foreground"
+                    )}
                   >
-                    {unreadLabel}
+                    {badgeText}
                   </span>
                 )}
               </Link>

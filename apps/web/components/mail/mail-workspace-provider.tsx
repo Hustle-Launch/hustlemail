@@ -49,6 +49,7 @@ const KNOWN_MAIL_ROUTES = new Set([
   "/mail/sent",
   "/mail/starred",
   "/mail/archive",
+  "/mail/spam",
   "/mail/trash",
   "/mail/search",
   "/mail/compose",
@@ -79,6 +80,8 @@ const DEFAULT_UNREAD: UnreadCountsResult = {
   inbox: 0,
   spam: 0,
   capped: false,
+  inboxCapped: false,
+  spamCapped: false,
 };
 
 const defaultMailWorkspaceValue: MailWorkspaceContextValue = {
@@ -102,9 +105,23 @@ const defaultMailWorkspaceValue: MailWorkspaceContextValue = {
   setMobileNavOpen: () => {},
 };
 
-const MailWorkspaceContext = createContext<MailWorkspaceContextValue>(
+export const MailWorkspaceContext = createContext<MailWorkspaceContextValue>(
   defaultMailWorkspaceValue
 );
+
+export function createMailWorkspaceLoadingFallbackValue(
+  mobileNavOpen = false,
+  setMobileNavOpen: (open: boolean) => void = () => {}
+): MailWorkspaceContextValue {
+  return {
+    ...defaultMailWorkspaceValue,
+    convexEnabled: true,
+    isAuthLoading: true,
+    mailboxesLoading: true,
+    mobileNavOpen,
+    setMobileNavOpen,
+  };
+}
 
 export function useMailWorkspace(): MailWorkspaceContextValue {
   return useContext(MailWorkspaceContext);
@@ -195,7 +212,7 @@ export function MailFallbackNoticeBanner() {
   return (
     <div
       role="status"
-      className="mx-4 mt-3 flex items-start justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-950/20 px-3.5 py-2.5 text-sm text-amber-700 dark:text-amber-200"
+      className="mx-4 mt-3 flex items-start justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3.5 py-2.5 text-sm text-amber-200"
     >
       <div className="flex items-start gap-2">
         <AlertCircle
@@ -250,12 +267,25 @@ function MailWorkspaceLiveInner({ children }: { children: React.ReactNode }) {
     [rawMailboxes, urlMailboxId, rememberedMailboxId]
   );
 
-  // Sync valid URL mailbox selection into remembered state across bare client navigations
+  // Sync valid URL mailbox selection into remembered state across bare client navigations,
+  // and recover gracefully if a remembered mailbox was deleted/revoked when URL lacks ?mailboxId=
   useEffect(() => {
-    if (selectedMailboxId && !wasInvalidRequest) {
-      setRememberedMailboxId(selectedMailboxId);
+    if (rawMailboxes === undefined) return;
+    if (!wasInvalidRequest) {
+      if (selectedMailboxId) {
+        setRememberedMailboxId(selectedMailboxId);
+      }
+      return;
     }
-  }, [selectedMailboxId, wasInvalidRequest]);
+    if (!urlMailboxId) {
+      setRememberedMailboxId(selectedMailboxId);
+      if (selectedMailboxId) {
+        setFallbackNotice(
+          "Your previously selected mailbox is no longer available. Showing your available mailbox instead."
+        );
+      }
+    }
+  }, [rawMailboxes, selectedMailboxId, wasInvalidRequest, urlMailboxId]);
 
   // Normalize invalid `?mailboxId=` while preserving all sibling query params (?q=, ?replyTo=, etc.)
   useEffect(() => {
@@ -383,6 +413,13 @@ export function MailWorkspaceProvider({
     [mobileNavOpen]
   );
 
+  // Separate Suspense fallback preserves `convexEnabled: true` + loading state so
+  // SSR/hydration renders a loading skeleton instead of flashing an "unavailable" alert.
+  const loadingFallbackValue = useMemo<MailWorkspaceContextValue>(
+    () => createMailWorkspaceLoadingFallbackValue(mobileNavOpen, setMobileNavOpen),
+    [mobileNavOpen]
+  );
+
   if (!convexEnabled) {
     return (
       <MailWorkspaceContext.Provider value={fallbackValue}>
@@ -400,7 +437,7 @@ export function MailWorkspaceProvider({
     >
       <Suspense
         fallback={
-          <MailWorkspaceContext.Provider value={fallbackValue}>
+          <MailWorkspaceContext.Provider value={loadingFallbackValue}>
             {children}
           </MailWorkspaceContext.Provider>
         }

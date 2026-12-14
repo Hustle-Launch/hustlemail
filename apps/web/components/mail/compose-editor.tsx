@@ -98,6 +98,7 @@ export interface ComposeEditorProps {
   submitError?: ComposeErrorBanner | null;
   deliveredRecovery?: DeliveredRecoveryState | null;
   isRetryingSave?: boolean;
+  isRedirecting?: boolean;
   onRetrySaveToSent?: () => Promise<void>;
   onDismissRecovery?: () => void;
   onSend: (data: ComposeSubmitPayload) => Promise<void>;
@@ -115,6 +116,7 @@ export function ComposeEditor({
   submitError = null,
   deliveredRecovery = null,
   isRetryingSave = false,
+  isRedirecting = false,
   onRetrySaveToSent,
   onDismissRecovery,
   onSend,
@@ -134,6 +136,7 @@ export function ComposeEditor({
   const [isSending, setIsSending] = useState(false);
   const sendingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const linkTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
 
   // Inline accessible link popover state (replaces window.prompt)
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
@@ -143,10 +146,29 @@ export function ComposeEditor({
   // Discard confirmation dialog
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
 
-  const isLocked = isSending || Boolean(deliveredRecovery);
+  const isLocked = isSending || isRedirecting || Boolean(deliveredRecovery);
   const selectedMailbox =
     mailboxes.find((mb) => mb._id === mailboxId) ?? mailboxes[0] ?? null;
   const effectiveMailboxId = selectedMailbox?._id ?? "";
+  const isDomainInactive = Boolean(
+    selectedMailbox && selectedMailbox.domain.status !== "active"
+  );
+
+  const prevInitialMailboxIdRef = useRef(initialMailboxId);
+
+  // Sync sidebar mailbox switches into From <select> ONLY when initialMailboxId itself changes
+  // (never resetting the user's chosen From mailbox on failed-send retries or reactive updates)
+  useEffect(() => {
+    if (isLocked) return;
+    if (initialMailboxId === prevInitialMailboxIdRef.current) return;
+    prevInitialMailboxIdRef.current = initialMailboxId;
+    if (
+      initialMailboxId &&
+      mailboxes.some((mb) => mb._id === initialMailboxId)
+    ) {
+      setMailboxId(initialMailboxId);
+    }
+  }, [initialMailboxId, isLocked, mailboxes]);
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -179,10 +201,17 @@ export function ComposeEditor({
   }, [editor, isLocked]);
 
   const handleSend = useCallback(async () => {
-    if (sendingRef.current || deliveredRecovery) return;
+    if (sendingRef.current || isRedirecting || deliveredRecovery) return;
 
     if (!effectiveMailboxId) {
       setValidationError("Select a writable mailbox to send from.");
+      return;
+    }
+
+    if (isDomainInactive) {
+      setValidationError(
+        "Verify your domain DNS records before sending email from this mailbox."
+      );
       return;
     }
 
@@ -227,6 +256,8 @@ export function ComposeEditor({
       setIsSending(false);
     }
   }, [
+    isRedirecting,
+    isDomainInactive,
     deliveredRecovery,
     effectiveMailboxId,
     editor,
@@ -242,14 +273,16 @@ export function ComposeEditor({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-        if (discardDialogOpen || linkPopoverOpen || isLocked) return;
+        if (discardDialogOpen || linkPopoverOpen || isLocked || isDomainInactive) {
+          return;
+        }
         event.preventDefault();
         void handleSend();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [discardDialogOpen, linkPopoverOpen, isLocked, handleSend]);
+  }, [discardDialogOpen, linkPopoverOpen, isLocked, isDomainInactive, handleSend]);
 
   const hasUnsavedContent =
     Boolean(to.trim()) ||
@@ -260,7 +293,7 @@ export function ComposeEditor({
     attachments.length > 0;
 
   const handleRequestDiscard = useCallback(() => {
-    if (isSending) return;
+    if (isSending || isRedirecting) return;
     if (deliveredRecovery) {
       onDismissRecovery?.();
       return;
@@ -272,6 +305,7 @@ export function ComposeEditor({
     }
   }, [
     isSending,
+    isRedirecting,
     deliveredRecovery,
     onDismissRecovery,
     hasUnsavedContent,
@@ -332,7 +366,7 @@ export function ComposeEditor({
               type="button"
               variant="ghost"
               size="icon"
-              disabled={isSending}
+              disabled={isSending || isRedirecting}
               aria-label="Discard draft"
               onClick={handleRequestDiscard}
             >
@@ -375,10 +409,10 @@ export function ComposeEditor({
             <Button
               type="button"
               size="sm"
-              disabled={isRetryingSave}
+              disabled={isRetryingSave || isRedirecting}
               onClick={() => void onRetrySaveToSent?.()}
             >
-              {isRetryingSave ? (
+              {isRetryingSave || isRedirecting ? (
                 <>
                   <Loader2
                     className="mr-2 h-4 w-4 animate-spin"
@@ -397,7 +431,7 @@ export function ComposeEditor({
               type="button"
               size="sm"
               variant="outline"
-              disabled={isRetryingSave}
+              disabled={isRetryingSave || isRedirecting}
               onClick={() => onDismissRecovery?.()}
             >
               Dismiss &amp; Start New Message
@@ -428,6 +462,44 @@ export function ComposeEditor({
         </div>
       )}
 
+      {/* Inactive domain DNS verification notice keyed to active From mailbox */}
+      {isDomainInactive && selectedMailbox && !deliveredRecovery && (
+        <div
+          role="alert"
+          data-testid="compose-domain-inactive-banner"
+          className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3.5 py-2.5 text-sm text-amber-200"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle
+              className="mt-0.5 h-4 w-4 shrink-0"
+              aria-hidden="true"
+            />
+            <span>
+              {selectedMailbox.domain.status === "suspended"
+                ? `${selectedMailbox.domain.name} is suspended and cannot send email.`
+                : selectedMailbox.role === "owner"
+                  ? `Verify DNS records for ${selectedMailbox.domain.name} before sending from this mailbox.`
+                  : `${selectedMailbox.domain.name} is pending DNS verification. Ask the domain owner to verify DNS before sending.`}
+            </span>
+          </div>
+          {selectedMailbox.role === "owner" &&
+            selectedMailbox.domain.status !== "suspended" && (
+              <Button
+                asChild
+                size="sm"
+                variant="outline"
+                className="shrink-0 border-amber-400/50 text-amber-100 hover:bg-amber-900/40"
+              >
+                <Link
+                  href={`/dashboard/domains/new?domainId=${encodeURIComponent(selectedMailbox.domain._id)}`}
+                >
+                  Complete DNS Setup
+                </Link>
+              </Button>
+            )}
+        </div>
+      )}
+
       {/* Envelope fields */}
       <div className="border-b shrink-0">
         {/* From / Reply-To Mailbox */}
@@ -442,12 +514,16 @@ export function ComposeEditor({
             id="compose-from"
             value={effectiveMailboxId}
             disabled={isLocked || mailboxes.length <= 1}
-            onChange={(e) => setMailboxId(e.target.value)}
+            onChange={(e) => {
+              setMailboxId(e.target.value);
+              if (validationError) setValidationError(null);
+            }}
             className="flex h-8 min-w-[12rem] flex-1 sm:flex-none rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-75"
           >
             {mailboxes.map((mb) => (
               <option key={mb._id} value={mb._id}>
                 {getMailboxEmailAddress(mb)}
+                {mb.domain.status !== "active" ? ` (${mb.domain.status})` : ""}
               </option>
             ))}
           </select>
@@ -460,7 +536,7 @@ export function ComposeEditor({
         </div>
 
         {/* To */}
-        <div className="flex items-center px-4 py-2 gap-2 border-t">
+        <div className="flex items-center px-4 py-2 gap-2 border-t focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
           <label
             htmlFor="compose-to"
             className="text-sm text-muted-foreground w-14 shrink-0"
@@ -506,7 +582,7 @@ export function ComposeEditor({
         </div>
 
         {showCc && (
-          <div className="flex items-center px-4 py-2 gap-2 border-t">
+          <div className="flex items-center px-4 py-2 gap-2 border-t focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
             <label
               htmlFor="compose-cc"
               className="text-sm text-muted-foreground w-14 shrink-0"
@@ -531,7 +607,7 @@ export function ComposeEditor({
         )}
 
         {showBcc && (
-          <div className="flex items-center px-4 py-2 gap-2 border-t">
+          <div className="flex items-center px-4 py-2 gap-2 border-t focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
             <label
               htmlFor="compose-bcc"
               className="text-sm text-muted-foreground w-14 shrink-0"
@@ -555,7 +631,7 @@ export function ComposeEditor({
           </div>
         )}
 
-        <div className="flex items-center px-4 py-2 gap-2 border-t">
+        <div className="flex items-center px-4 py-2 gap-2 border-t focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
           <label
             htmlFor="compose-subject"
             className="text-sm text-muted-foreground w-14 shrink-0"
@@ -658,6 +734,7 @@ export function ComposeEditor({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
+              ref={linkTriggerButtonRef}
               type="button"
               variant={
                 linkPopoverOpen || editor?.isActive("link")
@@ -718,6 +795,14 @@ export function ComposeEditor({
       {linkPopoverOpen && !isLocked && (
         <form
           onSubmit={handleApplyLink}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setLinkPopoverOpen(false);
+              setLinkUrlError(null);
+              requestAnimationFrame(() => linkTriggerButtonRef.current?.focus());
+            }
+          }}
           noValidate
           className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-4 py-2"
         >
@@ -762,6 +847,7 @@ export function ComposeEditor({
             onClick={() => {
               setLinkPopoverOpen(false);
               setLinkUrlError(null);
+              requestAnimationFrame(() => linkTriggerButtonRef.current?.focus());
             }}
           >
             Cancel
@@ -775,7 +861,7 @@ export function ComposeEditor({
       )}
 
       {/* Editor body */}
-      <div className="flex-1 overflow-auto">
+      <div className="flex-1 overflow-auto focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
         <EditorContent editor={editor} />
       </div>
 
@@ -815,15 +901,15 @@ export function ComposeEditor({
         <Button
           type="button"
           onClick={() => void handleSend()}
-          disabled={!to.trim() || isLocked}
+          disabled={!to.trim() || isLocked || isDomainInactive}
         >
-          {isSending ? (
+          {isSending || isRedirecting ? (
             <>
               <Loader2
                 className="mr-2 h-4 w-4 animate-spin"
                 aria-hidden="true"
               />
-              Sending…
+              {isRedirecting ? "Opening Sent…" : "Sending…"}
             </>
           ) : (
             <>
@@ -835,7 +921,7 @@ export function ComposeEditor({
         <Button
           type="button"
           variant="outline"
-          disabled={isSending}
+          disabled={isSending || isRedirecting}
           onClick={handleRequestDiscard}
         >
           <Trash className="mr-2 h-4 w-4" aria-hidden="true" />

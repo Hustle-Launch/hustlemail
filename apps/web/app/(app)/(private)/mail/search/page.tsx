@@ -102,6 +102,15 @@ function SearchLiveInner() {
     !parsedQuery.subjectQuery &&
     parsedQuery.hasAnyFilter;
 
+  const searchTrashFilter = parsedQuery.includeTrash
+    ? ("only" as const)
+    : ("exclude" as const);
+  const searchSpamFilter = parsedQuery.includeSpam
+    ? ("only" as const)
+    : parsedQuery.includeTrash
+      ? ("all" as const)
+      : ("exclude" as const);
+
   const subjectResults = useQuery(
     queriesSearchMessagesRef,
     shouldUseSubjectSearch && selectedMailboxId
@@ -109,6 +118,8 @@ function SearchLiveInner() {
           mailboxId: selectedMailboxId,
           query: parsedQuery.subjectQuery,
           limit: 50,
+          trashFilter: searchTrashFilter,
+          spamFilter: searchSpamFilter,
         }
       : "skip"
   );

@@ -10,6 +10,7 @@ import {
   resolveMailboxAccess,
 } from "../convex/lib/auth";
 import {
+  MAX_THREAD_MESSAGES,
   MAX_UNREAD_SCAN,
   MESSAGE_DELETE_BATCH_SIZE,
   clampLimit,
@@ -17,6 +18,8 @@ import {
   toMessageSummary,
   toSafeDomain,
   toSafeMember,
+  truncateUtf8Safe,
+  utf8ByteLength,
 } from "../convex/lib/limits";
 import {
   applyDailySpamDelta,
@@ -26,18 +29,39 @@ import {
 } from "../convex/lib/stats";
 import {
   getDomainHandler,
+  getDomainSecuritySummaryHandler,
   getMessageHandler,
+  getMessagesByMailboxHandler,
+  getUnreadCountsHandler,
   getWritableMailboxForSendHandler,
   listDomainsHandler,
   listMailboxesHandler,
   listMessagesHandler,
   listUsersHandler,
+  searchMessagesHandler,
 } from "../convex/lib/queries";
 import {
+  archiveMessageHandler,
+  createInboundMessageHandler,
+  markAsSpamHandler,
   recordSentMessageHandler,
   restoreMessageHandler,
   unarchiveMessageHandler,
 } from "../convex/lib/messages";
+import {
+  signSentDeliveryReceipt,
+  verifySentDeliveryReceipt,
+} from "../convex/lib/sent_receipt";
+import {
+  signSentDeliveryReceipt as webSignSentDeliveryReceipt,
+  verifySentDeliveryReceipt as webVerifySentDeliveryReceipt,
+} from "../apps/web/lib/sent-receipt";
+import {
+  extractEmailHeaders,
+  parseInboundAddress,
+  processResendInboundEvent,
+  resolveInboundTargetsHandler,
+} from "../convex/lib/inbound";
 import {
   backfillStatsStep,
   purgeDomainDataBatch,
@@ -153,6 +177,18 @@ describe("Convex static egress & security invariants", () => {
 
     const mutationsSrc = fs.readFileSync(path.join(CONVEX_DIR, "mutations.ts"), "utf8");
     expect(mutationsSrc).toMatch(/export const verifyDomain = internalMutation\(/);
+    expect(mutationsSrc).toMatch(/export const queueOutboundEmail = internalMutation\(/);
+    expect(mutationsSrc).toMatch(/deliveryReceipt:\s*v\.string\(\)/);
+
+    const messagesSrc = fs.readFileSync(path.join(CONVEX_DIR, "messages.ts"), "utf8");
+    expect(messagesSrc).toContain("stripAuthHeaders");
+    expect(messagesSrc).toContain("applyThreadBodyBudget");
+    expect(messagesSrc).toContain("archiveMessageHandler");
+    expect(messagesSrc).toContain("markAsSpamHandler");
+    expect(messagesSrc).toContain("createInboundMessageHandler");
+
+    const inboundSrc = fs.readFileSync(path.join(CONVEX_DIR, "inbound.ts"), "utf8");
+    expect(inboundSrc).toMatch(/export const resolveRecipientTargets = internalQuery\(/);
 
     // Every makeFunctionReference("module:fn") in apps/web/lib/convex-api.ts must match a real public export
     const convexApiRefSrc = stripComments(
@@ -293,6 +329,28 @@ function createFakeCtx(initialTables, identity = null) {
           },
           lt(field, val) {
             predicates.push((doc) => doc[field] < val);
+            return range;
+          },
+        };
+        if (cb) cb(range);
+        return api;
+      },
+      withSearchIndex(_indexName, cb) {
+        const range = {
+          search(field, text) {
+            const terms = String(text ?? "")
+              .trim()
+              .toLowerCase()
+              .split(/\s+/)
+              .filter(Boolean);
+            predicates.push((doc) => {
+              const hay = String(doc[field] ?? "").toLowerCase();
+              return terms.every((t) => hay.includes(t));
+            });
+            return range;
+          },
+          eq(field, val) {
+            predicates.push((doc) => doc[field] === val);
             return range;
           },
         };
@@ -2354,16 +2412,20 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(mergedBoxes.find((m) => m._id === "mb_a")?.role).toBe("owner");
     expect(mergedBoxes.find((m) => m._id === "mb_ext")?.role).toBe("member");
 
-    // 3. getWritableMailboxForSendHandler uniform non-oracle deny vs allow
+    // 3. getWritableMailboxForSendHandler uniform deny vs domain_inactive/alias/allow
     const sendAuthTables = () => ({
       domains: [
-        { _id: "dom_1", name: "acme.com", ownerId: "clerk_owner" },
-        { _id: "dom_2", name: "other.com", ownerId: "clerk_other" },
+        { _id: "dom_1", name: "acme.com", ownerId: "clerk_owner", status: "active" },
+        { _id: "dom_2", name: "other.com", ownerId: "clerk_other", status: "active" },
+        { _id: "dom_pending", name: "unclaimed.com", ownerId: "clerk_owner", status: "pending" },
+        { _id: "dom_suspended", name: "suspended.com", ownerId: "clerk_owner", status: "suspended" },
       ],
       mailboxes: [
         { _id: "mb_shared", domainId: "dom_1", name: "support", type: "shared", displayName: "Support" },
         { _id: "mb_alias", domainId: "dom_1", name: "info", type: "alias" },
         { _id: "mb_other", domainId: "dom_2", name: "ceo", type: "personal" },
+        { _id: "mb_pending", domainId: "dom_pending", name: "security", type: "personal" },
+        { _id: "mb_suspended", domainId: "dom_suspended", name: "ops", type: "personal" },
       ],
       users: [
         { _id: "u_mem", clerkId: "clerk_member", email: "m@acme.com", name: "M" },
@@ -2374,36 +2436,73 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
         { _id: "ma_r", userId: "u_ro", mailboxId: "mb_shared", role: "readonly" },
       ],
     });
-    const deniedShape = { allowed: false, role: null, address: null, type: null };
+    const deniedUnauth = {
+      allowed: false,
+      role: null,
+      address: null,
+      type: null,
+      reason: "unauthorized",
+    };
     expect(
       await getWritableMailboxForSendHandler(createFakeCtx(sendAuthTables(), null), {
         mailboxId: "mb_shared",
       })
-    ).toEqual(deniedShape);
+    ).toEqual(deniedUnauth);
     expect(
       await getWritableMailboxForSendHandler(
         createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
         { mailboxId: "not-a-valid-id" }
       )
-    ).toEqual(deniedShape);
+    ).toEqual(deniedUnauth);
     expect(
       await getWritableMailboxForSendHandler(
         createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
         { mailboxId: "mb_alias" }
       )
-    ).toEqual(deniedShape);
+    ).toEqual({
+      allowed: false,
+      role: "owner",
+      address: null,
+      type: "alias",
+      reason: "alias",
+    });
+    // Pending & suspended domains MUST be denied (prevents replyTo spoofing & suspended relay)
+    expect(
+      await getWritableMailboxForSendHandler(
+        createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
+        { mailboxId: "mb_pending" }
+      )
+    ).toEqual({
+      allowed: false,
+      role: "owner",
+      address: null,
+      type: "personal",
+      reason: "domain_inactive",
+    });
+    expect(
+      await getWritableMailboxForSendHandler(
+        createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
+        { mailboxId: "mb_suspended" }
+      )
+    ).toEqual({
+      allowed: false,
+      role: "owner",
+      address: null,
+      type: "personal",
+      reason: "domain_inactive",
+    });
     expect(
       await getWritableMailboxForSendHandler(
         createFakeCtx(sendAuthTables(), { subject: "clerk_ro" }),
         { mailboxId: "mb_shared" }
       )
-    ).toEqual(deniedShape);
+    ).toEqual(deniedUnauth);
     expect(
       await getWritableMailboxForSendHandler(
         createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
         { mailboxId: "mb_other" }
       )
-    ).toEqual(deniedShape);
+    ).toEqual(deniedUnauth);
     expect(
       await getWritableMailboxForSendHandler(
         createFakeCtx(sendAuthTables(), { subject: "clerk_member" }),
@@ -2507,7 +2606,8 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
         subject: "Hi",
         bodyText: "Body",
         providerMessageId: "resend_ro",
-      })
+        deliveryReceipt: "v1.9999999999999.fake",
+      }, { receiptSecret: "test_receipt_secret" })
     ).rejects.toThrow("Member access required");
 
     // 5. Member unarchive & restore update mailboxCounters.unreadInbox accurately
@@ -2520,7 +2620,9 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect((await msgCtx.db.get("msg_2")).isTrashed).toBe(false);
     expect((await msgCtx.db.get("mc_1")).unreadInbox).toBe(2);
 
-    // 6. recordSentMessageHandler: rejects alias, bad providerId/recipients/size, enforces server from/replyTo, threading, stats, and idempotency
+    // 6. recordSentMessageHandler: rejects alias, pending/suspended domain, bad receipt, bad providerId/recipients/size, enforces server from/replyTo, threading, stats, and O(1) idempotency
+    const testReceiptSecret = "test_sent_receipt_secret_32_bytes!!";
+    const fixedNow = 1_765_000_000_000;
     const ownerCtx = createFakeCtx(
       {
         ...sendAuthTables(),
@@ -2564,8 +2666,20 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
         subject: "Test",
         bodyText: "Hi",
         providerMessageId: "id_1",
-      })
+        deliveryReceipt: "v1.1.sig",
+      }, { receiptSecret: testReceiptSecret, nowMs: fixedNow })
     ).rejects.toThrow("Alias mailboxes cannot send email");
+
+    await expect(
+      recordSentMessageHandler(ownerCtx, {
+        mailboxId: "mb_pending",
+        to: ["sink@acme.com"],
+        subject: "Test",
+        bodyText: "Hi",
+        providerMessageId: "id_1",
+        deliveryReceipt: "v1.1.sig",
+      }, { receiptSecret: testReceiptSecret, nowMs: fixedNow })
+    ).rejects.toThrow("Domain must be active");
 
     await expect(
       recordSentMessageHandler(ownerCtx, {
@@ -2574,8 +2688,84 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
         subject: "Test",
         bodyText: "Hi",
         providerMessageId: "bad<id>@x",
-      })
+        deliveryReceipt: "v1.1.sig",
+      }, { receiptSecret: testReceiptSecret, nowMs: fixedNow })
     ).rejects.toThrow("Invalid sent message identifier");
+
+    // Cross-runtime parity: sign with apps/web/lib/sent-receipt.ts, verify inside convex/lib/messages.ts!
+    const validReceipt = await webSignSentDeliveryReceipt({
+      secret: testReceiptSecret,
+      nowMs: fixedNow,
+      payload: {
+        userId: "clerk_owner",
+        mailboxId: "mb_shared",
+        providerMessageId: "resend_42",
+        to: ["Alice@Acme.com", "alice@acme.com"],
+        cc: ["ops@acme.com"],
+        subject: "Re: Original",
+        bodyText: "Reply text",
+        bodyHtml: "<p>Reply text</p>",
+        inReplyTo: "<orig-1@partner.com>",
+        attachments: [
+          { filename: "notes.txt", contentType: "text/plain; charset=utf-8", size: 120 },
+        ],
+      },
+    });
+
+    // Rejects tampered payload (wrong subject) and tampered expiry
+    await expect(
+      recordSentMessageHandler(ownerCtx, {
+        mailboxId: "mb_shared",
+        to: ["alice@acme.com"],
+        cc: ["ops@acme.com"],
+        subject: "TAMPERED SUBJECT",
+        bodyText: "Reply text",
+        bodyHtml: "<p>Reply text</p>",
+        inReplyTo: "<orig-1@partner.com>",
+        providerMessageId: "resend_42",
+        deliveryReceipt: validReceipt,
+        attachments: [
+          { filename: "notes.txt", contentType: "text/plain", size: 120 },
+        ],
+      }, { receiptSecret: testReceiptSecret, nowMs: fixedNow + 5000 })
+    ).rejects.toThrow("Delivery receipt signature mismatch");
+
+    const [, expStr, sigPart] = validReceipt.split(".");
+    const forgedExpReceipt = `v1.${Number(expStr) + 60_000}.${sigPart}`;
+    await expect(
+      recordSentMessageHandler(ownerCtx, {
+        mailboxId: "mb_shared",
+        to: ["alice@acme.com"],
+        cc: ["ops@acme.com"],
+        subject: "Re: Original",
+        bodyText: "Reply text",
+        bodyHtml: "<p>Reply text</p>",
+        inReplyTo: "<orig-1@partner.com>",
+        providerMessageId: "resend_42",
+        deliveryReceipt: forgedExpReceipt,
+        attachments: [
+          { filename: "notes.txt", contentType: "text/plain", size: 120 },
+        ],
+      }, { receiptSecret: testReceiptSecret, nowMs: fixedNow + 5000 })
+    ).rejects.toThrow("Delivery receipt signature mismatch");
+
+    // Rejects missing receipt secret (fail closed)
+    await expect(
+      recordSentMessageHandler(ownerCtx, {
+        mailboxId: "mb_shared",
+        to: ["alice@acme.com"],
+        cc: ["ops@acme.com"],
+        subject: "Re: Original",
+        bodyText: "Reply text",
+        bodyHtml: "<p>Reply text</p>",
+        inReplyTo: "<orig-1@partner.com>",
+        providerMessageId: "resend_42",
+        deliveryReceipt: validReceipt,
+        attachments: [
+          { filename: "notes.txt", contentType: "text/plain", size: 120 },
+        ],
+      }, { receiptSecret: null, nowMs: fixedNow + 5000 })
+    ).rejects.toThrow("Delivery receipt verification unavailable");
 
     const sent1 = await recordSentMessageHandler(ownerCtx, {
       mailboxId: "mb_shared",
@@ -2586,16 +2776,18 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
       bodyHtml: "<p>Reply text</p>",
       inReplyTo: "<orig-1@partner.com>",
       providerMessageId: "resend_42",
+      deliveryReceipt: validReceipt,
       attachments: [
         { filename: "notes.txt", contentType: "text/plain; charset=utf-8", size: 120 },
       ],
-    });
+    }, { receiptSecret: testReceiptSecret, nowMs: fixedNow + 5000 });
     expect(sent1.success).toBe(true);
     expect(sent1.deduplicated).toBe(false);
 
     const savedDoc = await ownerCtx.db.get(sent1.messageId);
     expect(savedDoc.isSent).toBe(true);
     expect(savedDoc.isRead).toBe(true);
+    expect(savedDoc.providerMessageId).toBe("sent:resend_42");
     expect(savedDoc.from).toEqual({ name: "Support", address: "support@acme.com" });
     expect(savedDoc.replyTo).toEqual({ name: "Support", address: "support@acme.com" });
     expect(savedDoc.to).toEqual([{ address: "alice@acme.com" }]);
@@ -2612,14 +2804,21 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(ownerCtx.tables.get("mailboxDailyStats")[0].sent).toBe(1);
     expect((await ownerCtx.db.get("mc_1")).unreadInbox).toBe(0);
 
-    // Idempotent retry with same providerMessageId returns same _id and does NOT double-count stats
+    // Idempotent retry with exact valid receipt returns same _id and does NOT double-count stats
     const sent2 = await recordSentMessageHandler(ownerCtx, {
       mailboxId: "mb_shared",
       to: ["alice@acme.com"],
+      cc: ["ops@acme.com"],
       subject: "Re: Original",
       bodyText: "Reply text",
+      bodyHtml: "<p>Reply text</p>",
+      inReplyTo: "<orig-1@partner.com>",
       providerMessageId: "resend_42",
-    });
+      deliveryReceipt: validReceipt,
+      attachments: [
+        { filename: "notes.txt", contentType: "text/plain", size: 120 },
+      ],
+    }, { receiptSecret: testReceiptSecret, nowMs: fixedNow + 10_000 });
     expect(sent2).toEqual({
       success: true,
       messageId: sent1.messageId,
@@ -2627,5 +2826,583 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     });
     expect(ownerCtx.tables.get("domainDailyStats")[0].sent).toBe(1);
     expect(ownerCtx.tables.get("mailboxDailyStats")[0].sent).toBe(1);
+  });
+
+  test("Round-1/2 hardening: search Trash/Spam filters, folder mutual-exclusivity, getMessage thread budget & authHeaders stripping, and receipt clock skew", async () => {
+    // 1. Surrogate-safe UTF-8 truncation never splits emoji surrogate pairs and strips lone surrogates
+    const emojiStr = "Hi " + "🚀".repeat(20); // 3 + 80 = 83 UTF-8 bytes
+    const cut = truncateUtf8Safe(emojiStr, 10); // 3 + 4 = 7 bytes (1 emoji fits, 2nd would be 11)
+    expect(cut.truncated).toBe(true);
+    expect(cut.value).toBe("Hi 🚀");
+    expect(utf8ByteLength(cut.value)).toBeLessThanOrEqual(10);
+    // Lone high surrogate replaced cleanly
+    const loneCut = truncateUtf8Safe("ok\ud800end", 100);
+    expect(loneCut.value).toBe("ok\ufffdend");
+
+    // 2. Receipt clock-skew tolerance: accepted at +5s clock skew (exp = now + 10m + 5s), rejected at +2m future skew
+    const now = 1_765_000_000_000;
+    const basePayload = {
+      userId: "u1",
+      mailboxId: "mb1",
+      providerMessageId: "p1",
+      to: ["a@test.com"],
+      subject: "Hello",
+      bodyText: "Body",
+    };
+    const rSkewOk = await signSentDeliveryReceipt({
+      secret: "s1",
+      payload: basePayload,
+      nowMs: now + 5_000,
+    });
+    expect(
+      (await verifySentDeliveryReceipt({ secret: "s1", receipt: rSkewOk, payload: basePayload, nowMs: now })).ok
+    ).toBe(true);
+    const rSkewTooFar = await signSentDeliveryReceipt({
+      secret: "s1",
+      payload: basePayload,
+      nowMs: now + 120_000,
+    });
+    expect(
+      (await verifySentDeliveryReceipt({ secret: "s1", receipt: rSkewTooFar, payload: basePayload, nowMs: now })).ok
+    ).toBe(false);
+    // Cross-verify Convex-signed receipt with web verifier
+    expect(
+      (await webVerifySentDeliveryReceipt({ secret: "s1", receipt: rSkewOk, payload: basePayload, nowMs: now })).ok
+    ).toBe(true);
+
+    // 3. searchMessagesHandler filters Trash/Spam server-side, plus folder:"unread", getMessagesByMailboxHandler, getUnreadCountsHandler, and listMailboxesHandler >100 cap
+    const baseMsg = (id, overrides = {}) => ({
+      _id: id,
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      messageId: `<${id}@acme.com>`,
+      threadId: "t_big",
+      from: { address: "sender@partner.com" },
+      to: [{ address: "support@acme.com" }],
+      subject: "Invoice alert",
+      snippet: "Snippet",
+      bodyText: "Short body",
+      authHeaders: "Authentication-Results: spf=pass",
+      attachments: [],
+      labels: [],
+      isRead: false,
+      isStarred: false,
+      isArchived: false,
+      isDraft: false,
+      isSent: false,
+      isSpam: false,
+      isTrashed: false,
+      date: 1000,
+      receivedAt: 1000,
+      statsRecorded: true,
+      ...overrides,
+    });
+
+    const searchCtx = createFakeCtx(
+      {
+        domains: [{ _id: "dom_1", name: "acme.com", ownerId: "clerk_owner", status: "active" }],
+        mailboxes: [{ _id: "mb_1", domainId: "dom_1", name: "support", type: "shared" }],
+        users: [],
+        mailboxAccess: [],
+        messages: [
+          baseMsg("m_active", { isRead: false, receivedAt: 1000 }),
+          baseMsg("m_trash", { isTrashed: true, receivedAt: 2000 }),
+          baseMsg("m_spam", { isSpam: true, receivedAt: 3000 }),
+          baseMsg("m_sent", { isSent: true, isRead: true, receivedAt: 4000 }),
+          baseMsg("m_arch", { isArchived: true, receivedAt: 5000 }),
+        ],
+        mailboxCounters: [
+          { _id: "mc_1", mailboxId: "mb_1", domainId: "dom_1", unreadInbox: 1, unreadSpam: 1, updatedAt: 5000 },
+        ],
+        domainDailyStats: [
+          { _id: "ds_1", domainId: "dom_1", day: "1970-01-01", received: 2, sent: 1, spam: 1, topSenderDomains: [], updatedAt: 5000 },
+        ],
+        mailboxDailyStats: [
+          { _id: "ms_1", domainId: "dom_1", mailboxId: "mb_1", day: "1970-01-01", received: 2, sent: 1, spam: 1, updatedAt: 5000 },
+        ],
+      },
+      { subject: "clerk_owner" }
+    );
+
+    // Default search excludes Trash & Spam server-side
+    const defSearch = await searchMessagesHandler(searchCtx, { mailboxId: "mb_1", query: "Invoice" });
+    expect(defSearch.map((m) => m._id)).toEqual(["m_active", "m_sent", "m_arch"]);
+    // Trash-only search returns only trashed
+    const trashSearch = await searchMessagesHandler(searchCtx, {
+      mailboxId: "mb_1",
+      query: "Invoice",
+      trashFilter: "only",
+      spamFilter: "all",
+    });
+    expect(trashSearch.map((m) => m._id)).toEqual(["m_trash"]);
+    // Spam-only search returns only non-trashed spam
+    const spamSearch = await searchMessagesHandler(searchCtx, {
+      mailboxId: "mb_1",
+      query: "Invoice",
+      trashFilter: "exclude",
+      spamFilter: "only",
+    });
+    expect(spamSearch.map((m) => m._id)).toEqual(["m_spam"]);
+
+    // folder:"unread" returns only unread inbox messages
+    const unreadList = await listMessagesHandler(searchCtx, { mailboxId: "mb_1", folder: "unread" });
+    expect(unreadList.map((m) => m._id)).toEqual(["m_active"]);
+
+    // getMessagesByMailboxHandler & getUnreadCountsHandler
+    const recent = await getMessagesByMailboxHandler(searchCtx, { mailboxId: "mb_1", limit: 2 });
+    expect(recent).toHaveLength(2);
+    expect("bodyText" in recent[0]).toBe(false);
+    const counts = await getUnreadCountsHandler(searchCtx, { mailboxId: "mb_1" });
+    expect(counts).toEqual({ inbox: 1, spam: 1, capped: false, inboxCapped: false, spamCapped: false });
+
+    // Folder mutual-exclusivity guards
+    await expect(archiveMessageHandler(searchCtx, { messageId: "m_sent" })).rejects.toThrow("Sent messages cannot be archived");
+    await expect(archiveMessageHandler(searchCtx, { messageId: "m_trash" })).rejects.toThrow("Restore message from Trash");
+    await expect(archiveMessageHandler(searchCtx, { messageId: "m_spam" })).rejects.toThrow("not spam");
+    await expect(unarchiveMessageHandler(searchCtx, { messageId: "m_trash" })).rejects.toThrow("Restore message from Trash");
+    await expect(markAsSpamHandler(searchCtx, { messageId: "m_sent", isSpam: true })).rejects.toThrow("Sent messages cannot be marked as spam");
+    await expect(markAsSpamHandler(searchCtx, { messageId: "m_trash", isSpam: true })).rejects.toThrow("Restore message from Trash");
+    // Marking archived message as spam clears isArchived atomically
+    await markAsSpamHandler(searchCtx, { messageId: "m_arch", isSpam: true });
+    const nowSpam = await searchCtx.db.get("m_arch");
+    expect(nowSpam.isSpam).toBe(true);
+    expect(nowSpam.isArchived).toBe(false);
+
+    // 4. getMessageHandler: includeThread=false skips thread & storage, authHeaders stripped, primary body not duplicated in thread, newest-first 2 MiB budget
+    const bigBody = "A".repeat(450 * 1024); // 450 KB each -> 4 fit in 2 MiB, older ones truncated!
+    const threadMsgs = Array.from({ length: 18 }, (_, i) =>
+      baseMsg(`tm_${i}`, {
+        bodyText: `Msg ${i} ${bigBody}`,
+        authHeaders: "SECRET_RAW_HEADER",
+        attachments: [{ filename: `f${i}.bin`, contentType: "application/octet-stream", size: 10, storageId: `st_${i}` }],
+        receivedAt: (i + 1) * 1000,
+        date: (i + 1) * 1000,
+      })
+    );
+    let storageFetches = 0;
+    const threadCtx = createFakeCtx(
+      {
+        domains: [{ _id: "dom_1", name: "acme.com", ownerId: "clerk_owner", status: "active" }],
+        mailboxes: [{ _id: "mb_1", domainId: "dom_1", name: "support", type: "shared" }],
+        users: [],
+        mailboxAccess: [],
+        messages: threadMsgs,
+      },
+      { subject: "clerk_owner" }
+    );
+    threadCtx.storage = {
+      async getUrl(sid) {
+        storageFetches += 1;
+        return `https://storage.convex.cloud/${sid}`;
+      },
+    };
+
+    const composeDetail = await getMessageHandler(threadCtx, { messageId: "tm_17", includeThread: false });
+    expect(composeDetail?.thread).toEqual([]);
+    expect("authHeaders" in composeDetail).toBe(false);
+    expect(storageFetches).toBe(0);
+
+    const fullDetail = await getMessageHandler(threadCtx, { messageId: "tm_17" });
+    expect(fullDetail?.thread).toHaveLength(MAX_THREAD_MESSAGES); // capped at 15!
+    expect("authHeaders" in fullDetail).toBe(false);
+    // Primary entry in thread omits duplicate bodyText
+    const primaryInThread = fullDetail.thread.find((m) => m._id === "tm_17");
+    expect(primaryInThread?.bodyText).toBeUndefined();
+    expect(fullDetail.bodyText).toContain("Msg 17");
+    // Newest sibling keeps full body, oldest sibling is bodyTruncated: true
+    expect(fullDetail.thread[fullDetail.thread.length - 2].bodyText).toContain("Msg 16");
+    expect(fullDetail.thread[0].bodyTruncated).toBe(true);
+    expect(fullDetail.thread[0].bodyText).toBeUndefined();
+
+    // 5. listMailboxesHandler >100 cap across multiple owned domains
+    const manyDomains = Array.from({ length: 3 }, (_, i) => ({
+      _id: `dom_${i}`,
+      name: `d${i}.com`,
+      ownerId: "clerk_owner",
+      status: "active",
+    }));
+    const manyMailboxes = [];
+    for (let d = 0; d < 3; d++) {
+      for (let m = 0; m < 45; m++) {
+        manyMailboxes.push({
+          _id: `mb_${d}_${m}`,
+          domainId: `dom_${d}`,
+          name: `box${m}`,
+          type: "personal",
+          createdAt: m,
+        });
+      }
+    }
+    const capMbCtx = createFakeCtx(
+      { domains: manyDomains, mailboxes: manyMailboxes, users: [], mailboxAccess: [] },
+      { subject: "clerk_owner" }
+    );
+    const cappedList = await listMailboxesHandler(capMbCtx, {});
+    expect(cappedList.length).toBe(100);
+  });
+
+  test("Resend live inbound mail ingestion: signed webhook, RFC parsing, active-domain routing, Receiving API fail-closed, idempotent messages:create, and security summary", async () => {
+    // 1. RFC 5322 anti-spoofing address parser
+    expect(parseInboundAddress('"admin@victim.com" <attacker@evil.com>')).toEqual({
+      name: "admin@victim.com",
+      address: "attacker@evil.com",
+    });
+    expect(parseInboundAddress("Support Team <Support@Acme.COM>")).toEqual({
+      name: "Support Team",
+      address: "support@acme.com",
+    });
+    expect(parseInboundAddress("not-an-email")).toBeNull();
+
+    // 2. Case-insensitive header extraction + SPF/DKIM allowlist
+    const hdrs = extractEmailHeaders({
+      "In-Reply-To": "<orig-1@acme.com>",
+      References: "<root@acme.com> <orig-1@acme.com>",
+      "Authentication-Results": "mx.resend.com; spf=pass; dkim=softfail",
+    });
+    expect(hdrs.inReplyTo).toBe("<orig-1@acme.com>");
+    expect(hdrs.references).toEqual(["<root@acme.com>", "<orig-1@acme.com>"]);
+    expect(hdrs.spfResult).toBe("pass");
+    expect(hdrs.dkimResult).toBe("softfail");
+
+    // 3. Target resolution: active domains only, exact mailbox, catch-all, 1-hop same-domain alias, dedupe, pending/suspended ignored
+    const inboundCtx = createFakeCtx(
+      {
+        domains: [
+          {
+            _id: "dom_active",
+            name: "workspace.test",
+            ownerId: "clerk_owner",
+            status: "active",
+            dkimSelector: "hustlemail1",
+            dkimPublicKey: "pending",
+            dkimPrivateKey: "SECRET_KEY",
+            spfRecord: "v=spf1 include:_spf.resend.com ~all",
+            dmarcRecord: "v=DMARC1; p=none",
+            config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10485760, catchAllMailbox: "inbox" },
+            createdAt: 1000,
+          },
+          {
+            _id: "dom_pending",
+            name: "pending.test",
+            ownerId: "clerk_owner",
+            status: "pending",
+            config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10485760 },
+            createdAt: 1000,
+          },
+          {
+            _id: "dom_suspended",
+            name: "suspended.test",
+            ownerId: "clerk_owner",
+            status: "suspended",
+            config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10485760 },
+            createdAt: 1000,
+          },
+        ],
+        mailboxes: [
+          { _id: "mb_inbox", domainId: "dom_active", name: "inbox", type: "personal" },
+          { _id: "mb_support", domainId: "dom_active", name: "support", type: "shared" },
+          {
+            _id: "mb_alias_int",
+            domainId: "dom_active",
+            name: "help",
+            type: "alias",
+            forwardTo: ["support@workspace.test", "outside@external.org"],
+          },
+          {
+            _id: "mb_alias_ext",
+            domainId: "dom_active",
+            name: "extonly",
+            type: "alias",
+            forwardTo: ["outside@external.org"],
+          },
+          { _id: "mb_pending", domainId: "dom_pending", name: "info", type: "personal" },
+          { _id: "mb_suspended", domainId: "dom_suspended", name: "info", type: "personal" },
+        ],
+        messages: [
+          {
+            _id: "msg_sent_orig",
+            domainId: "dom_active",
+            mailboxId: "mb_support",
+            messageId: "<sent-out_1@workspace.test>",
+            threadId: "thread_out_1",
+            from: { address: "support@workspace.test" },
+            to: [{ address: "customer@partner.test" }],
+            subject: "Outbound thread",
+            snippet: "Initial",
+            attachments: [],
+            labels: [],
+            isRead: true,
+            isStarred: false,
+            isArchived: false,
+            isDraft: false,
+            isSent: true,
+            isSpam: false,
+            isTrashed: false,
+            date: 1000,
+            receivedAt: 1000,
+            statsRecorded: true,
+          },
+        ],
+        mailboxCounters: [
+          { _id: "mc_inbox", mailboxId: "mb_inbox", domainId: "dom_active", unreadInbox: 0, unreadSpam: 0, updatedAt: 1000 },
+          { _id: "mc_support", mailboxId: "mb_support", domainId: "dom_active", unreadInbox: 0, unreadSpam: 0, updatedAt: 1000 },
+        ],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+      },
+      { subject: "clerk_owner" }
+    );
+
+    const targets = await resolveInboundTargetsHandler(inboundCtx, {
+      recipients: [
+        "Support <support@workspace.test>",
+        "help@workspace.test", // 1-hop alias -> mb_support (deduped!)
+        "unknown-addr@workspace.test", // catch-all -> mb_inbox
+        "extonly@workspace.test", // external-only alias -> skipped (never writes to alias!)
+        "info@pending.test", // pending domain -> ignored
+        "info@suspended.test", // suspended domain -> ignored
+        "someone@other-app.com", // unknown domain -> ignored
+      ],
+    });
+    expect(targets.map((t) => t.mailboxId).sort()).toEqual(["mb_inbox", "mb_support"]);
+
+    // 4. Full Svix-signed webhook pipeline: oversized 413, unsigned 400, bad sig 401, non-received 200 ignored, unmatched domain 200 with 0 API fetches
+    const rawSecretBytes = crypto.randomBytes(32);
+    const webhookSecret = `whsec_${rawSecretBytes.toString("base64")}`;
+    const nowSec = 1_765_000_000;
+
+    function makeSignedWebhookReq(bodyObj, opts = {}) {
+      const rawBody = typeof bodyObj === "string" ? bodyObj : JSON.stringify(bodyObj);
+      const svixId = opts.svixId ?? "msg_svix_1";
+      const svixTs = String(opts.timestamp ?? nowSec);
+      const sig = crypto
+        .createHmac("sha256", rawSecretBytes)
+        .update(`${svixId}.${svixTs}.${rawBody}`)
+        .digest("base64");
+      const headers = new Headers({ "content-type": "application/json" });
+      if (!opts.omitHeaders) {
+        headers.set("svix-id", svixId);
+        headers.set("svix-timestamp", svixTs);
+        headers.set("svix-signature", opts.badSig ? "v1,badsignature" : `v1,${sig}`);
+      }
+      if (opts.contentLength) {
+        headers.set("content-length", String(opts.contentLength));
+      }
+      return new Request("https://rare-swan-648.convex.site/webhooks/resend", {
+        method: "POST",
+        headers,
+        body: rawBody,
+      });
+    }
+
+    const wireWebhook = (req, extra = {}) =>
+      handleResendWebhookRequest(req, webhookSecret, {
+        nowSeconds: nowSec,
+        onEvent: (ev) =>
+          processResendInboundEvent(ev, {
+            resendApiKey:
+              "resendApiKey" in extra
+                ? extra.resendApiKey
+                : "re_live_receiving_key",
+            resolveTargets: (recipients) => resolveInboundTargetsHandler(inboundCtx, { recipients }),
+            createMessage: (args) => createInboundMessageHandler(inboundCtx, args, nowSec * 1000),
+            fetchImpl: extra.fetchImpl,
+            nowMs: nowSec * 1000,
+          }),
+      });
+
+    // Rejects unsigned (400), invalid signature (401), and oversized payload (413)
+    expect((await wireWebhook(makeSignedWebhookReq({}, { omitHeaders: true }))).status).toBe(400);
+    expect((await wireWebhook(makeSignedWebhookReq({}, { badSig: true }))).status).toBe(401);
+    expect((await wireWebhook(makeSignedWebhookReq("x".repeat(600 * 1024)))).status).toBe(413);
+
+    // Non-inbound event -> 200 ignored
+    const deliveredRes = await wireWebhook(
+      makeSignedWebhookReq({ type: "email.delivered", data: { email_id: "e_out_1" } })
+    );
+    expect(deliveredRes.status).toBe(200);
+    expect((await deliveredRes.json()).ignored).toBe(true);
+
+    // Unmatched domain (e.g. another app on same Resend account) -> 200 with ZERO Resend Receiving API calls
+    let apiCalls = 0;
+    const unmatchedRes = await wireWebhook(
+      makeSignedWebhookReq({
+        type: "email.received",
+        data: { email_id: "e_other_app", from: "a@b.com", to: ["hi@uncap.us"], subject: "Other" },
+      }),
+      {
+        fetchImpl: async () => {
+          apiCalls += 1;
+          throw new Error("Should not fetch Receiving API for unmatched domain");
+        },
+      }
+    );
+    expect(unmatchedRes.status).toBe(200);
+    expect((await unmatchedRes.json()).reason).toBe("no_matching_mailbox");
+    expect(apiCalls).toBe(0);
+
+    // Matched domain without inline body + missing RESEND_API_KEY -> fails closed 503 (never stores empty body!)
+    const missingKeyRes = await wireWebhook(
+      makeSignedWebhookReq({
+        type: "email.received",
+        data: { email_id: "e_live_1", from: "Customer <customer@partner.test>", to: ["support@workspace.test"], subject: "Re: Outbound thread" },
+      }),
+      { resendApiKey: undefined }
+    );
+    expect(missingKeyRes.status).toBe(503);
+
+    // Matched domain + Receiving API 401/500 -> fails closed 502 so Svix retries
+    for (const errStatus of [401, 403, 500]) {
+      const errRes = await wireWebhook(
+        makeSignedWebhookReq({
+          type: "email.received",
+          data: { email_id: "e_live_1", from: "customer@partner.test", to: ["support@workspace.test"], subject: "Hi" },
+        }),
+        { fetchImpl: async () => new Response("err", { status: errStatus }) }
+      );
+      expect(errRes.status).toBe(502);
+    }
+
+    // Matched domain + valid Resend Receiving API hydration -> ingests, threads via In-Reply-To, increments counters/stats
+    const okFetch = async (url, init) => {
+      expect(String(url)).toBe("https://api.resend.com/emails/receiving/e_live_1");
+      expect(init.redirect).toBe("error");
+      return new Response(
+        JSON.stringify({
+          id: "e_live_1",
+          from: "Customer <customer@partner.test>",
+          to: ["support@workspace.test"],
+          cc: ["unknown@workspace.test"],
+          reply_to: ["reply@partner.test"],
+          subject: "Re: Outbound thread",
+          message_id: "<reply-1@partner.test>",
+          created_at: "2026-12-14T05:00:00.000Z",
+          text: "Thanks for helping!",
+          html: "<p>Thanks for helping!</p>",
+          headers: {
+            "In-Reply-To": "<sent-out_1@workspace.test>",
+            "Authentication-Results": "mx.resend.com; spf=pass; dkim=pass",
+          },
+          attachments: [
+            { id: "att_1", filename: "shot.png", content_type: "image/png", size: 2048 },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+
+    const liveRes1 = await wireWebhook(
+      makeSignedWebhookReq({
+        type: "email.received",
+        data: {
+          email_id: "e_live_1",
+          from: "Customer <customer@partner.test>",
+          to: ["support@workspace.test"],
+          cc: ["unknown@workspace.test"],
+          subject: "Re: Outbound thread",
+        },
+      }),
+      { fetchImpl: okFetch }
+    );
+    expect(liveRes1.status).toBe(200);
+    const liveBody1 = await liveRes1.json();
+    expect(liveBody1.ingested).toBe(2); // mb_support + mb_inbox (catch-all)
+    expect(liveBody1.deduplicated).toBe(0);
+    expect((await inboundCtx.db.get("mc_support")).unreadInbox).toBe(1);
+    expect((await inboundCtx.db.get("mc_inbox")).unreadInbox).toBe(1);
+
+    const supportMsgs = inboundCtx.tables
+      .get("messages")
+      .filter((m) => m.mailboxId === "mb_support" && !m.isSent);
+    expect(supportMsgs).toHaveLength(1);
+    expect(supportMsgs[0].providerMessageId).toBe("resend:e_live_1");
+    expect(supportMsgs[0].threadId).toBe("thread_out_1"); // Threaded onto outbound sent message!
+    expect(supportMsgs[0].spfResult).toBe("pass");
+    expect(supportMsgs[0].dkimResult).toBe("pass");
+    expect(supportMsgs[0].attachments).toEqual([
+      { filename: "shot.png", contentType: "image/png", size: 2048 },
+    ]);
+
+    // Exact replay with same email_id is 100% idempotent (zero duplicate rows, zero counter/stat drift!)
+    const liveRes2 = await wireWebhook(
+      makeSignedWebhookReq(
+        {
+          type: "email.received",
+          data: {
+            email_id: "e_live_1",
+            from: "Customer <customer@partner.test>",
+            to: ["support@workspace.test"],
+            cc: ["unknown@workspace.test"],
+            subject: "Re: Outbound thread",
+          },
+        },
+        { svixId: "msg_svix_retry_2" }
+      ),
+      { fetchImpl: okFetch }
+    );
+    expect(liveRes2.status).toBe(200);
+    const liveBody2 = await liveRes2.json();
+    expect(liveBody2.ingested).toBe(0);
+    expect(liveBody2.deduplicated).toBe(2);
+    expect((await inboundCtx.db.get("mc_support")).unreadInbox).toBe(1);
+    expect((await inboundCtx.db.get("mc_inbox")).unreadInbox).toBe(1);
+
+    // 5. Spam inbound ingestion + getDomainSecuritySummaryHandler (ownership, dkimPrivateKey stripped, body-free spam list)
+    await createInboundMessageHandler(
+      inboundCtx,
+      {
+        domainId: "dom_active",
+        mailboxId: "mb_inbox",
+        messageId: "<spam-1@bad.test>",
+        providerMessageId: "resend:e_spam_1",
+        from: { address: "phish@bad.test" },
+        to: [{ address: "inbox@workspace.test" }],
+        subject: "Urgent password reset",
+        bodyText: "SECRET BODY SHOULD NOT APPEAR IN SECURITY SUMMARY",
+        attachments: [],
+        date: nowSec * 1000,
+        isSpam: false,
+        spamScore: 0.92, // >= 0.7 threshold -> marked isSpam=true
+        spamReason: "Suspected phishing",
+        spfResult: "fail",
+        authHeaders: "RAW_HEADER",
+      },
+      nowSec * 1000
+    );
+
+    const secSummary = await getDomainSecuritySummaryHandler(inboundCtx, {
+      domainId: "dom_active",
+    });
+    expect(secSummary).not.toBeNull();
+    expect("dkimPrivateKey" in secSummary.domain).toBe(false);
+    expect(secSummary.recentBlocked).toHaveLength(1);
+    expect(secSummary.recentBlocked[0].subject).toBe("Urgent password reset");
+    expect("bodyText" in secSummary.recentBlocked[0]).toBe(false);
+    expect("authHeaders" in secSummary.recentBlocked[0]).toBe(false);
+    // Cross-tenant security query returns null uniformly
+    inboundCtx.auth.getUserIdentity = async () => ({ subject: "clerk_other" });
+    expect(
+      await getDomainSecuritySummaryHandler(inboundCtx, { domainId: "dom_active" })
+    ).toBeNull();
+
+    // TOCTOU: deleted mailbox in createInboundMessageHandler skips cleanly without creating orphan rows
+    await inboundCtx.db.delete("mb_inbox");
+    const orphanRes = await createInboundMessageHandler(
+      inboundCtx,
+      {
+        domainId: "dom_active",
+        mailboxId: "mb_inbox",
+        messageId: "<after-del@bad.test>",
+        providerMessageId: "resend:e_after_del",
+        from: { address: "a@partner.test" },
+        to: [{ address: "inbox@workspace.test" }],
+        subject: "Late mail",
+        attachments: [],
+        date: nowSec * 1000,
+        isSpam: false,
+      },
+      nowSec * 1000
+    );
+    expect(orphanRes).toEqual({ messageId: null, deduplicated: false, skipped: true });
   });
 });

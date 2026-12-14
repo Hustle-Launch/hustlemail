@@ -1,14 +1,16 @@
 /**
  * Accessible message list component for displaying email message summaries.
- * Uses sibling `<Link>` + action controls (zero nested interactive elements),
- * render-time focusedIndex clamping, mobile-visible touch targets, readonly gating,
- * and Sent-folder recipient formatting.
+ * - Sibling `<Link>` + action controls (zero nested interactive elements, preserves Cmd/Ctrl+Click).
+ * - `j`/`k` moves real DOM focus & scrolls the active row `<Link>` into view so native Enter
+ *   opens the highlighted row and screen readers announce unread/subject state.
+ * - Persistent starred indicator on desktop rows, readonly mailboxes, and search results.
+ * - Spam-folder "Not spam" rescue action, Sent/Spam archive guards, and AA dark-surface badge contrast.
  * @module components/mail/message-list
  */
 
 "use client";
 
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
 import {
   Star,
@@ -17,6 +19,7 @@ import {
   Archive,
   ArchiveRestore,
   RotateCcw,
+  ShieldCheck,
   Trash,
   Mail,
   MailOpen,
@@ -53,6 +56,7 @@ export interface MessageListItem {
   isArchived?: boolean;
   isTrashed?: boolean;
   isSent?: boolean;
+  isSpam?: boolean;
   labels: string[];
   attachments: { filename: string }[];
 }
@@ -73,6 +77,7 @@ export interface MessageListProps {
   onStar?: (id: string) => void;
   onArchive?: (id: string) => void;
   onUnarchive?: (id: string) => void;
+  onNotSpam?: (id: string) => void;
   onTrash?: (id: string) => void;
   onRestore?: (id: string) => void;
   onDeletePermanent?: (id: string) => void;
@@ -82,12 +87,10 @@ export interface MessageListProps {
 }
 
 const labelColors: Record<string, string> = {
-  work: "bg-blue-500/20 text-blue-500 dark:text-blue-400 border-blue-500/30",
-  personal:
-    "bg-green-500/20 text-green-600 dark:text-green-400 border-green-500/30",
-  important: "bg-red-500/20 text-red-600 dark:text-red-400 border-red-500/30",
-  updates:
-    "bg-yellow-500/20 text-yellow-600 dark:text-yellow-400 border-yellow-500/30",
+  work: "bg-blue-500/20 text-blue-300 border-blue-500/40",
+  personal: "bg-green-500/20 text-green-300 border-green-500/40",
+  important: "bg-red-500/20 text-red-300 border-red-500/40",
+  updates: "bg-yellow-500/20 text-yellow-300 border-yellow-500/40",
 };
 
 function getRowDisplayName(
@@ -104,7 +107,9 @@ function getRowDisplayName(
     };
   }
   const senderName =
-    message.from.name || message.from.address.split("@")[0] || message.from.address;
+    message.from.name ||
+    message.from.address.split("@")[0] ||
+    message.from.address;
   return { label: senderName, avatarSource: senderName };
 }
 
@@ -124,6 +129,7 @@ export function MessageList({
   onStar,
   onArchive,
   onUnarchive,
+  onNotSpam,
   onTrash,
   onRestore,
   onDeletePermanent,
@@ -132,6 +138,7 @@ export function MessageList({
   onSearch,
 }: MessageListProps) {
   const [focusedIndex, setFocusedIndex] = useState(0);
+  const linkRefs = useRef<Map<string, HTMLAnchorElement>>(new Map());
 
   useEffect(() => {
     setFocusedIndex(0);
@@ -142,15 +149,31 @@ export function MessageList({
       ? -1
       : Math.min(Math.max(0, focusedIndex), messages.length - 1);
 
+  const focusRowAtIndex = useCallback(
+    (nextIndex: number) => {
+      setFocusedIndex(nextIndex);
+      const target = messages[nextIndex];
+      if (!target) return;
+      const el = linkRefs.current.get(target._id);
+      if (el) {
+        el.focus();
+        el.scrollIntoView({ block: "nearest" });
+      }
+    },
+    [messages]
+  );
+
   const handleNavigateUp = useCallback(() => {
-    setFocusedIndex((i) => Math.max(0, Math.min(i, messages.length - 1) - 1));
-  }, [messages.length]);
+    if (messages.length === 0) return;
+    const base = Math.min(Math.max(0, focusedIndex), messages.length - 1);
+    focusRowAtIndex(Math.max(0, base - 1));
+  }, [focusedIndex, messages.length, focusRowAtIndex]);
 
   const handleNavigateDown = useCallback(() => {
-    setFocusedIndex((i) =>
-      messages.length === 0 ? 0 : Math.min(messages.length - 1, i + 1)
-    );
-  }, [messages.length]);
+    if (messages.length === 0) return;
+    const base = Math.min(Math.max(0, focusedIndex), messages.length - 1);
+    focusRowAtIndex(Math.min(messages.length - 1, base + 1));
+  }, [focusedIndex, messages.length, focusRowAtIndex]);
 
   const handleOpen = useCallback(() => {
     if (safeFocusedIndex >= 0 && messages[safeFocusedIndex]) {
@@ -161,7 +184,8 @@ export function MessageList({
   const handleArchiveShortcut = useCallback(() => {
     if (!canMutate || safeFocusedIndex < 0) return;
     const target = messages[safeFocusedIndex];
-    if (!target) return;
+    if (!target || target.isTrashed || target.isSent || target.isSpam) return;
+    if (folder === "sent" || folder === "spam" || folder === "trash") return;
     if (folder === "archive" || target.isArchived) {
       onUnarchive?.(target._id);
     } else {
@@ -199,14 +223,19 @@ export function MessageList({
     if (target) onMarkRead?.(target._id, !target.isRead);
   }, [canMutate, messages, safeFocusedIndex, onMarkRead]);
 
+  const allowArchiveShortcut =
+    canMutate &&
+    messages.length > 0 &&
+    folder !== "sent" &&
+    folder !== "spam" &&
+    folder !== "trash" &&
+    Boolean(onArchive || onUnarchive);
+
   useMailShortcuts({
     onNavigateUp: messages.length > 0 ? handleNavigateUp : undefined,
     onNavigateDown: messages.length > 0 ? handleNavigateDown : undefined,
     onOpen: messages.length > 0 && onSelect ? handleOpen : undefined,
-    onArchive:
-      canMutate && messages.length > 0 && (onArchive || onUnarchive)
-        ? handleArchiveShortcut
-        : undefined,
+    onArchive: allowArchiveShortcut ? handleArchiveShortcut : undefined,
     onStar:
       canMutate && messages.length > 0 && onStar
         ? handleStarShortcut
@@ -258,6 +287,8 @@ export function MessageList({
           mailboxId
         );
         const isTrashRow = folder === "trash" || Boolean(message.isTrashed);
+        const isSpamRow = folder === "spam" || Boolean(message.isSpam);
+        const isSentRow = folder === "sent" || Boolean(message.isSent);
         const isArchiveRow = folder === "archive" || Boolean(message.isArchived);
 
         return (
@@ -271,15 +302,21 @@ export function MessageList({
               isFocused && "ring-2 ring-inset ring-primary/40",
               isSelected && "selected"
             )}
-            onMouseEnter={() => setFocusedIndex(index)}
           >
-            {/* Primary navigation link (sibling to action buttons — never nested!) */}
+            {/* Primary navigation link (native <Link> preserves Cmd/Ctrl+Click; sibling to row actions) */}
             <Link
+              ref={(el) => {
+                if (el) {
+                  linkRefs.current.set(message._id, el);
+                } else {
+                  linkRefs.current.delete(message._id);
+                }
+              }}
               href={messageHref}
-              onClick={() => onSelect?.(message._id)}
               onFocus={() => setFocusedIndex(index)}
               className="flex flex-1 items-start gap-3 min-w-0 focus-visible:outline-none focus-visible:underline"
             >
+              {!message.isRead && <span className="sr-only">Unread: </span>}
               <Avatar
                 className={cn("shrink-0", isCompact ? "h-7 w-7" : "h-9 w-9")}
               >
@@ -315,10 +352,10 @@ export function MessageList({
                   <div className="flex-1" />
 
                   {message.attachments.length > 0 && (
-                    <Paperclip
-                      className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                      aria-label="Has attachments"
-                    />
+                    <span className="inline-flex items-center shrink-0 text-muted-foreground">
+                      <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="sr-only">Has attachments</span>
+                    </span>
                   )}
 
                   <span className="text-xs text-muted-foreground font-mono shrink-0">
@@ -345,193 +382,251 @@ export function MessageList({
               </div>
             </Link>
 
-            {/* Row actions: always visible on mobile touch, hover/focus-revealed on sm+ */}
-            {canMutate && (
-              <div className="flex items-center gap-1 shrink-0 pt-0.5 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
-                {onStar && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
+            {/* Star control / indicator kept outside hover-only opacity wrapper so starred rows stay visible */}
+            <div className="flex items-center gap-1 shrink-0 pt-0.5">
+              {canMutate && onStar ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className={cn(
+                        "h-7 w-7 transition-opacity",
+                        message.isStarred
+                          ? "opacity-100"
+                          : "sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                      )}
+                      aria-label={
+                        message.isStarred
+                          ? `Unstar ${subjectText}`
+                          : `Star ${subjectText}`
+                      }
+                      aria-pressed={message.isStarred}
+                      onClick={() => onStar(message._id)}
+                    >
+                      <Star
+                        className={cn(
+                          "h-4 w-4",
+                          message.isStarred
+                            ? "fill-yellow-400 text-yellow-400"
+                            : "text-muted-foreground"
+                        )}
+                        aria-hidden="true"
+                      />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {message.isStarred ? "Unstar" : "Star"}
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                message.isStarred && (
+                  <span
+                    className="inline-flex h-7 w-7 items-center justify-center"
+                    aria-label="Starred"
+                    role="img"
+                  >
+                    <Star
+                      className="h-4 w-4 fill-yellow-400 text-yellow-400"
+                      aria-hidden="true"
+                    />
+                  </span>
+                )
+              )}
+
+              {/* Hover/focus-revealed secondary row actions (always visible on mobile touch) */}
+              {canMutate && (
+                <div className="flex items-center gap-1 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
+                  {isTrashRow ? (
+                    onRestore && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            aria-label={`Restore ${subjectText}`}
+                            onClick={() => onRestore(message._id)}
+                          >
+                            <RotateCcw
+                              className="h-4 w-4 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Restore from Trash</TooltipContent>
+                      </Tooltip>
+                    )
+                  ) : isSpamRow ? (
+                    onNotSpam && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            aria-label={`Mark ${subjectText} as not spam`}
+                            onClick={() => onNotSpam(message._id)}
+                          >
+                            <ShieldCheck
+                              className="h-4 w-4 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Not spam</TooltipContent>
+                      </Tooltip>
+                    )
+                  ) : isSentRow ? null : isArchiveRow ? (
+                    onUnarchive && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            aria-label={`Move ${subjectText} to Inbox`}
+                            onClick={() => onUnarchive(message._id)}
+                          >
+                            <ArchiveRestore
+                              className="h-4 w-4 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Move to Inbox</TooltipContent>
+                      </Tooltip>
+                    )
+                  ) : (
+                    onArchive && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            aria-label={`Archive ${subjectText}`}
+                            onClick={() => onArchive(message._id)}
+                          >
+                            <Archive
+                              className="h-4 w-4 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Archive</TooltipContent>
+                      </Tooltip>
+                    )
+                  )}
+
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7"
-                        aria-label={
-                          message.isStarred
-                            ? `Unstar ${subjectText}`
-                            : `Star ${subjectText}`
-                        }
-                        aria-pressed={message.isStarred}
-                        onClick={() => onStar(message._id)}
+                        aria-label={`More actions for ${subjectText}`}
                       >
-                        <Star
-                          className={cn(
-                            "h-4 w-4",
-                            message.isStarred
-                              ? "fill-yellow-400 text-yellow-400"
-                              : "text-muted-foreground"
-                          )}
+                        <MoreHorizontal
+                          className="h-4 w-4 text-muted-foreground"
                           aria-hidden="true"
                         />
                       </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {message.isStarred ? "Unstar" : "Star"}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-
-                {isTrashRow ? (
-                  onRestore && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          aria-label={`Restore ${subjectText}`}
-                          onClick={() => onRestore(message._id)}
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {onMarkRead && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            onMarkRead(message._id, !message.isRead)
+                          }
                         >
-                          <RotateCcw
-                            className="h-4 w-4 text-muted-foreground"
+                          {message.isRead ? (
+                            <>
+                              <Mail
+                                className="mr-2 h-4 w-4"
+                                aria-hidden="true"
+                              />
+                              Mark as unread
+                            </>
+                          ) : (
+                            <>
+                              <MailOpen
+                                className="mr-2 h-4 w-4"
+                                aria-hidden="true"
+                              />
+                              Mark as read
+                            </>
+                          )}
+                        </DropdownMenuItem>
+                      )}
+                      {isSpamRow && onNotSpam && (
+                        <DropdownMenuItem
+                          onSelect={() => onNotSpam(message._id)}
+                        >
+                          <ShieldCheck
+                            className="mr-2 h-4 w-4"
                             aria-hidden="true"
                           />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Restore from Trash</TooltipContent>
-                    </Tooltip>
-                  )
-                ) : isArchiveRow ? (
-                  onUnarchive && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          aria-label={`Move ${subjectText} to Inbox`}
-                          onClick={() => onUnarchive(message._id)}
-                        >
-                          <ArchiveRestore
-                            className="h-4 w-4 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Move to Inbox</TooltipContent>
-                    </Tooltip>
-                  )
-                ) : (
-                  onArchive && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          aria-label={`Archive ${subjectText}`}
-                          onClick={() => onArchive(message._id)}
-                        >
-                          <Archive
-                            className="h-4 w-4 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Archive</TooltipContent>
-                    </Tooltip>
-                  )
-                )}
-
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7"
-                      aria-label={`More actions for ${subjectText}`}
-                    >
-                      <MoreHorizontal
-                        className="h-4 w-4 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {onMarkRead && (
-                      <DropdownMenuItem
-                        onSelect={() => onMarkRead(message._id, !message.isRead)}
-                      >
-                        {message.isRead ? (
-                          <>
-                            <Mail className="mr-2 h-4 w-4" aria-hidden="true" />
-                            Mark as unread
-                          </>
-                        ) : (
-                          <>
-                            <MailOpen
-                              className="mr-2 h-4 w-4"
-                              aria-hidden="true"
-                            />
-                            Mark as read
-                          </>
-                        )}
-                      </DropdownMenuItem>
-                    )}
-                    {isTrashRow ? (
-                      <>
-                        {onRestore && (
-                          <DropdownMenuItem
-                            onSelect={() => onRestore(message._id)}
-                          >
-                            <RotateCcw
-                              className="mr-2 h-4 w-4"
-                              aria-hidden="true"
-                            />
-                            Restore from Trash
-                          </DropdownMenuItem>
-                        )}
-                        {onDeletePermanent && (
+                          Not spam
+                        </DropdownMenuItem>
+                      )}
+                      {isTrashRow ? (
+                        <>
+                          {onRestore && (
+                            <DropdownMenuItem
+                              onSelect={() => onRestore(message._id)}
+                            >
+                              <RotateCcw
+                                className="mr-2 h-4 w-4"
+                                aria-hidden="true"
+                              />
+                              Restore from Trash
+                            </DropdownMenuItem>
+                          )}
+                          {onDeletePermanent && (
+                            <>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                onSelect={() => onDeletePermanent(message._id)}
+                                className="text-destructive focus:text-destructive"
+                              >
+                                <Trash
+                                  className="mr-2 h-4 w-4"
+                                  aria-hidden="true"
+                                />
+                                Delete permanently
+                              </DropdownMenuItem>
+                            </>
+                          )}
+                        </>
+                      ) : (
+                        onTrash && (
                           <>
                             <DropdownMenuSeparator />
                             <DropdownMenuItem
-                              onSelect={() => onDeletePermanent(message._id)}
+                              onSelect={() => onTrash(message._id)}
                               className="text-destructive focus:text-destructive"
                             >
                               <Trash
                                 className="mr-2 h-4 w-4"
                                 aria-hidden="true"
                               />
-                              Delete permanently
+                              Move to Trash
                             </DropdownMenuItem>
                           </>
-                        )}
-                      </>
-                    ) : (
-                      onTrash && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onSelect={() => onTrash(message._id)}
-                            className="text-destructive focus:text-destructive"
-                          >
-                            <Trash
-                              className="mr-2 h-4 w-4"
-                              aria-hidden="true"
-                            />
-                            Move to Trash
-                          </DropdownMenuItem>
-                        </>
-                      )
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            )}
+                        )
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              )}
+            </div>
           </div>
         );
       })}

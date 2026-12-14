@@ -55,6 +55,7 @@ import {
   mutationsArchiveMessageRef,
   mutationsDeleteMessageRef,
   mutationsMarkAsReadRef,
+  mutationsMarkAsSpamRef,
   mutationsRestoreMessageRef,
   mutationsToggleStarRef,
   mutationsTrashMessageRef,
@@ -68,8 +69,10 @@ import { buildMailRouteHref, getMailboxEmailAddress } from "@/lib/mail";
 
 type InboxClientFilter = "all" | "unread" | "starred" | "attachments";
 
+type SupportedFolderView = Exclude<MailFolder, "unread">;
+
 const FOLDER_META: Record<
-  Exclude<MailFolder, "unread" | "spam">,
+  SupportedFolderView,
   {
     title: string;
     path: string;
@@ -105,6 +108,13 @@ const FOLDER_META: Record<
     emptyDescription:
       "Messages you archive from your inbox will be stored here.",
   },
+  spam: {
+    title: "Spam",
+    path: "/mail/spam",
+    emptyTitle: "Spam folder is empty",
+    emptyDescription:
+      "Messages flagged as spam appear here. You can rescue false positives with Not spam or move them to Trash.",
+  },
   trash: {
     title: "Trash",
     path: "/mail/trash",
@@ -117,7 +127,7 @@ const FOLDER_META: Record<
 function MailFolderLiveInner({
   folder,
 }: {
-  folder: Exclude<MailFolder, "unread" | "spam">;
+  folder: SupportedFolderView;
 }) {
   const router = useRouter();
   const {
@@ -174,6 +184,7 @@ function MailFolderLiveInner({
   const trashMutation = useMutation(mutationsTrashMessageRef);
   const restoreMutation = useMutation(mutationsRestoreMessageRef);
   const deleteMutation = useMutation(mutationsDeleteMessageRef);
+  const markAsSpamMutation = useMutation(mutationsMarkAsSpamRef);
 
   const visibleMessages = useMemo(() => {
     const list = messages ?? [];
@@ -298,6 +309,19 @@ function MailFolderLiveInner({
     [runRowMutation, markAsReadMutation]
   );
 
+  const handleNotSpam = useCallback(
+    (id: string) => {
+      void runRowMutation(
+        id,
+        "not-spam",
+        () => markAsSpamMutation({ messageId: id, isSpam: false }),
+        "Marked message as not spam and moved to Inbox.",
+        "Could not mark message as not spam. Please try again."
+      );
+    },
+    [runRowMutation, markAsSpamMutation]
+  );
+
   const handleRequestPermanentDelete = useCallback(
     (id: string) => {
       const target = (messages ?? []).find((m) => m._id === id) ?? null;
@@ -364,12 +388,19 @@ function MailFolderLiveInner({
   const canMutate = !isSelectedReadonly;
   const mailboxAddr = getMailboxEmailAddress(selectedMailbox);
 
+  const inboxCapped = unreadCounts.inboxCapped ?? unreadCounts.capped;
+  const spamCapped = unreadCounts.spamCapped ?? false;
+
   const subtitle =
     folder === "inbox"
       ? unreadCounts.inbox > 0
-        ? `${unreadCounts.capped ? `${unreadCounts.inbox}+` : unreadCounts.inbox} unread · ${mailboxAddr}`
+        ? `${inboxCapped ? `${unreadCounts.inbox}+` : unreadCounts.inbox} unread · ${mailboxAddr}`
         : `All caught up · ${mailboxAddr}`
-      : mailboxAddr;
+      : folder === "spam"
+        ? unreadCounts.spam > 0
+          ? `${spamCapped ? `${unreadCounts.spam}+` : unreadCounts.spam} unread spam · ${mailboxAddr}`
+          : mailboxAddr
+        : mailboxAddr;
 
   const emptyAction =
     folder === "sent" && canCompose ? (
@@ -499,12 +530,15 @@ function MailFolderLiveInner({
         <span>
           <kbd className="kbd">J</kbd>/<kbd className="kbd">K</kbd> navigate
         </span>
-        {canMutate && folder !== "trash" && (
-          <span>
-            <kbd className="kbd">E</kbd>{" "}
-            {folder === "archive" ? "move to inbox" : "archive"}
-          </span>
-        )}
+        {canMutate &&
+          folder !== "trash" &&
+          folder !== "sent" &&
+          folder !== "spam" && (
+            <span>
+              <kbd className="kbd">E</kbd>{" "}
+              {folder === "archive" ? "move to inbox" : "archive"}
+            </span>
+          )}
         {canMutate && (
           <span>
             <kbd className="kbd">S</kbd> star
@@ -573,12 +607,24 @@ function MailFolderLiveInner({
               onSelect={handleSelect}
               onStar={canMutate ? handleStar : undefined}
               onArchive={
-                canMutate && folder !== "archive" && folder !== "trash"
+                canMutate &&
+                folder !== "archive" &&
+                folder !== "trash" &&
+                folder !== "sent" &&
+                folder !== "spam"
                   ? handleArchive
                   : undefined
               }
               onUnarchive={
-                canMutate && folder !== "trash" ? handleUnarchive : undefined
+                canMutate &&
+                folder !== "trash" &&
+                folder !== "sent" &&
+                folder !== "spam"
+                  ? handleUnarchive
+                  : undefined
+              }
+              onNotSpam={
+                canMutate && folder === "spam" ? handleNotSpam : undefined
               }
               onTrash={
                 canMutate && folder !== "trash" ? handleTrash : undefined
@@ -617,6 +663,18 @@ function MailFolderLiveInner({
                 >
                   Load more messages (up to 100)
                 </Button>
+              </div>
+            )}
+
+            {messages.length >= 100 && limit >= 100 && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5 px-4 py-3 border-t text-xs text-muted-foreground">
+                <span>Showing the 100 most recent messages.</span>
+                <Link
+                  href={buildMailRouteHref("/mail/search", selectedMailboxId)}
+                  className="underline font-medium text-foreground hover:text-primary"
+                >
+                  Use Search to find older mail
+                </Link>
               </div>
             )}
           </>
@@ -692,7 +750,7 @@ function MailFolderLiveInner({
 export function MailFolderView({
   folder,
 }: {
-  folder: Exclude<MailFolder, "unread" | "spam">;
+  folder: SupportedFolderView;
 }) {
   const { convexEnabled, selectedMailboxId } = useMailWorkspace();
 

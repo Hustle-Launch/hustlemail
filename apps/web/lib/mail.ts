@@ -103,15 +103,35 @@ const STRIP_SUBTREE_TAGS = new Set([
   "audio",
   "canvas",
   "portal",
+  "noembed",
+  "noframes",
+  "plaintext",
 ]);
 
-const NAMED_ENTITIES: Record<string, string> = {
+/** Non-nesting HTML5 rawtext/RCDATA tags whose inner tokens must not increment skipDepth. */
+const NON_NESTING_SKIP_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "xmp",
+  "iframe",
+  "noembed",
+  "noframes",
+  "plaintext",
+]);
+
+const LEGACY_NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
   lt: "<",
   gt: ">",
   quot: '"',
-  apos: "'",
   nbsp: " ",
+};
+
+const STRICT_NAMED_ENTITIES: Record<string, string> = {
+  ...LEGACY_NAMED_ENTITIES,
+  apos: "'",
   colon: ":",
   tab: "\t",
   newline: "\n",
@@ -128,8 +148,16 @@ export function escapeHtml(raw: string): string {
 
 function decodeHtmlEntities(raw: string): string {
   return raw.replace(
-    /&(?:#x([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z]{2,16}));?/g,
-    (match, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
+    /&(?:#x([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z]{2,16}))(;?)/g,
+    (
+      match,
+      hex: string | undefined,
+      dec: string | undefined,
+      name: string | undefined,
+      semi: string,
+      offset: number,
+      full: string
+    ) => {
       if (hex) {
         const cp = Number.parseInt(hex, 16);
         if (Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff) {
@@ -154,7 +182,18 @@ function decodeHtmlEntities(raw: string): string {
       }
       if (name) {
         const key = name.toLowerCase();
-        if (key in NAMED_ENTITIES) return NAMED_ENTITIES[key];
+        if (semi === ";") {
+          if (key in STRICT_NAMED_ENTITIES) return STRICT_NAMED_ENTITIES[key];
+          return match;
+        }
+        // Without a trailing semicolon, decode ONLY HTML5 legacy named character references
+        // and never when immediately followed by `=` or alphanumeric (protects URL query params).
+        if (key in LEGACY_NAMED_ENTITIES) {
+          const nextChar = full[offset + match.length] ?? "";
+          if (!nextChar || !/[a-zA-Z0-9=]/.test(nextChar)) {
+            return LEGACY_NAMED_ENTITIES[key];
+          }
+        }
       }
       return match;
     }
@@ -163,10 +202,11 @@ function decodeHtmlEntities(raw: string): string {
 
 function normalizeAndValidateUrl(
   raw: string,
-  allowedProtocols: ReadonlySet<string>
+  allowedProtocols: ReadonlySet<string>,
+  options: { decodeEntities?: boolean } = {}
 ): string | null {
   if (typeof raw !== "string") return null;
-  const decoded = decodeHtmlEntities(raw);
+  const decoded = options.decodeEntities ? decodeHtmlEntities(raw) : raw;
   // Strip ASCII control chars and leading/trailing whitespace before URL parsing
   const cleaned = decoded.replace(/[\u0000-\u001f\u007f]+/g, "").trim();
   if (!cleaned || cleaned.startsWith("//")) return null;
@@ -207,9 +247,59 @@ export function isSafeMailHref(raw: string | undefined | null): boolean {
   return normalizeAndValidateUrl(raw, MAIL_HREF_PROTOCOLS) !== null;
 }
 
-export function toSafeMailHref(raw: string | undefined | null): string | null {
+export function toSafeMailHref(
+  raw: string | undefined | null,
+  options?: { decodeEntities?: boolean }
+): string | null {
   if (!raw) return null;
-  return normalizeAndValidateUrl(raw, MAIL_HREF_PROTOCOLS);
+  return normalizeAndValidateUrl(raw, MAIL_HREF_PROTOCOLS, options);
+}
+
+const OUTBOUND_HEADER_ID_RE = /^[\x21-\x7e]{1,998}$/;
+
+/**
+ * Validates and normalizes an RFC 5322 Message-ID header value for `In-Reply-To`/`References`
+ * prior to outbound dispatch so malformed inbound IDs never cause post-delivery save failures.
+ */
+export function sanitizeOutboundHeaderMessageId(
+  raw: string | undefined | null
+): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !OUTBOUND_HEADER_ID_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+export function buildOutboundReferences(
+  existingReferences: readonly string[] | undefined,
+  inReplyTo: string | undefined
+): string[] | undefined {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of existingReferences ?? []) {
+    const clean = sanitizeOutboundHeaderMessageId(raw);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  const cleanReply = sanitizeOutboundHeaderMessageId(inReplyTo);
+  if (cleanReply && !seen.has(cleanReply)) {
+    seen.add(cleanReply);
+    out.push(cleanReply);
+  }
+  if (out.length === 0) return undefined;
+  const trimmed = out.slice(-20);
+  // Keep total joined header safely within 4096 chars
+  let total = 0;
+  const bounded: string[] = [];
+  for (let i = trimmed.length - 1; i >= 0; i--) {
+    const nextLen = trimmed[i].length + (bounded.length > 0 ? 1 : 0);
+    if (total + nextLen > 4096) break;
+    total += nextLen;
+    bounded.unshift(trimmed[i]);
+  }
+  return bounded.length > 0 ? bounded : undefined;
 }
 
 function serializeDomNode(node: Node): string {
@@ -381,7 +471,7 @@ function sanitizeEmailHtmlWithTokenizer(html: string): string {
             skipTag = null;
             skipDepth = 0;
           }
-        } else if (!selfClosing) {
+        } else if (!selfClosing && !NON_NESTING_SKIP_TAGS.has(skipTag)) {
           skipDepth++;
         }
       }
@@ -423,7 +513,7 @@ function sanitizeEmailHtmlWithTokenizer(html: string): string {
     }
 
     if (rawTag === "a") {
-      const safeHref = toSafeMailHref(hrefValue);
+      const safeHref = toSafeMailHref(hrefValue, { decodeEntities: true });
       if (safeHref) {
         out += `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer nofollow">`;
         if (!selfClosing) {

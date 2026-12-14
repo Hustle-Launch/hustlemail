@@ -84,13 +84,15 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
     useState(false);
   const deletingRef = useRef(false);
 
-  // Auto-mark unread message read ONCE on open, ONLY when user has writable role
+  // Auto-mark unread message read ONCE on first visit (ONLY for writable roles).
+  // Always record message._id on initial visit (even when already read) so clicking
+  // "Mark as unread" is never reverted by a reactive re-render before navigation completes.
   useEffect(() => {
-    if (!message || message.isRead) return;
-    if (message.mailboxRole === "readonly") return;
+    if (!message) return;
     if (autoMarkedReadIdsRef.current.has(message._id)) return;
-
     autoMarkedReadIdsRef.current.add(message._id);
+    if (message.isRead || message.mailboxRole === "readonly") return;
+
     void markAsReadMutation({ messageId: message._id, isRead: true }).catch(
       () => {
         // Non-blocking: ignore transient auto-read error without looping
@@ -101,11 +103,13 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
   const effectiveMailboxId = message?.mailboxId ?? selectedMailboxId;
   const backFolderPath = message?.isTrashed
     ? "/mail/trash"
-    : message?.isArchived
-      ? "/mail/archive"
-      : message?.isSent
-        ? "/mail/sent"
-        : "/mail/inbox";
+    : message?.isSpam
+      ? "/mail/spam"
+      : message?.isArchived
+        ? "/mail/archive"
+        : message?.isSent
+          ? "/mail/sent"
+          : "/mail/inbox";
   const backHref = buildMailRouteHref(backFolderPath, effectiveMailboxId);
 
   const runAction = useCallback(
@@ -160,10 +164,14 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
     }
   };
 
+  const showDeleteRedirectSkeleton =
+    isRedirectingAfterDelete && (!message || !deleteDialogOpen);
+
   if (
     isAuthLoading ||
     (isAuthenticated && Boolean(messageId) && message === undefined) ||
-    isRedirectingAfterDelete
+    showDeleteRedirectSkeleton ||
+    (isDeleting && !message)
   ) {
     return (
       <div className="flex flex-col h-full">
@@ -258,7 +266,7 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
           backHref={backHref}
           canMutate={canMutate}
           canReply={canReply}
-          isBusy={isBusy}
+          isBusy={isBusy || isDeleting || isRedirectingAfterDelete}
           onStar={() =>
             void runAction(
               () => toggleStarMutation({ messageId: message._id }),
@@ -277,9 +285,14 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
           onUnarchive={() =>
             void runAction(
               () => unarchiveMutation({ messageId: message._id }),
-              "Moved message back to Inbox.",
+              message.isSent
+                ? "Moved message back to Sent."
+                : "Moved message back to Inbox.",
               "Could not unarchive message.",
-              buildMailRouteHref("/mail/inbox", message.mailboxId)
+              buildMailRouteHref(
+                message.isSent ? "/mail/sent" : "/mail/inbox",
+                message.mailboxId
+              )
             )
           }
           onTrash={() =>
@@ -287,7 +300,7 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
               () => trashMutation({ messageId: message._id }),
               "Moved message to Trash.",
               "Could not move message to Trash.",
-              buildMailRouteHref("/mail/inbox", message.mailboxId)
+              backHref
             )
           }
           onRestore={() =>
@@ -296,11 +309,13 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
               "Restored message from Trash.",
               "Could not restore message.",
               buildMailRouteHref(
-                message.isArchived
-                  ? "/mail/archive"
-                  : message.isSent
-                    ? "/mail/sent"
-                    : "/mail/inbox",
+                message.isSpam
+                  ? "/mail/spam"
+                  : message.isArchived
+                    ? "/mail/archive"
+                    : message.isSent
+                      ? "/mail/sent"
+                      : "/mail/inbox",
                 message.mailboxId
               )
             )
@@ -309,14 +324,15 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
             setDeleteError(null);
             setDeleteDialogOpen(true);
           }}
-          onMarkUnread={() =>
+          onMarkUnread={() => {
+            autoMarkedReadIdsRef.current.add(message._id);
             void runAction(
               () => markAsReadMutation({ messageId: message._id, isRead: false }),
               "Marked message as unread.",
               "Could not mark message as unread.",
               backHref
-            )
-          }
+            );
+          }}
           onToggleSpam={() =>
             void runAction(
               () =>
@@ -326,7 +342,10 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
                 }),
               message.isSpam ? "Marked as not spam." : "Marked as spam.",
               "Could not update spam status.",
-              buildMailRouteHref("/mail/inbox", message.mailboxId)
+              buildMailRouteHref(
+                message.isSpam ? "/mail/inbox" : "/mail/spam",
+                message.mailboxId
+              )
             )
           }
           onReply={() =>

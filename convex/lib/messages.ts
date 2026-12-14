@@ -1,24 +1,39 @@
 /**
- * Shared bounded message query helpers used by both convex/queries.ts and convex/messages.ts.
- * Zero .collect() calls; all folder reads use zero-filter composite indexes and return
- * lightweight summaries without bodyHtml/bodyText.
+ * Shared bounded message query & mutation helpers used by `convex/queries.ts`,
+ * `convex/mutations.ts`, and `convex/messages.ts`.
+ * Zero `.collect()` calls; all folder/search reads use zero-filter indexes,
+ * enforce folder state mutual-exclusivity, strip `authHeaders` on public reads,
+ * enforce HMAC delivery receipts on Sent recording, and guarantee idempotent
+ * provider-scoped inbound ingestion.
  */
 
 import { PaginationOptions } from "convex/server";
 import { MutationCtx, QueryCtx } from "../_generated/server";
-import { Id } from "../_generated/dataModel";
+import { Doc, Id } from "../_generated/dataModel";
 import { requireMailboxAccess, requireMessageAccess } from "./auth";
 import {
   DEFAULT_MESSAGES_PAGE,
   DEFAULT_SEARCH_PAGE,
+  MAX_AUTH_HEADERS_BYTES,
+  MAX_INBOUND_ATTACHMENTS,
+  MAX_MESSAGE_BODY_BYTES,
   MAX_MESSAGES_PAGE,
   MAX_SEARCH_PAGE,
+  MAX_THREAD_BODY_BYTES,
   MAX_THREAD_MESSAGES,
   clampLimit,
+  stripAuthHeaders,
   toMessageSummary,
+  truncateUtf8Safe,
+  utf8ByteLength,
 } from "./limits";
 import { isValidEmailAddress } from "./mailboxes";
 import {
+  resolveSentReceiptSecret,
+  verifySentDeliveryReceipt,
+} from "./sent_receipt";
+import {
+  applyDailySpamDelta,
   applyMessageCounterDelta,
   readSingleMailboxUnreadCounts,
   recordDailyMessageStat,
@@ -34,6 +49,8 @@ export type MessageFolder =
   | "archived"
   | "trash"
   | "spam";
+
+export type SearchFolderFilter = "exclude" | "only" | "all";
 
 function buildFolderQuery(
   ctx: QueryCtx,
@@ -222,9 +239,76 @@ export async function getThreadMessages(
   return newest.reverse();
 }
 
+export type ThreadMessageWithBudget<T extends Doc<"messages">> = Omit<
+  T,
+  "authHeaders"
+> & {
+  bodyTruncated?: boolean;
+};
+
+/**
+ * Strips `authHeaders` and enforces a cumulative UTF-8 body byte budget across
+ * thread messages, allocating budget newest-to-oldest (reserving `primaryMessageId`
+ * first when provided) so newest messages are never starved by older large HTML emails.
+ * When `deduplicatePrimaryId` is set, omits duplicate `bodyHtml`/`bodyText` on that
+ * entry because the caller already includes them on the top-level primary message.
+ */
+export function applyThreadBodyBudget<T extends Doc<"messages">>(
+  thread: T[],
+  options: {
+    primaryMessage?: T | null;
+    deduplicatePrimaryId?: Id<"messages">;
+    maxBodyBytes?: number;
+  } = {}
+): ThreadMessageWithBudget<T>[] {
+  const budget = options.maxBodyBytes ?? MAX_THREAD_BODY_BYTES;
+  let usedBytes = 0;
+
+  if (options.primaryMessage) {
+    usedBytes +=
+      utf8ByteLength(options.primaryMessage.bodyHtml ?? "") +
+      utf8ByteLength(options.primaryMessage.bodyText ?? "");
+  }
+
+  const out: Array<ThreadMessageWithBudget<T> | undefined> = new Array(
+    thread.length
+  );
+
+  // Traverse newest-to-oldest so recent messages always retain full bodies
+  for (let i = thread.length - 1; i >= 0; i--) {
+    const raw = stripAuthHeaders(thread[i]);
+    if (
+      options.deduplicatePrimaryId &&
+      thread[i]._id === options.deduplicatePrimaryId
+    ) {
+      const { bodyHtml: _h, bodyText: _t, ...withoutBodies } = raw;
+      out[i] = withoutBodies as ThreadMessageWithBudget<T>;
+      continue;
+    }
+
+    const msgBytes =
+      utf8ByteLength(thread[i].bodyHtml ?? "") +
+      utf8ByteLength(thread[i].bodyText ?? "");
+
+    if (msgBytes === 0 || usedBytes + msgBytes <= budget) {
+      usedBytes += msgBytes;
+      out[i] = raw;
+    } else {
+      const { bodyHtml: _h, bodyText: _t, ...withoutBodies } = raw;
+      out[i] = {
+        ...(withoutBodies as ThreadMessageWithBudget<T>),
+        bodyTruncated: true,
+      };
+    }
+  }
+
+  return out.filter((item): item is ThreadMessageWithBudget<T> => Boolean(item));
+}
+
 /**
  * Searches messages by subject within a mailbox, returning lightweight summaries.
- * Short-circuits empty/whitespace queries without hitting the search index.
+ * Filters Trash/Spam server-side via search index filterFields before `.take(limit)`
+ * (defaulting to excluding both Trash and Spam).
  */
 export async function searchMailboxMessages(
   ctx: QueryCtx,
@@ -232,17 +316,33 @@ export async function searchMailboxMessages(
     mailboxId: Id<"mailboxes">;
     query: string;
     limit?: number;
+    trashFilter?: SearchFolderFilter;
+    spamFilter?: SearchFolderFilter;
   }
 ) {
   const trimmed = args.query.trim();
   if (!trimmed) return [];
 
+  const trashFilter: SearchFolderFilter = args.trashFilter ?? "exclude";
+  const spamFilter: SearchFolderFilter = args.spamFilter ?? "exclude";
   const limit = clampLimit(args.limit, DEFAULT_SEARCH_PAGE, MAX_SEARCH_PAGE);
+
   const results = await ctx.db
     .query("messages")
-    .withSearchIndex("search_messages", (q) =>
-      q.search("subject", trimmed).eq("mailboxId", args.mailboxId)
-    )
+    .withSearchIndex("search_messages", (q) => {
+      let builder = q.search("subject", trimmed).eq("mailboxId", args.mailboxId);
+      if (trashFilter === "exclude") {
+        builder = builder.eq("isTrashed", false);
+      } else if (trashFilter === "only") {
+        builder = builder.eq("isTrashed", true);
+      }
+      if (spamFilter === "exclude") {
+        builder = builder.eq("isSpam", false);
+      } else if (spamFilter === "only") {
+        builder = builder.eq("isSpam", true);
+      }
+      return builder;
+    })
     .take(limit);
 
   return results.map(toMessageSummary);
@@ -281,40 +381,119 @@ const UNSAFE_FILENAME_RE = /[\u0000-\u001f\u007f"\\/;]/;
 const MIME_TYPE_RE =
   /^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,64}$/i;
 const PROVIDER_MSG_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+const HEADER_MESSAGE_ID_RE = /^[\x21-\x7e]{1,998}$/;
 
 const MAX_SENT_RECIPIENTS = 50;
 const MAX_SENT_SUBJECT_CHARS = 998;
-const MAX_SENT_BODY_BYTES = 256 * 1024;
-const MAX_SENT_IN_REPLY_TO_CHARS = 998;
 const MAX_SENT_ATTACHMENTS = 10;
 const MAX_SENT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_SENT_FILENAME_CHARS = 255;
-
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
+const MAX_INBOUND_RECIPIENTS = 50;
+const MAX_INBOUND_REFERENCES = 5;
+const ALLOWED_AUTH_RESULTS = new Set([
+  "pass",
+  "fail",
+  "softfail",
+  "neutral",
+  "none",
+  "temperror",
+  "permerror",
+]);
 
 function buildMessageSnippet(bodyText?: string, bodyHtml?: string): string {
   const source = (bodyText && bodyText.trim()) || bodyHtml || "";
-  return source
+  const collapsed = source
     .replace(/<[^>]*>/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 150);
+    .trim();
+  return truncateUtf8Safe(collapsed, 300).value;
 }
 
 /**
- * Moves an archived message back to the active inbox/folder and updates O(1) unread counters.
+ * Archives an active non-sent, non-trashed, non-spam message and updates O(1) counters.
+ */
+export async function archiveMessageHandler(
+  ctx: MutationCtx,
+  args: { messageId: Id<"messages"> }
+) {
+  const { message } = await requireMessageAccess(ctx, args.messageId, "member");
+  if (message.isSent) {
+    throw new Error("Sent messages cannot be archived");
+  }
+  if (message.isTrashed) {
+    throw new Error("Restore message from Trash before archiving");
+  }
+  if (message.isSpam) {
+    throw new Error("Mark message as not spam before archiving");
+  }
+  if (message.isArchived) {
+    return { success: true };
+  }
+  const before = { ...message };
+  const updated = { ...before, isArchived: true };
+  await ctx.db.patch(args.messageId, { isArchived: true });
+  await applyMessageCounterDelta(ctx, before, updated);
+  return { success: true };
+}
+
+/**
+ * Moves an archived non-trashed message back to the active folder and updates O(1) counters.
  */
 export async function unarchiveMessageHandler(
   ctx: MutationCtx,
   args: { messageId: Id<"messages"> }
 ) {
   const { message } = await requireMessageAccess(ctx, args.messageId, "member");
+  if (message.isTrashed) {
+    throw new Error("Restore message from Trash first");
+  }
+  if (!message.isArchived) {
+    return { success: true };
+  }
   const before = { ...message };
   const updated = { ...before, isArchived: false };
   await ctx.db.patch(args.messageId, { isArchived: false });
   await applyMessageCounterDelta(ctx, before, updated);
+  return { success: true };
+}
+
+/**
+ * Reclassifies an inbound non-trashed message between ham and spam.
+ * Clears `isArchived` when marking as spam so Archive and Spam stay mutually exclusive.
+ */
+export async function markAsSpamHandler(
+  ctx: MutationCtx,
+  args: { messageId: Id<"messages">; isSpam: boolean }
+) {
+  const { message } = await requireMessageAccess(ctx, args.messageId, "member");
+  if (message.isSent) {
+    throw new Error("Sent messages cannot be marked as spam");
+  }
+  if (message.isTrashed) {
+    throw new Error("Restore message from Trash before changing spam status");
+  }
+
+  const nextIsArchived = args.isSpam ? false : message.isArchived;
+  if (message.isSpam === args.isSpam && message.isArchived === nextIsArchived) {
+    return { success: true };
+  }
+
+  const before = { ...message };
+  const patch: { isSpam: boolean; isArchived?: boolean } = {
+    isSpam: args.isSpam,
+  };
+  if (args.isSpam && message.isArchived) {
+    patch.isArchived = false;
+  }
+  const updated = {
+    ...before,
+    isSpam: args.isSpam,
+    isArchived: nextIsArchived,
+  };
+
+  await ctx.db.patch(args.messageId, patch);
+  await applyMessageCounterDelta(ctx, before, updated);
+  await applyDailySpamDelta(ctx, before, updated);
   return { success: true };
 }
 
@@ -326,6 +505,9 @@ export async function restoreMessageHandler(
   args: { messageId: Id<"messages"> }
 ) {
   const { message } = await requireMessageAccess(ctx, args.messageId, "member");
+  if (!message.isTrashed) {
+    return { success: true };
+  }
   const before = { ...message };
   const updated = { ...before, isTrashed: false };
   await ctx.db.patch(args.messageId, { isTrashed: false });
@@ -339,14 +521,21 @@ export interface SentAttachmentMetaInput {
   size: number;
 }
 
+export interface RecordSentDeps {
+  receiptSecret?: string | null;
+  nowMs?: number;
+}
+
 /**
  * Persists an outbound message in the caller's authorized mailbox Sent folder.
- * - Requires "member" or "owner" role on a non-alias mailbox.
+ * - Requires "member" or "owner" role on a non-alias mailbox on an active verified domain.
+ * - Verifies a server-minted HMAC-SHA256 `deliveryReceipt` BEFORE idempotency or insert
+ *   (preventing Free-tier or member Sent-folder forgery & stats inflation).
  * - Derives `from` and `replyTo` strictly server-side from the mailbox + domain.
  * - Omits BCC (never stored on shared mailbox messages).
  * - Accepts metadata-only attachments (never `storageId` or `externalUrl`).
- * - Idempotent via mailbox-scoped `by_mailbox_message_id` using a namespaced
- *   `<sent-${providerMessageId}@${domain.name}>` RFC Message-ID.
+ * - Idempotent via O(1) `by_mailbox_provider_message_id` (`sent:<providerMessageId>`)
+ *   plus bounded legacy fallback on `by_mailbox_message_id`.
  */
 export async function recordSentMessageHandler(
   ctx: MutationCtx,
@@ -359,18 +548,23 @@ export async function recordSentMessageHandler(
     bodyHtml?: string;
     inReplyTo?: string;
     providerMessageId: string;
+    deliveryReceipt: string;
     attachments?: SentAttachmentMetaInput[];
-  }
+  },
+  deps: RecordSentDeps = {}
 ) {
-  const { mailbox } = await requireMailboxAccess(ctx, args.mailboxId, "member");
+  const { identity, mailbox, domain } = await requireMailboxAccess(
+    ctx,
+    args.mailboxId,
+    "member"
+  );
 
   if (mailbox.type === "alias") {
     throw new Error("Alias mailboxes cannot send email");
   }
 
-  const domain = await ctx.db.get(mailbox.domainId);
-  if (!domain) {
-    throw new Error("Unauthorized: Mailbox not found or access denied");
+  if (domain.status !== "active") {
+    throw new Error("Domain must be active and verified before sending email");
   }
 
   const normalizeRecipients = (rawList: string[] | undefined): string[] => {
@@ -420,17 +614,14 @@ export async function recordSentMessageHandler(
 
   const totalBodyBytes =
     utf8ByteLength(bodyText ?? "") + utf8ByteLength(bodyHtml ?? "");
-  if (totalBodyBytes > MAX_SENT_BODY_BYTES) {
+  if (totalBodyBytes > MAX_MESSAGE_BODY_BYTES) {
     throw new Error("Message body exceeds 256 KB limit");
   }
 
   let cleanInReplyTo: string | undefined;
   if (args.inReplyTo !== undefined && args.inReplyTo !== "") {
     const trimmedReply = args.inReplyTo.trim();
-    if (
-      trimmedReply.length > MAX_SENT_IN_REPLY_TO_CHARS ||
-      CONTROL_CHAR_RE.test(trimmedReply)
-    ) {
+    if (!HEADER_MESSAGE_ID_RE.test(trimmedReply)) {
       throw new Error("Invalid inReplyTo header");
     }
     cleanInReplyTo = trimmedReply;
@@ -466,7 +657,7 @@ export async function recordSentMessageHandler(
 
       const rawMime =
         typeof att.contentType === "string"
-          ? att.contentType.split(";")[0].trim()
+          ? att.contentType.split(";")[0].trim().toLowerCase()
           : "";
       const contentType = rawMime || "application/octet-stream";
       if (!MIME_TYPE_RE.test(contentType)) {
@@ -495,18 +686,69 @@ export async function recordSentMessageHandler(
     }
   }
 
+  // Verify cryptographic delivery receipt BEFORE idempotency check or insert
+  const receiptSecret =
+    deps.receiptSecret !== undefined
+      ? deps.receiptSecret
+      : resolveSentReceiptSecret(process.env);
+  const receiptCheck = await verifySentDeliveryReceipt({
+    secret: receiptSecret,
+    receipt: args.deliveryReceipt,
+    payload: {
+      userId: identity.subject,
+      mailboxId: String(args.mailboxId),
+      providerMessageId: cleanProviderId,
+      to: toAddresses,
+      cc: ccAddresses,
+      subject,
+      bodyText,
+      bodyHtml,
+      inReplyTo: cleanInReplyTo ?? null,
+      attachments: normalizedAttachments,
+    },
+    nowMs: deps.nowMs,
+  });
+
+  if (!receiptCheck.ok) {
+    throw new Error(`Unauthorized: ${receiptCheck.reason}`);
+  }
+
+  const scopedProviderId = `sent:${cleanProviderId}`;
   const rfcMessageId = `<sent-${cleanProviderId}@${domain.name}>`;
 
-  // Idempotency: exact mailbox-scoped lookup prevents duplicate rows or double-counted stats on retry
-  const existing = await ctx.db
+  // Primary O(1) idempotency check by providerMessageId
+  const existingByProvider = await ctx.db
+    .query("messages")
+    .withIndex("by_mailbox_provider_message_id", (q) =>
+      q
+        .eq("mailboxId", args.mailboxId)
+        .eq("providerMessageId", scopedProviderId)
+    )
+    .first();
+
+  if (existingByProvider) {
+    return {
+      success: true,
+      messageId: existingByProvider._id,
+      deduplicated: true,
+    };
+  }
+
+  // Legacy bounded fallback for pre-providerMessageId sent records
+  const legacyMatches = await ctx.db
     .query("messages")
     .withIndex("by_mailbox_message_id", (q) =>
       q.eq("mailboxId", args.mailboxId).eq("messageId", rfcMessageId)
     )
-    .first();
+    .take(10);
+  const existingLegacy = legacyMatches.find((m) => m.isSent);
 
-  if (existing && existing.isSent) {
-    return { success: true, messageId: existing._id, deduplicated: true };
+  if (existingLegacy) {
+    return {
+      success: true,
+      messageId: existingLegacy._id,
+      deduplicated: true,
+    };
   }
 
   let threadId = rfcMessageId;
@@ -522,7 +764,7 @@ export async function recordSentMessageHandler(
     }
   }
 
-  const now = Date.now();
+  const now = deps.nowMs ?? Date.now();
   const senderAddress = `${mailbox.name}@${domain.name}`;
   const from = mailbox.displayName
     ? { name: mailbox.displayName, address: senderAddress }
@@ -532,6 +774,7 @@ export async function recordSentMessageHandler(
     domainId: mailbox.domainId,
     mailboxId: args.mailboxId,
     messageId: rfcMessageId,
+    providerMessageId: scopedProviderId,
     inReplyTo: cleanInReplyTo,
     threadId,
     from,
@@ -563,4 +806,318 @@ export async function recordSentMessageHandler(
   await recordDailyMessageStat(ctx, newDoc);
 
   return { success: true, messageId: insertedId, deduplicated: false };
+}
+
+export interface CreateInboundMessageArgs {
+  domainId: Id<"domains">;
+  mailboxId: Id<"mailboxes">;
+  messageId: string;
+  providerMessageId?: string;
+  inReplyTo?: string;
+  references?: string[];
+  from: { name?: string; address: string };
+  to: Array<{ name?: string; address: string }>;
+  cc?: Array<{ name?: string; address: string }>;
+  replyTo?: { name?: string; address: string };
+  subject: string;
+  bodyText?: string;
+  bodyHtml?: string;
+  attachments: Array<{
+    filename: string;
+    contentType: string;
+    size: number;
+    storageId?: Id<"_storage">;
+    externalUrl?: string;
+  }>;
+  date: number;
+  isSpam: boolean;
+  spamScore?: number;
+  spamReason?: string;
+  spfResult?: string;
+  dkimResult?: string;
+  authHeaders?: string;
+}
+
+function sanitizeOptionalHeaderId(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !HEADER_MESSAGE_ID_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function sanitizeInboundAddress(addr: {
+  name?: string;
+  address: string;
+}): { name?: string; address: string } | null {
+  const cleanAddr =
+    typeof addr.address === "string" ? addr.address.trim().toLowerCase() : "";
+  if (!isValidEmailAddress(cleanAddr)) return null;
+  const cleanName =
+    typeof addr.name === "string"
+      ? addr.name.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200)
+      : "";
+  return cleanName ? { name: cleanName, address: cleanAddr } : { address: cleanAddr };
+}
+
+function sanitizeAuthResult(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return ALLOWED_AUTH_RESULTS.has(normalized) ? normalized : undefined;
+}
+
+/**
+ * Pure testable handler for `internal.messages.create`.
+ * - Re-verifies mailbox existence, domain match, non-alias type, and active domain status (TOCTOU safe).
+ * - Strictly idempotent on `(mailboxId, providerMessageId)` with bounded `!isSent` fallback on
+ *   `(mailboxId, messageId)` so retries never duplicate rows or double-count counters/stats.
+ * - Surrogate-safe UTF-8 truncation on bodies and headers, mailbox-scoped `inReplyTo`/`references`
+ *   threading, allowlisted SPF/DKIM results, and domain spamThreshold evaluation.
+ */
+export async function createInboundMessageHandler(
+  ctx: MutationCtx,
+  args: CreateInboundMessageArgs,
+  nowMs: number = Date.now()
+): Promise<{
+  messageId: Id<"messages"> | null;
+  deduplicated: boolean;
+  skipped: boolean;
+}> {
+  // TOCTOU re-verification inside mutation
+  const [mailbox, domain] = await Promise.all([
+    ctx.db.get(args.mailboxId),
+    ctx.db.get(args.domainId),
+  ]);
+  if (
+    !mailbox ||
+    mailbox.domainId !== args.domainId ||
+    mailbox.type === "alias" ||
+    !domain ||
+    domain.status !== "active"
+  ) {
+    return { messageId: null, deduplicated: false, skipped: true };
+  }
+
+  const cleanProviderId =
+    typeof args.providerMessageId === "string" &&
+    args.providerMessageId.trim().length > 0
+      ? args.providerMessageId.trim().slice(0, 160)
+      : undefined;
+
+  const cleanRfcMessageId =
+    typeof args.messageId === "string" &&
+    args.messageId.trim().length > 0 &&
+    !CONTROL_CHAR_RE.test(args.messageId)
+      ? args.messageId.trim().slice(0, 998)
+      : cleanProviderId
+        ? `<${cleanProviderId.replace(/[^a-zA-Z0-9._:-]/g, "_")}@${domain.name}>`
+        : `<inbound-${nowMs}@${domain.name}>`;
+
+  // Idempotency check BEFORE insert or counter/stat updates
+  if (cleanProviderId) {
+    const existingByProvider = await ctx.db
+      .query("messages")
+      .withIndex("by_mailbox_provider_message_id", (q) =>
+        q
+          .eq("mailboxId", args.mailboxId)
+          .eq("providerMessageId", cleanProviderId)
+      )
+      .first();
+
+    if (existingByProvider) {
+      return {
+        messageId: existingByProvider._id,
+        deduplicated: true,
+        skipped: false,
+      };
+    }
+  } else {
+    const existingByRfc = await ctx.db
+      .query("messages")
+      .withIndex("by_mailbox_message_id", (q) =>
+        q.eq("mailboxId", args.mailboxId).eq("messageId", cleanRfcMessageId)
+      )
+      .take(10);
+    const existingInbound = existingByRfc.find((m) => !m.isSent);
+    if (existingInbound) {
+      return {
+        messageId: existingInbound._id,
+        deduplicated: true,
+        skipped: false,
+      };
+    }
+  }
+
+  const from =
+    sanitizeInboundAddress(args.from) ?? {
+      address: `unknown@${domain.name}`,
+    };
+  const to = (args.to ?? [])
+    .slice(0, MAX_INBOUND_RECIPIENTS)
+    .map(sanitizeInboundAddress)
+    .filter((a): a is NonNullable<typeof a> => a !== null);
+  const safeTo =
+    to.length > 0 ? to : [{ address: `${mailbox.name}@${domain.name}` }];
+
+  const ccList = (args.cc ?? [])
+    .slice(0, MAX_INBOUND_RECIPIENTS)
+    .map(sanitizeInboundAddress)
+    .filter((a): a is NonNullable<typeof a> => a !== null);
+  const replyTo = args.replyTo
+    ? (sanitizeInboundAddress(args.replyTo) ?? undefined)
+    : undefined;
+
+  const subjectRaw =
+    typeof args.subject === "string"
+      ? args.subject.replace(/[\u0000-\u001f\u007f]/g, " ").trim()
+      : "";
+  const subject =
+    truncateUtf8Safe(subjectRaw, MAX_SENT_SUBJECT_CHARS).value ||
+    "(No subject)";
+
+  const bodyText =
+    typeof args.bodyText === "string"
+      ? truncateUtf8Safe(args.bodyText, MAX_MESSAGE_BODY_BYTES).value
+      : undefined;
+  const bodyHtml =
+    typeof args.bodyHtml === "string"
+      ? truncateUtf8Safe(args.bodyHtml, MAX_MESSAGE_BODY_BYTES).value
+      : undefined;
+  const authHeaders =
+    typeof args.authHeaders === "string" && args.authHeaders.trim().length > 0
+      ? truncateUtf8Safe(args.authHeaders, MAX_AUTH_HEADERS_BYTES).value
+      : undefined;
+
+  // Sanitize attachment metadata (never accept untrusted externalUrl from webhooks)
+  const sanitizedAttachments: Array<{
+    filename: string;
+    contentType: string;
+    size: number;
+    storageId?: Id<"_storage">;
+  }> = [];
+  for (const att of (args.attachments ?? []).slice(0, MAX_INBOUND_ATTACHMENTS)) {
+    const rawName =
+      typeof att.filename === "string"
+        ? att.filename
+            .replace(/[\u0000-\u001f\u007f"\\/;]/g, "_")
+            .trim()
+            .slice(0, MAX_SENT_FILENAME_CHARS)
+        : "";
+    const filename = rawName || "attachment";
+    const rawMime =
+      typeof att.contentType === "string"
+        ? att.contentType.split(";")[0].trim().toLowerCase()
+        : "";
+    const contentType = MIME_TYPE_RE.test(rawMime)
+      ? rawMime
+      : "application/octet-stream";
+    const size =
+      typeof att.size === "number" && Number.isFinite(att.size) && att.size >= 0
+        ? Math.floor(att.size)
+        : 0;
+    sanitizedAttachments.push({
+      filename,
+      contentType,
+      size,
+      ...(att.storageId ? { storageId: att.storageId } : {}),
+    });
+  }
+
+  const cleanInReplyTo = sanitizeOptionalHeaderId(args.inReplyTo);
+  const cleanReferences = (args.references ?? [])
+    .map(sanitizeOptionalHeaderId)
+    .filter((id): id is string => Boolean(id))
+    .slice(-20);
+
+  // Mailbox-scoped indexed threading lookup: inReplyTo first, then newest-first up to 5 references
+  let threadId = cleanRfcMessageId;
+  const threadCandidates: string[] = [];
+  if (cleanInReplyTo) threadCandidates.push(cleanInReplyTo);
+  for (
+    let i = cleanReferences.length - 1;
+    i >= 0 && threadCandidates.length < 1 + MAX_INBOUND_REFERENCES;
+    i--
+  ) {
+    const ref = cleanReferences[i];
+    if (!threadCandidates.includes(ref)) {
+      threadCandidates.push(ref);
+    }
+  }
+
+  for (const candidateId of threadCandidates) {
+    const original = await ctx.db
+      .query("messages")
+      .withIndex("by_mailbox_message_id", (q) =>
+        q.eq("mailboxId", args.mailboxId).eq("messageId", candidateId)
+      )
+      .first();
+    if (original?.threadId) {
+      threadId = original.threadId;
+      break;
+    }
+  }
+
+  // Clamp untrusted Date header to [now - 10 years, now + 1 day]
+  const minDate = nowMs - 10 * 365 * 86_400_000;
+  const maxDate = nowMs + 86_400_000;
+  const safeDate =
+    typeof args.date === "number" &&
+    Number.isFinite(args.date) &&
+    args.date >= minDate &&
+    args.date <= maxDate
+      ? args.date
+      : nowMs;
+
+  const spamScore =
+    typeof args.spamScore === "number" && Number.isFinite(args.spamScore)
+      ? Math.max(0, Math.min(1, args.spamScore))
+      : undefined;
+  const threshold = domain.config?.spamThreshold ?? 0.7;
+  const isSpam =
+    Boolean(args.isSpam) ||
+    (spamScore !== undefined && spamScore >= threshold);
+  const spamReason =
+    typeof args.spamReason === "string" && args.spamReason.trim().length > 0
+      ? args.spamReason.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200)
+      : undefined;
+
+  const newDoc = {
+    domainId: args.domainId,
+    mailboxId: args.mailboxId,
+    messageId: cleanRfcMessageId,
+    providerMessageId: cleanProviderId,
+    inReplyTo: cleanInReplyTo,
+    references: cleanReferences.length > 0 ? cleanReferences : undefined,
+    threadId,
+    from,
+    to: safeTo,
+    cc: ccList.length > 0 ? ccList : undefined,
+    replyTo,
+    subject,
+    bodyText,
+    bodyHtml,
+    snippet: buildMessageSnippet(bodyText, bodyHtml),
+    attachments: sanitizedAttachments,
+    labels: [],
+    isRead: false,
+    isStarred: false,
+    isArchived: false,
+    isDraft: false,
+    isSent: false,
+    isSpam,
+    isTrashed: false,
+    spamScore,
+    spamReason,
+    spfResult: sanitizeAuthResult(args.spfResult),
+    dkimResult: sanitizeAuthResult(args.dkimResult),
+    authHeaders,
+    date: safeDate,
+    receivedAt: nowMs,
+    statsRecorded: true,
+  };
+
+  const insertedId = await ctx.db.insert("messages", newDoc);
+  await applyMessageCounterDelta(ctx, null, newDoc);
+  await recordDailyMessageStat(ctx, newDoc);
+
+  return { messageId: insertedId, deduplicated: false, skipped: false };
 }

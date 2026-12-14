@@ -15,6 +15,7 @@ import {
 import {
   getAnalyticsHandler,
   getDomainHandler,
+  getDomainSecuritySummaryHandler,
   getMessageHandler,
   getMessagesByMailboxHandler,
   getUnreadCountsHandler,
@@ -86,7 +87,10 @@ export const listMessages = query({
 });
 
 export const getMessage = query({
-  args: { messageId: v.string() },
+  args: {
+    messageId: v.string(),
+    includeThread: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     return await getMessageHandler(ctx, args);
   },
@@ -99,11 +103,19 @@ export const getUnreadCounts = query({
   },
 });
 
+const searchFolderFilterValidator = v.union(
+  v.literal("exclude"),
+  v.literal("only"),
+  v.literal("all")
+);
+
 export const searchMessages = query({
   args: {
     mailboxId: v.id("mailboxes"),
     query: v.string(),
     limit: v.optional(v.number()),
+    trashFilter: v.optional(searchFolderFilterValidator),
+    spamFilter: v.optional(searchFolderFilterValidator),
   },
   handler: async (ctx, args) => {
     return await searchMessagesHandler(ctx, args);
@@ -117,6 +129,16 @@ export const getAnalytics = query({
   },
   handler: async (ctx, args) => {
     return await getAnalyticsHandler(ctx, args);
+  },
+});
+
+export const getDomainSecuritySummary = query({
+  args: {
+    domainId: v.id("domains"),
+    sinceDay: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    return await getDomainSecuritySummaryHandler(ctx, args);
   },
 });
 

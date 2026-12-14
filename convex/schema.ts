@@ -100,6 +100,7 @@ export default defineSchema({
     mailboxId: v.id("mailboxes"),
     // Email headers
     messageId: v.string(), // RFC 5322 Message-ID
+    providerMessageId: v.optional(v.string()), // Provider-scoped idempotency key (e.g. "resend:<id>", "sent:<id>")
     inReplyTo: v.optional(v.string()),
     references: v.optional(v.array(v.string())),
     threadId: v.optional(v.string()), // For threading
@@ -218,6 +219,8 @@ export default defineSchema({
     .index("by_mailbox_trashed", ["mailboxId", "isTrashed", "receivedAt"])
     .index("by_mailbox_thread", ["mailboxId", "threadId", "receivedAt"])
     .index("by_mailbox_message_id", ["mailboxId", "messageId"])
+    .index("by_mailbox_provider_message_id", ["mailboxId", "providerMessageId"])
+    .index("by_domain_spam", ["domainId", "isSpam", "isTrashed", "receivedAt"])
     .searchIndex("search_messages", {
       searchField: "subject",
       filterFields: ["mailboxId", "isArchived", "isSpam", "isTrashed"],

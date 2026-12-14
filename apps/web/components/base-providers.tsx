@@ -15,7 +15,7 @@ export function BaseProviders({ children }: { children: React.ReactNode }) {
     <ThemeProvider
       attribute="class"
       defaultTheme="dark"
-      enableSystem
+      forcedTheme="dark"
       disableTransitionOnChange
     >
       <TooltipProvider delayDuration={0}>

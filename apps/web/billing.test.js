@@ -23,6 +23,7 @@ import { normalizeConvexDeploymentUrl } from "./lib/convex-url";
 import { createPageMetadata } from "./lib/seo";
 import { handleEntitlementGet } from "./lib/api/entitlement";
 import { handleSendPost } from "./lib/api/send";
+import { verifySentDeliveryReceipt } from "./lib/sent-receipt";
 import { handleClerkWebhookPost } from "./lib/api/clerk-webhook";
 import { handleDnsGet, isValidPublicDomain } from "./lib/api/dns";
 
@@ -466,6 +467,7 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
 
   test("blocks live relay on pk_test_ and sk_test_ unless ALLOW_TEST_BILLING_SEND=true, and masks upstream errors on locked-from send", async () => {
     const valid = {
+      mailboxId: "mb_live_1",
       to: "ok@example.com",
       subject: "Hello",
       text: "Body",
@@ -477,12 +479,19 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
         },
       ],
     };
+    const okMailbox = async () => ({
+      allowed: true,
+      role: "owner",
+      address: "support@workspace.test",
+      type: "shared",
+    });
 
     // pk_test_ blocked -> 503
     expect(
       (
         await handleSendPost(makeReq(valid), {
           getAuth: proAuth,
+          resolveAuthorizedMailbox: okMailbox,
           getEnv: () => ({
             NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_abc",
             RESEND_API_KEY: "re_test_123",
@@ -496,6 +505,7 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
       (
         await handleSendPost(makeReq(valid), {
           getAuth: proAuth,
+          resolveAuthorizedMailbox: okMailbox,
           getEnv: () => ({
             CLERK_SECRET_KEY: "sk_test_abc",
             RESEND_API_KEY: "re_test_123",
@@ -509,6 +519,7 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
       (
         await handleSendPost(makeReq(valid), {
           getAuth: proAuth,
+          resolveAuthorizedMailbox: okMailbox,
           getEnv: () => ({
             NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
           }),
@@ -516,10 +527,11 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
       ).status
     ).toBe(503);
 
-    // Step 6: live mode sends with locked server `from`
+    // Step 6: live mode sends with locked server `from` and returns verifiable HMAC deliveryReceipt
     let capturedPayload;
     const liveOk = await handleSendPost(makeReq(valid), {
       getAuth: proAuth,
+      resolveAuthorizedMailbox: okMailbox,
       getEnv: () => ({
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
         RESEND_API_KEY: "re_live_123",
@@ -534,11 +546,30 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
     expect(liveOk.headers.get("cache-control")).toBe("no-store, private");
     expect(capturedPayload.from).toBe("HustleMail <noreply@mail.hustlelaunch.com>");
     expect(capturedPayload.attachments[0].contentType).toBe("application/pdf");
-    expect((await liveOk.json()).id).toBe("email_123");
+    const liveBody = await liveOk.json();
+    expect(liveBody.id).toBe("email_123");
+    expect(typeof liveBody.deliveryReceipt).toBe("string");
+    const verifiedReceipt = await verifySentDeliveryReceipt({
+      secret: "re_live_123",
+      receipt: liveBody.deliveryReceipt,
+      payload: {
+        userId: "user_pro",
+        mailboxId: "mb_live_1",
+        providerMessageId: "email_123",
+        to: ["ok@example.com"],
+        subject: "Hello",
+        bodyText: "Body",
+        attachments: [
+          { filename: "report.pdf", contentType: "application/pdf", size: 5 },
+        ],
+      },
+    });
+    expect(verifiedReceipt.ok).toBe(true);
 
     // Step 6: ALLOW_TEST_BILLING_SEND="true" allows test-mode send
     const allowTestOk = await handleSendPost(makeReq(valid), {
       getAuth: proAuth,
+      resolveAuthorizedMailbox: okMailbox,
       getEnv: () => ({
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_abc",
         ALLOW_TEST_BILLING_SEND: "true",
@@ -551,6 +582,7 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
     // Step 6: upstream Resend error -> generic 502 (no raw upstream text leaked)
     const upstreamErr = await handleSendPost(makeReq(valid), {
       getAuth: proAuth,
+      resolveAuthorizedMailbox: okMailbox,
       getEnv: () => ({
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
         RESEND_API_KEY: "re_live_123",
@@ -568,6 +600,7 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
     // Step 6: thrown exception -> generic 500 (no error message leaked)
     const thrownErr = await handleSendPost(makeReq(valid), {
       getAuth: proAuth,
+      resolveAuthorizedMailbox: okMailbox,
       getEnv: () => ({
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
         RESEND_API_KEY: "re_live_123",
@@ -1453,6 +1486,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          mailboxId: "mb_1",
           to: "sink@example.invalid",
           subject: "Test",
           text: "Hello",
@@ -1461,6 +1495,12 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     const proAuth = async () => ({
       userId: "user_pro",
       has: ({ feature }) => feature === "managed_outbound",
+    });
+    const okMailbox = async () => ({
+      allowed: true,
+      role: "owner",
+      address: "support@workspace.test",
+      type: "shared",
     });
 
     for (const env of [
@@ -1475,6 +1515,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     ]) {
       const res = await handleSendPost(makeSendReq(), {
         getAuth: proAuth,
+        resolveAuthorizedMailbox: okMailbox,
         getEnv: () => env,
       });
       expect(res.status).toBe(503);
@@ -1487,6 +1528,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     // Whitespace-only RESEND_API_KEY fails closed with 503; newline-padded RESEND_API_KEY & HUSTLEMAIL_DOMAIN are trimmed
     const blankKeyRes = await handleSendPost(makeSendReq(), {
       getAuth: proAuth,
+      resolveAuthorizedMailbox: okMailbox,
       getEnv: () => ({
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_123",
         RESEND_API_KEY: "   \n ",
@@ -1498,6 +1540,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     let capturedFrom = "";
     const trimmedSendRes = await handleSendPost(makeSendReq(), {
       getAuth: proAuth,
+      resolveAuthorizedMailbox: okMailbox,
       getEnv: () => ({
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_123",
         RESEND_API_KEY: " re_live_key \n",
@@ -1565,12 +1608,23 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
       HUSTLEMAIL_DOMAIN: "mail.hustlelaunch.com",
     });
 
-    // Rejects invalid/blank/non-string mailboxId and arbitrary replyTo overrides with 400
+    // Rejects missing/invalid/blank/non-string mailboxId, whitespace body, bad headers, invalid base64, and arbitrary replyTo overrides with 400
     for (const badBody of [
+      { to: "a@test.invalid", subject: "Hi", text: "Hello" }, // missing mailboxId must 400!
       { mailboxId: "", to: "a@test.invalid", subject: "Hi", text: "Hello" },
       { mailboxId: "   ", to: "a@test.invalid", subject: "Hi", text: "Hello" },
       { mailboxId: null, to: "a@test.invalid", subject: "Hi", text: "Hello" },
       { mailboxId: 123, to: "a@test.invalid", subject: "Hi", text: "Hello" },
+      { mailboxId: "mb_1", to: "a@test.invalid", subject: "Hi", text: "   \n  " },
+      { mailboxId: "mb_1", to: "a@test.invalid", subject: "Hi", text: "Body", inReplyTo: "<bad header>" },
+      { mailboxId: "mb_1", to: "a@test.invalid", subject: "Hi", text: "Body", references: ["<ok@a.com>", "bad\r\nid"] },
+      {
+        mailboxId: "mb_1",
+        to: "a@test.invalid",
+        subject: "Hi",
+        text: "Body",
+        attachments: [{ filename: "bad.txt", content: "not-valid-base64!!!" }],
+      },
       {
         mailboxId: "mb_1",
         replyTo: "spoof@victim.com",
@@ -1598,10 +1652,10 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
       expect(res.status).toBe(400);
     }
 
-    // Readonly / cross-tenant / alias mailbox rejected with 403 BEFORE Resend
-    const deniedRes = await handleSendPost(
+    // Domain pending/suspended rejected with clear DNS 403 error BEFORE Resend
+    const inactiveDomRes = await handleSendPost(
       makeReq({
-        mailboxId: "mb_readonly",
+        mailboxId: "mb_pending",
         to: "sink@test.invalid",
         subject: "Hi",
         text: "Hello",
@@ -1611,44 +1665,82 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
         getEnv: liveEnv,
         resolveAuthorizedMailbox: async () => ({
           allowed: false,
-          role: null,
+          role: "owner",
           address: null,
-          type: null,
+          type: "personal",
+          reason: "domain_inactive",
         }),
         sendEmail: async () => {
-          throw new Error("Should not invoke Resend on 403");
+          throw new Error("Should not invoke Resend on inactive domain");
         },
       }
     );
-    expect(deniedRes.status).toBe(403);
+    expect(inactiveDomRes.status).toBe(403);
+    expect((await inactiveDomRes.json()).error).toContain("DNS");
 
-    // Unavailable Convex auth service fails closed with 503 BEFORE Resend
-    const unavailableRes = await handleSendPost(
-      makeReq({
-        mailboxId: "mb_1",
-        to: "sink@test.invalid",
-        subject: "Hi",
-        text: "Hello",
-      }),
+    // Default resolver fails closed (503) when NEXT_PUBLIC_CONVEX_URL missing or getToken returns null/throws
+    const missingUrlRes = await handleSendPost(
+      makeReq({ mailboxId: "mb_1", to: "sink@test.invalid", subject: "Hi", text: "Hello" }),
+      { getAuth: proAuth, getEnv: liveEnv }
+    );
+    expect(missingUrlRes.status).toBe(503);
+
+    const nullTokenRes = await handleSendPost(
+      makeReq({ mailboxId: "mb_1", to: "sink@test.invalid", subject: "Hi", text: "Hello" }),
+      {
+        getAuth: async () => ({
+          userId: "user_pro",
+          has: ({ feature }) => feature === "managed_outbound",
+          getToken: async () => {
+            throw new Error("token error");
+          },
+        }),
+        getEnv: () => ({
+          ...liveEnv(),
+          NEXT_PUBLIC_CONVEX_URL: "https://rare-swan-648.convex.cloud",
+        }),
+      }
+    );
+    expect(nullTokenRes.status).toBe(503);
+
+    // Resolver throwing -> 503; resolver returning malformed address -> 403
+    const throwResolverRes = await handleSendPost(
+      makeReq({ mailboxId: "mb_1", to: "sink@test.invalid", subject: "Hi", text: "Hello" }),
       {
         getAuth: proAuth,
         getEnv: liveEnv,
-        resolveAuthorizedMailbox: async () => null,
-        sendEmail: async () => {
-          throw new Error("Should not invoke Resend on 503");
+        resolveAuthorizedMailbox: async () => {
+          throw new Error("convex unreachable");
         },
       }
     );
-    expect(unavailableRes.status).toBe(503);
+    expect(throwResolverRes.status).toBe(503);
 
-    // Authorized non-alias member/owner derives replyTo strictly from Convex mailbox
+    const badAddrRes = await handleSendPost(
+      makeReq({ mailboxId: "mb_1", to: "sink@test.invalid", subject: "Hi", text: "Hello" }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "bad\r\naddress",
+          type: "personal",
+        }),
+      }
+    );
+    expect(badAddrRes.status).toBe(403);
+
+    // Authorized non-alias member/owner derives replyTo, forwards In-Reply-To/References, and mints verifiable receipt
     let capturedPayload = null;
     const okRes = await handleSendPost(
       makeReq({
         mailboxId: "mb_1",
-        to: "sink@test.invalid",
+        to: ["Sink@Test.Invalid", "sink@test.invalid"],
         subject: "Workspace test",
         text: "Hello internal sink",
+        inReplyTo: "<orig-1@workspace.test>",
+        references: ["<root@workspace.test>", "<orig-1@workspace.test>"],
       }),
       {
         getAuth: proAuth,
@@ -1673,7 +1765,14 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     expect(capturedPayload?.from).toBe(
       "HustleMail <noreply@mail.hustlelaunch.com>"
     );
+    expect(capturedPayload?.to).toEqual(["sink@test.invalid"]);
     expect(capturedPayload?.replyTo).toBe("support@workspace.test");
-    expect((await okRes.json()).id).toBe("resend_msg_42");
+    expect(capturedPayload?.headers).toEqual({
+      "In-Reply-To": "<orig-1@workspace.test>",
+      References: "<root@workspace.test> <orig-1@workspace.test>",
+    });
+    const okJson = await okRes.json();
+    expect(okJson.id).toBe("resend_msg_42");
+    expect(typeof okJson.deliveryReceipt).toBe("string");
   });
 });

@@ -43,6 +43,7 @@ export interface WritableMailboxForSendResult {
   role: MailboxRole | null;
   address: string | null;
   type: MailboxType | null;
+  reason?: "unauthorized" | "alias" | "domain_inactive";
 }
 
 export interface MailAddress {
@@ -102,8 +103,8 @@ export interface MessageSummaryItem {
 export interface MessageFullItem extends MessageSummaryItem {
   bodyText?: string;
   bodyHtml?: string;
-  authHeaders?: string;
   references?: string[];
+  bodyTruncated?: boolean;
 }
 
 export interface MessageDetailItem extends MessageFullItem {
@@ -116,6 +117,37 @@ export interface UnreadCountsResult {
   inbox: number;
   spam: number;
   capped: boolean;
+  inboxCapped?: boolean;
+  spamCapped?: boolean;
+}
+
+export type SearchFolderFilter = "exclude" | "only" | "all";
+
+export interface DomainAnalyticsDay {
+  day: string;
+  date: string;
+  received: number;
+  sent: number;
+  spam: number;
+}
+
+export interface DomainAnalyticsResult {
+  totals: {
+    received: number;
+    sent: number;
+    spam: number;
+  };
+  daily: DomainAnalyticsDay[];
+  topSenders: Array<{
+    email: string;
+    count: number;
+  }>;
+}
+
+export interface DomainSecuritySummaryResult {
+  domain: SafeDomainRecord;
+  analytics: DomainAnalyticsResult;
+  recentBlocked: MessageSummaryItem[];
 }
 
 export interface RecordSentMessageResult {
@@ -358,7 +390,7 @@ export const mailboxesRevokeAccessRef = makeFunctionReference<
 
 export const queriesListMailboxesRef = makeFunctionReference<
   "query",
-  { domainId?: string; sinceDay?: string },
+  { domainId: string; sinceDay?: string },
   DomainMailboxListItem[]
 >("queries:listMailboxes");
 
@@ -387,7 +419,7 @@ export const queriesListMessagesRef = makeFunctionReference<
 
 export const queriesGetMessageRef = makeFunctionReference<
   "query",
-  { messageId: string },
+  { messageId: string; includeThread?: boolean },
   MessageDetailItem | null
 >("queries:getMessage");
 
@@ -399,9 +431,27 @@ export const queriesGetUnreadCountsRef = makeFunctionReference<
 
 export const queriesSearchMessagesRef = makeFunctionReference<
   "query",
-  { mailboxId: string; query: string; limit?: number },
+  {
+    mailboxId: string;
+    query: string;
+    limit?: number;
+    trashFilter?: SearchFolderFilter;
+    spamFilter?: SearchFolderFilter;
+  },
   MessageSummaryItem[]
 >("queries:searchMessages");
+
+export const queriesGetAnalyticsRef = makeFunctionReference<
+  "query",
+  { domainId: string; sinceDay?: string },
+  DomainAnalyticsResult | null
+>("queries:getAnalytics");
+
+export const queriesGetDomainSecuritySummaryRef = makeFunctionReference<
+  "query",
+  { domainId: string; sinceDay?: string },
+  DomainSecuritySummaryResult | null
+>("queries:getDomainSecuritySummary");
 
 export const queriesGetMessagesByMailboxRef = makeFunctionReference<
   "query",
@@ -468,6 +518,7 @@ export const mutationsRecordSentMessageRef = makeFunctionReference<
     bodyHtml?: string;
     inReplyTo?: string;
     providerMessageId: string;
+    deliveryReceipt: string;
     attachments?: Array<{
       filename: string;
       contentType: string;

@@ -1,7 +1,7 @@
 /**
  * Command menu (⌘+K palette) for quick navigation and actions.
  * Preserves active `?mailboxId=` across mail routes, respects readonly compose gating,
- * and uses real Clerk signOut when ClerkProvider is mounted.
+ * includes Spam folder navigation, and uses real Clerk signOut when ClerkProvider is mounted.
  * @module components/mail/command-menu
  */
 
@@ -14,17 +14,15 @@ import {
   Send,
   Star,
   Archive,
+  ShieldAlert,
   Trash,
   PenSquare,
   Search,
   Settings,
-  Moon,
-  Sun,
   LogOut,
   CreditCard,
   LayoutDashboard,
 } from "lucide-react";
-import { useTheme } from "next-themes";
 import { useClerkEnabled } from "@/components/clerk-provider";
 import { useMailWorkspace } from "@/components/mail/mail-workspace-provider";
 import {
@@ -43,7 +41,6 @@ import { buildMailRouteHref } from "@/lib/mail";
 function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
   const router = useRouter();
   const { open, setOpen } = useCommandMenu();
-  const { theme, setTheme } = useTheme();
   const {
     convexEnabled,
     isAuthenticated,
@@ -149,6 +146,16 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
           <CommandItem
             onSelect={() =>
               runCommand(() =>
+                router.push(buildMailRouteHref("/mail/spam", selectedMailboxId))
+              )
+            }
+          >
+            <ShieldAlert className="mr-2 h-4 w-4" aria-hidden="true" />
+            Go to Spam
+          </CommandItem>
+          <CommandItem
+            onSelect={() =>
+              runCommand(() =>
                 router.push(
                   buildMailRouteHref("/mail/trash", selectedMailboxId)
                 )
@@ -182,21 +189,6 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
           >
             <Settings className="mr-2 h-4 w-4" aria-hidden="true" />
             Settings
-          </CommandItem>
-          <CommandItem
-            onSelect={() =>
-              runCommand(() => setTheme(theme === "dark" ? "light" : "dark"))
-            }
-          >
-            <Sun
-              className="mr-2 h-4 w-4 dark:hidden"
-              aria-hidden="true"
-            />
-            <Moon
-              className="mr-2 h-4 w-4 hidden dark:block"
-              aria-hidden="true"
-            />
-            Toggle theme
           </CommandItem>
           <CommandItem
             onSelect={() => runCommand(onSignOut)}

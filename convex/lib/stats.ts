@@ -67,7 +67,13 @@ export async function initMailboxCounter(
 export async function scanBoundedUnreadCounts(
   ctx: QueryCtx | MutationCtx,
   mailboxId: Id<"mailboxes">
-): Promise<{ inbox: number; spam: number; capped: boolean }> {
+): Promise<{
+  inbox: number;
+  spam: number;
+  capped: boolean;
+  inboxCapped: boolean;
+  spamCapped: boolean;
+}> {
   const inboxRows = await ctx.db
     .query("messages")
     .withIndex("by_mailbox_unread_inbox", (q) =>
@@ -94,11 +100,15 @@ export async function scanBoundedUnreadCounts(
     .order("desc")
     .take(MAX_UNREAD_SCAN + 1);
 
+  const inboxCapped = inboxRows.length > MAX_UNREAD_SCAN;
+  const spamCapped = spamRows.length > MAX_UNREAD_SCAN;
+
   return {
     inbox: Math.min(inboxRows.length, MAX_UNREAD_SCAN),
     spam: Math.min(spamRows.length, MAX_UNREAD_SCAN),
-    capped:
-      inboxRows.length > MAX_UNREAD_SCAN || spamRows.length > MAX_UNREAD_SCAN,
+    capped: inboxCapped || spamCapped,
+    inboxCapped,
+    spamCapped,
   };
 }
 
@@ -474,7 +484,13 @@ export async function readDomainAnalytics(
 export async function readSingleMailboxUnreadCounts(
   ctx: QueryCtx,
   mailboxId: Id<"mailboxes">
-): Promise<{ inbox: number; spam: number; capped: boolean }> {
+): Promise<{
+  inbox: number;
+  spam: number;
+  capped: boolean;
+  inboxCapped: boolean;
+  spamCapped: boolean;
+}> {
   const counter = await ctx.db
     .query("mailboxCounters")
     .withIndex("by_mailbox", (q) => q.eq("mailboxId", mailboxId))
@@ -485,6 +501,8 @@ export async function readSingleMailboxUnreadCounts(
       inbox: counter.unreadInbox,
       spam: counter.unreadSpam,
       capped: false,
+      inboxCapped: false,
+      spamCapped: false,
     };
   }
 

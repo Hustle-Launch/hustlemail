@@ -3,15 +3,18 @@
  * - Renders untrusted email HTML exclusively via `buildSafeEmailSrcDoc` inside
  *   a sandboxed `<iframe>` (zero `dangerouslySetInnerHTML`, no `allow-scripts`,
  *   no `allow-same-origin`, hardened CSP) with a plain-text toggle and clean print fallback.
- * - Validates attachment download/external URLs strictly to `http:`/`https:`.
- * - Gates write actions cleanly for readonly mailboxes and supports Archive/Unarchive,
- *   Trash/Restore/Delete, Star, Mark Unread, Spam/Not Spam, Reply, Reply All, Forward, Print.
+ * - Memoizes plain-text fallback & srcDoc sanitization so collapsed messages and toolbar clicks
+ *   never re-parse HTML unnecessarily.
+ * - Hydrates primary message bodies onto matching deduplicated thread items and renders
+ *   a clear truncation notice + direct link for budget-trimmed older thread messages.
+ * - Gates write actions cleanly for readonly mailboxes and enforces folder state guards
+ *   (no Archive on Sent/Spam/Trash; prominent toolbar "Not spam" on Spam).
  * @module components/mail/message-view
  */
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -30,6 +33,7 @@ import {
   ChevronUp,
   Mail,
   ShieldAlert,
+  ShieldCheck,
   Printer,
   FileText,
   Eye,
@@ -54,6 +58,7 @@ import {
 import { useMailShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import type { MessageAttachment, MessageFullItem } from "@/lib/convex-api";
 import {
+  buildMailRouteHref,
   buildSafeEmailSrcDoc,
   stripHtmlToPlainText,
   toSafeHttpUrl,
@@ -148,13 +153,31 @@ function ThreadMessageItem({
 }) {
   const [preferPlainText, setPreferPlainText] = useState(false);
   const senderName =
-    message.from.name || message.from.address.split("@")[0] || message.from.address;
+    message.from.name ||
+    message.from.address.split("@")[0] ||
+    message.from.address;
   const hasHtml = Boolean(message.bodyHtml?.trim());
-  const plainFallback =
-    message.bodyText?.trim() ||
-    (message.bodyHtml ? stripHtmlToPlainText(message.bodyHtml) : "") ||
-    message.snippet ||
-    "(No message body)";
+
+  // Memoize HTML->plain conversion and skip it entirely for collapsed items with a snippet
+  const plainFallback = useMemo(() => {
+    if (!isExpanded && message.snippet) {
+      return message.snippet;
+    }
+    return (
+      message.bodyText?.trim() ||
+      (message.bodyHtml ? stripHtmlToPlainText(message.bodyHtml) : "") ||
+      message.snippet ||
+      "(No message body)"
+    );
+  }, [isExpanded, message.bodyText, message.bodyHtml, message.snippet]);
+
+  const safeSrcDoc = useMemo(() => {
+    if (!isExpanded || preferPlainText || !message.bodyHtml?.trim()) {
+      return null;
+    }
+    return buildSafeEmailSrcDoc(message.bodyHtml);
+  }, [isExpanded, preferPlainText, message.bodyHtml]);
+
   const collapsedPreview =
     message.snippet || plainFallback.slice(0, 120) || "No preview available";
 
@@ -242,14 +265,32 @@ function ThreadMessageItem({
               )}
             </div>
 
-            {/* Message body: dual-layer sanitized HTML inside opaque-origin sandboxed iframe */}
-            {hasHtml && !preferPlainText ? (
+            {/* Budget-truncated older thread sibling notice + full-message link */}
+            {message.bodyTruncated ? (
+              <div className="rounded-md border border-border bg-muted/20 p-4 space-y-2">
+                <p className="text-sm text-foreground whitespace-pre-wrap">
+                  {message.snippet || "(Preview unavailable)"}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Full message body was omitted to keep this long thread fast.{" "}
+                  <Link
+                    href={buildMailRouteHref(
+                      `/mail/${encodeURIComponent(message._id)}`,
+                      message.mailboxId
+                    )}
+                    className="underline font-medium text-foreground hover:text-primary"
+                  >
+                    Open full message
+                  </Link>
+                </p>
+              </div>
+            ) : safeSrcDoc ? (
               <>
                 <iframe
                   sandbox="allow-popups allow-popups-to-escape-sandbox"
                   referrerPolicy="no-referrer"
                   title={`Email content: ${message.subject || "(no subject)"}`}
-                  srcDoc={buildSafeEmailSrcDoc(message.bodyHtml!)}
+                  srcDoc={safeSrcDoc}
                   className="w-full min-h-[280px] h-[440px] rounded-md border border-border bg-white print:hidden"
                 />
                 <pre className="hidden print:block text-sm whitespace-pre-wrap font-sans leading-relaxed">
@@ -278,6 +319,29 @@ function ThreadMessageItem({
       )}
     </div>
   );
+}
+
+/**
+ * Hydrates primary `message` body fields back onto the matching entry in `threadMessages`
+ * (which omits duplicate primary body bytes over the wire to cut Convex egress in half).
+ */
+export function mergeThreadWithPrimaryMessage(
+  message: MessageFullItem,
+  threadMessages: readonly MessageFullItem[]
+): MessageFullItem[] {
+  if (threadMessages.length === 0) return [message];
+  let matched = false;
+  const hydrated = threadMessages.map((item) => {
+    if (item._id !== message._id) return item;
+    matched = true;
+    return {
+      ...item,
+      bodyText: item.bodyText ?? message.bodyText,
+      bodyHtml: item.bodyHtml ?? message.bodyHtml,
+      bodyTruncated: false,
+    };
+  });
+  return matched ? hydrated : [message, ...hydrated];
 }
 
 export function MessageView({
@@ -313,12 +377,10 @@ export function MessageView({
     });
   }, [message._id]);
 
-  const allMessages =
-    threadMessages.length > 0
-      ? threadMessages.some((m) => m._id === message._id)
-        ? threadMessages
-        : [message, ...threadMessages]
-      : [message];
+  const allMessages = useMemo(
+    () => mergeThreadWithPrimaryMessage(message, threadMessages),
+    [message, threadMessages]
+  );
 
   const toggleMessage = (id: string) => {
     setExpandedMessages((prev) => {
@@ -332,8 +394,12 @@ export function MessageView({
     });
   };
 
+  const canArchiveOrUnarchive =
+    canMutate && !message.isTrashed && !message.isSent && !message.isSpam;
+  const canToggleSpam = canMutate && !message.isTrashed && !message.isSent;
+
   useMailShortcuts({
-    onArchive: canMutate
+    onArchive: canArchiveOrUnarchive
       ? message.isArchived
         ? onUnarchive
         : onArchive
@@ -370,7 +436,7 @@ export function MessageView({
 
         <Separator orientation="vertical" className="h-6 mx-0.5" />
 
-        {canMutate && !message.isTrashed && (
+        {canArchiveOrUnarchive && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -393,6 +459,25 @@ export function MessageView({
             <TooltipContent>
               {message.isArchived ? "Move to Inbox (e)" : "Archive (e)"}
             </TooltipContent>
+          </Tooltip>
+        )}
+
+        {canToggleSpam && message.isSpam && onToggleSpam && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isBusy}
+                onClick={onToggleSpam}
+                className="h-8 gap-1.5 px-2.5 text-xs"
+              >
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                Not spam
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Move out of Spam to Inbox</TooltipContent>
           </Tooltip>
         )}
 
@@ -545,7 +630,7 @@ export function MessageView({
                 Mark as unread
               </DropdownMenuItem>
             )}
-            {canMutate && onToggleSpam && (
+            {canToggleSpam && onToggleSpam && (
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={onToggleSpam}>
