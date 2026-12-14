@@ -18,9 +18,9 @@ export async function handleClerkWebhookPost(
   deps: ClerkWebhookHandlerDeps = {}
 ): Promise<NextResponse> {
   const secret = deps.getSecret
-    ? deps.getSecret()
-    : process.env.CLERK_WEBHOOK_SIGNING_SECRET ||
-      process.env.CLERK_WEBHOOK_SECRET;
+    ? deps.getSecret()?.trim()
+    : process.env.CLERK_WEBHOOK_SIGNING_SECRET?.trim() ||
+      process.env.CLERK_WEBHOOK_SECRET?.trim();
 
   if (!secret) {
     return NextResponse.json(

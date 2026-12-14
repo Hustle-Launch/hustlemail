@@ -8,7 +8,6 @@ import { v } from "convex/values";
 import { internalMutation, mutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
-  requireDomainOwnership,
   requireIdentity,
   requireMailboxAccess,
   requireMessageAccess,
@@ -17,66 +16,26 @@ import {
 import {
   applyDailySpamDelta,
   applyMessageCounterDelta,
-  initMailboxCounter,
 } from "./lib/stats";
-
-function generateSelector(): string {
-  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
-  let result = "hustlemail";
-  for (let i = 0; i < 8; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
-}
+import { createDomainHandler, markDomainVerifiedHandler } from "./lib/domains";
+import { createMailboxHandler } from "./lib/mailboxes";
 
 export const createDomain = mutation({
   args: {
     name: v.string(),
   },
   handler: async (ctx, args) => {
-    const identity = await requireIdentity(ctx);
-    const normalizedName = args.name.trim().toLowerCase();
-
-    const existing = await ctx.db
-      .query("domains")
-      .withIndex("by_name", (q) => q.eq("name", normalizedName))
-      .first();
-
-    if (existing) {
-      throw new Error("Domain already registered");
-    }
-
-    const dkimSelector = generateSelector();
-
-    return await ctx.db.insert("domains", {
-      name: normalizedName,
-      ownerId: identity.subject,
-      status: "pending",
-      dkimSelector,
-      dkimPublicKey: "pending",
-      dkimPrivateKey: "pending",
-      spfRecord: "v=spf1 include:_spf.resend.com ~all",
-      dmarcRecord: `v=DMARC1; p=none; rua=mailto:dmarc@${normalizedName}`,
-      config: {
-        spamThreshold: 0.7,
-        largeFileStrategy: "bounce",
-        maxAttachmentSize: 25 * 1024 * 1024,
-      },
-      createdAt: Date.now(),
-    });
+    return await createDomainHandler(ctx, { name: args.name });
   },
 });
 
-export const verifyDomain = mutation({
+/**
+ * Internal-only domain verification patch (prevents client-side verification forgery).
+ */
+export const verifyDomain = internalMutation({
   args: { domainId: v.id("domains") },
   handler: async (ctx, args) => {
-    await requireDomainOwnership(ctx, args.domainId);
-
-    await ctx.db.patch(args.domainId, {
-      status: "active",
-      verifiedAt: Date.now(),
-    });
-
+    await markDomainVerifiedHandler(ctx, { id: args.domainId });
     return { success: true };
   },
 });
@@ -94,40 +53,7 @@ export const createMailbox = mutation({
     forwardTo: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const { user } = await requireDomainOwnership(ctx, args.domainId);
-
-    const existing = await ctx.db
-      .query("mailboxes")
-      .withIndex("by_domain_name", (q) =>
-        q.eq("domainId", args.domainId).eq("name", args.name)
-      )
-      .first();
-
-    if (existing) {
-      throw new Error("Mailbox already exists");
-    }
-
-    const mailboxId = await ctx.db.insert("mailboxes", {
-      domainId: args.domainId,
-      name: args.name,
-      displayName: args.displayName,
-      type: args.type,
-      forwardTo: args.forwardTo,
-      createdAt: Date.now(),
-    });
-
-    await initMailboxCounter(ctx, mailboxId, args.domainId);
-
-    if (user) {
-      await ctx.db.insert("mailboxAccess", {
-        userId: user._id,
-        mailboxId,
-        role: "owner",
-        createdAt: Date.now(),
-      });
-    }
-
-    return mailboxId;
+    return await createMailboxHandler(ctx, args);
   },
 });
 

@@ -57,7 +57,7 @@
      - `https://dashboard.clerk.com/apps/app_39aZuodR3msBxHWt8GISA4A0cHy/instances/ins_3N9GfE0By8pAbboPFGAn8MRiRNI/jwt-templates`
    - Confirm `clerk.mail.hustlelaunch.com` is verified and the `convex` JWT template exists (`aud: "convex"`, claims `email`, `email_verified`, `name`).
 2. **Convex Production Auth Isolation:**
-   - Open `https://dashboard.convex.dev/d/rare-swan-648/settings/environment-variables` (or run `convex env list --deployment-name rare-swan-648`).
+   - Open `https://dashboard.convex.dev/d/rare-swan-648/settings/environment-variables` (or run `bunx convex env list --deployment-name rare-swan-648`).
    - Confirm `CLERK_FRONTEND_API_URL` equals `https://clerk.mail.hustlelaunch.com` and `CLERK_JWT_ISSUER_DOMAIN` is unset.
 3. **Resend Live Outbound Delivery (Required for Pro `managed_outbound`):**
    - Open Vercel Production Env Settings: `https://vercel.com/hustle-launch/codemail-web/settings/environment-variables`
@@ -79,9 +79,9 @@
 3. Copy the endpoint's **Signing Secret** (`whsec_...`).
 4. Add `CLERK_WEBHOOK_SIGNING_SECRET` to **Vercel Production ONLY** (mark **Sensitive**, no trailing newline):
    - Dashboard: `https://vercel.com/hustle-launch/codemail-web/settings/environment-variables`
-   - Or CLI from repo root:
+   - Or CLI from repo root (reads secret silently so it never enters shell history or process argv):
      ```bash
-     printf '%s' 'whsec_REPLACE_ME' | vercel env add CLERK_WEBHOOK_SIGNING_SECRET production --sensitive
+     read -rs WHSEC && printf '%s' "$WHSEC" | vercel env add CLERK_WEBHOOK_SIGNING_SECRET production --sensitive; unset WHSEC
      ```
 5. **Redeploy Vercel Production** so the serverless route picks up `CLERK_WEBHOOK_SIGNING_SECRET`:
    - Dashboard: `https://vercel.com/hustle-launch/codemail-web/deployments` → latest Production deployment → **Redeploy**
@@ -212,9 +212,9 @@ rm -f /tmp/hustlemail-prod-billing.json
 
 If you enable Resend inbound webhooks to Convex:
 1. Endpoint URL: `https://rare-swan-648.convex.site/webhooks/resend`
-2. Set the Resend Svix secret on Convex Production:
+2. Set the Resend Svix secret on Convex Production (via dashboard UI or silent prompt so the secret stays out of shell history):
    ```bash
-   convex env set RESEND_WEBHOOK_SECRET 'whsec_REPLACE_ME' --deployment-name rare-swan-648
+   read -rs WHSEC && bunx convex env set RESEND_WEBHOOK_SECRET "$WHSEC" --deployment-name rare-swan-648; unset WHSEC
    ```
 
 ---

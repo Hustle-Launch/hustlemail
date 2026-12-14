@@ -70,7 +70,7 @@ export interface EntitlementApiResponse {
   features: BillingEntitlement["features"];
   subscription: BillingEntitlement["subscription"];
   jwtSynced: boolean;
-  billingEnabled?: boolean | null;
+  billingEnabled: boolean | null;
 }
 
 export const AUTH_REDIRECT_STORAGE_KEY = "hustlemail_after_auth_url";
@@ -85,7 +85,13 @@ export const DEFAULT_ALLOWED_ORIGINS = [
 function normalizeOriginCandidate(raw: string | undefined): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
-  if (!trimmed || /[\u0000-\u001f\u007f\s\\]/.test(trimmed)) return null;
+  if (
+    !trimmed ||
+    trimmed.startsWith("/") ||
+    /[\u0000-\u001f\u007f\s\\]/.test(trimmed)
+  ) {
+    return null;
+  }
 
   const hasHttpScheme = /^https?:\/\//i.test(trimmed);
   // Reject explicit non-HTTP schemes (e.g., ftp://, javascript:, http:/bad)
@@ -200,6 +206,46 @@ export function isBillingSyncComplete(params: {
   return params.expectProActivation
     ? params.isPro && params.managedOutbound && params.jwtSynced
     : params.jwtSynced;
+}
+
+export type UpgradedEffectAction =
+  | "reset_handled"
+  | "clear_disabled_noop"
+  | "clear_signed_out"
+  | "start_sync"
+  | "noop";
+
+/**
+ * Pure state-transition decision for BillingPanel's post-checkout `?upgraded=1` effect.
+ * Prevents same-session repeat-upgrade lockups and ensures `billingDisabled` flipping
+ * `false -> true` mid-sync or post-sync never stomps active spinner or completion messages.
+ */
+export function resolveUpgradedEffectAction(params: {
+  upgradedParam: boolean;
+  billingDisabled: boolean;
+  isLoaded: boolean;
+  isSignedIn: boolean;
+  syncInFlight: boolean;
+  upgradedHandled: boolean;
+}): UpgradedEffectAction {
+  if (!params.upgradedParam) {
+    return "reset_handled";
+  }
+  if (params.billingDisabled) {
+    return !params.syncInFlight && !params.upgradedHandled
+      ? "clear_disabled_noop"
+      : "noop";
+  }
+  if (!params.isLoaded) {
+    return "noop";
+  }
+  if (!params.isSignedIn) {
+    return "clear_signed_out";
+  }
+  if (params.upgradedHandled) {
+    return "noop";
+  }
+  return "start_sync";
 }
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;

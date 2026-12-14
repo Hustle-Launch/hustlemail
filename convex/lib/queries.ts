@@ -9,7 +9,6 @@ import { Doc, Id } from "../_generated/dataModel";
 import { hasMailboxAccess } from "./auth";
 import {
   MAX_ACCESS_RECORDS,
-  MAX_DOMAINS,
   MAX_MAILBOXES_PER_DOMAIN,
   MAX_MEMBERS_PER_MAILBOX,
   MAX_USERS_PER_DOMAIN,
@@ -27,9 +26,9 @@ import {
 } from "./messages";
 import {
   readDomainAnalytics,
-  readDomainWeeklyTotal,
   readMailboxWeeklyTotal,
 } from "./stats";
+import { enrichOwnedDomains } from "./domains";
 
 export async function listDomainsHandler(
   ctx: QueryCtx,
@@ -38,30 +37,7 @@ export async function listDomainsHandler(
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) return [];
 
-  const { startDay, endDay } = getRecentUtcDayRange(args.sinceDay);
-
-  const domains = await ctx.db
-    .query("domains")
-    .withIndex("by_owner", (q) => q.eq("ownerId", identity.subject))
-    .take(MAX_DOMAINS);
-
-  return await Promise.all(
-    domains.map(async (domain) => {
-      const [mailboxes, messagesThisWeek] = await Promise.all([
-        ctx.db
-          .query("mailboxes")
-          .withIndex("by_domain", (q) => q.eq("domainId", domain._id))
-          .take(MAX_MAILBOXES_PER_DOMAIN),
-        readDomainWeeklyTotal(ctx, domain._id, startDay, endDay),
-      ]);
-
-      return {
-        ...toSafeDomain(domain),
-        mailboxCount: mailboxes.length,
-        messagesThisWeek,
-      };
-    })
-  );
+  return await enrichOwnedDomains(ctx, identity.subject, args.sinceDay);
 }
 
 export async function getDomainHandler(

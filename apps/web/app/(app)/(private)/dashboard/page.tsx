@@ -1,24 +1,29 @@
 /**
- * Dashboard page displaying domain management.
- * Shows domain cards with DNS status and statistics.
- * @module app/(private)/dashboard/page
+ * Dashboard page displaying live auth-scoped domain management backed by Convex `domains:list`.
+ * Handles unavailable backend, auth session sync, loading skeletons, query error boundary,
+ * empty state, live domain cards, and accessible confirmed deletion (`domains:remove`).
+ * @module app/(app)/(private)/dashboard/page
  */
 
 "use client";
 
-import { useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
   Globe,
   CheckCircle,
   AlertCircle,
   Clock,
+  Loader2,
   MoreVertical,
   ExternalLink,
   Settings,
   Trash,
   Mail,
   Shield,
+  Plus,
+  RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,231 +32,562 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { useConvexEnabled } from "@/components/convex-provider";
+import {
+  DashboardDomainItem,
+  domainsListRef,
+  domainsRemoveRef,
+} from "@/lib/convex-api";
+import {
+  formatConvexError,
+  getDomainStatusMeta,
+  getWeeklySinceDayUtc,
+} from "@/lib/domains";
 
-/** Mock domain data for demo - replace with Convex query in production. */
-const mockDomains = [
-  {
-    id: "1",
-    name: "mycompany.com",
-    status: "active",
-    mailboxes: 5,
-    messagesThisWeek: 234,
-    createdAt: "2026-01-15",
-    dnsStatus: {
-      mx: true,
-      spf: true,
-      dkim: true,
-      dmarc: false,
-    },
-  },
-  {
-    id: "2",
-    name: "startup.io",
-    status: "pending",
-    mailboxes: 2,
-    messagesThisWeek: 0,
-    createdAt: "2026-02-10",
-    dnsStatus: {
-      mx: false,
-      spf: false,
-      dkim: false,
-      dmarc: false,
-    },
-  },
-];
-
-/**
- * Status badge for domain verification state.
- * @param status - Domain status (active, pending, error).
- * @returns Colored badge with icon.
- */
 function StatusBadge({ status }: { status: string }) {
-  if (status === "active") {
+  const meta = getDomainStatusMeta(status);
+  if (meta.tone === "emerald") {
     return (
-      <span className="flex items-center gap-1 text-sm text-emerald-400">
-        <CheckCircle className="h-4 w-4" />
-        Active
+      <span className="inline-flex items-center gap-1 text-sm text-emerald-400">
+        <CheckCircle className="h-4 w-4" aria-hidden="true" />
+        {meta.label}
       </span>
     );
   }
-  if (status === "pending") {
+  if (meta.tone === "indigo") {
     return (
-      <span className="flex items-center gap-1 text-sm text-amber-400">
-        <Clock className="h-4 w-4" />
-        Pending DNS
+      <span className="inline-flex items-center gap-1 text-sm text-indigo-300">
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+        {meta.label}
+      </span>
+    );
+  }
+  if (meta.tone === "amber") {
+    return (
+      <span className="inline-flex items-center gap-1 text-sm text-amber-300">
+        <Clock className="h-4 w-4" aria-hidden="true" />
+        {meta.label}
       </span>
     );
   }
   return (
-    <span className="flex items-center gap-1 text-sm text-red-400">
-      <AlertCircle className="h-4 w-4" />
-      Error
+    <span className="inline-flex items-center gap-1 text-sm text-red-400">
+      <AlertCircle className="h-4 w-4" aria-hidden="true" />
+      {meta.label}
     </span>
   );
 }
 
-/**
- * DNS record status indicator dot.
- * @param configured - Whether the record is configured.
- * @returns Colored dot element.
- */
-function DnsStatusDot({ configured }: { configured: boolean }) {
+function formatDate(tsMs: number | undefined): string {
+  if (typeof tsMs !== "number" || !Number.isFinite(tsMs)) return "—";
+  try {
+    return new Date(tsMs).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  } catch {
+    return "—";
+  }
+}
+
+function DomainsLoadingSkeleton() {
   return (
-    <span
-      className={`inline-block h-2 w-2 rounded-full ${
-        configured ? "bg-emerald-500" : "bg-zinc-600"
-      }`}
-    />
+    <div aria-busy="true" className="space-y-4">
+      <div role="status" className="sr-only">
+        Loading your domains…
+      </div>
+      {[0, 1].map((idx) => (
+        <div
+          key={idx}
+          aria-hidden="true"
+          className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-6"
+        >
+          <div className="flex items-center gap-4">
+            <div className="h-12 w-12 rounded-lg bg-zinc-800 animate-pulse" />
+            <div className="space-y-2 flex-1">
+              <div className="h-5 w-48 rounded bg-zinc-800 animate-pulse" />
+              <div className="h-4 w-32 rounded bg-zinc-800/70 animate-pulse" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="h-20 rounded-lg bg-zinc-800/60 animate-pulse" />
+            <div className="h-20 rounded-lg bg-zinc-800/60 animate-pulse" />
+            <div className="sm:col-span-2 h-20 rounded-lg bg-zinc-800/60 animate-pulse" />
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 
-/**
- * Dashboard/Domains page component.
- * @returns The domains management page.
- */
+class DomainsErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          role="alert"
+          data-testid="domains-error-state"
+          className="rounded-xl border border-red-900/60 bg-red-950/30 p-6 space-y-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle
+              className="h-5 w-5 text-red-400 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-white">
+                Unable to load domains
+              </h2>
+              <p className="text-sm text-zinc-300">
+                {formatConvexError(
+                  this.state.error,
+                  "We could not load your domains right now. Please try again."
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="border-zinc-500 text-zinc-100 hover:bg-zinc-800 hover:text-white"
+              onClick={() => this.setState({ error: null })}
+            >
+              <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+              Retry
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-zinc-300 hover:text-white"
+              onClick={() => window.location.reload()}
+            >
+              Reload page
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function DashboardDomainsLive() {
+  const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+  const sinceDay = useMemo(() => getWeeklySinceDayUtc(), []);
+  const domains = useQuery(
+    domainsListRef,
+    isAuthenticated ? { sinceDay } : "skip"
+  );
+  const removeDomain = useMutation(domainsRemoveRef);
+
+  const [domainToDelete, setDomainToDelete] =
+    useState<DashboardDomainItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = useState("");
+  const deletingRef = useRef(false);
+
+  const handleConfirmDelete = async () => {
+    if (!domainToDelete || deletingRef.current) return;
+    deletingRef.current = true;
+    setIsDeleting(true);
+    setDeleteError(null);
+    const targetName = domainToDelete.name;
+    try {
+      await removeDomain({ id: domainToDelete._id });
+      setDomainToDelete(null);
+      setStatusAnnouncement(`Removed ${targetName}.`);
+    } catch (err: unknown) {
+      setDeleteError(
+        formatConvexError(
+          err,
+          `Could not remove ${targetName}. Please try again.`
+        )
+      );
+    } finally {
+      deletingRef.current = false;
+      setIsDeleting(false);
+    }
+  };
+
+  if (isAuthLoading || (isAuthenticated && domains === undefined)) {
+    return <DomainsLoadingSkeleton />;
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <div
+        role="alert"
+        data-testid="domains-unauthenticated-state"
+        className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-6 space-y-4"
+      >
+        <div className="flex items-start gap-3">
+          <AlertCircle
+            className="h-5 w-5 text-amber-300 shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-white">
+              Backend session unavailable
+            </h2>
+            <p className="text-sm text-zinc-200">
+              Your sign-in session could not authenticate with the live domain
+              service. Retry to refresh your session token, or sign in again.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="border-zinc-500 text-zinc-100 hover:bg-zinc-800 hover:text-white"
+            onClick={() => window.location.reload()}
+          >
+            <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+            Retry
+          </Button>
+          <Button asChild size="sm" variant="ghost" className="text-zinc-200">
+            <Link href="/sign-in?redirect_url=/dashboard">Sign in again</Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const domainList = domains ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div role="status" aria-live="polite" className="sr-only">
+        {statusAnnouncement}
+      </div>
+
+      {domainList.length === 0 ? (
+        <div
+          data-testid="domains-empty-state"
+          className="flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800 bg-zinc-900/30 px-6 py-16 text-center"
+        >
+          <Globe className="h-12 w-12 text-zinc-400" aria-hidden="true" />
+          <h2 className="mt-4 text-lg font-medium text-white">No domains yet</h2>
+          <p className="mt-1 max-w-md text-sm text-zinc-400">
+            Add your first custom domain to configure DNS records, create
+            mailboxes, and start sending and receiving email.
+          </p>
+          <Link
+            href="/dashboard/domains/new"
+            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Add Domain
+          </Link>
+        </div>
+      ) : (
+        <div className="grid gap-4" data-testid="domains-list">
+          {domainList.map((domain) => {
+            const setupHref = `/dashboard/domains/new?domainId=${encodeURIComponent(domain._id)}`;
+            return (
+              <div
+                key={domain._id}
+                className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 transition-colors hover:border-zinc-700"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-start gap-4 min-w-0">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+                      <Globe
+                        className="h-6 w-6 text-indigo-400"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <h2 className="truncate text-lg font-medium text-white">
+                          {domain.name}
+                        </h2>
+                        <StatusBadge status={domain.status} />
+                      </div>
+                      <p className="mt-1 text-sm text-zinc-400">
+                        Added {formatDate(domain.createdAt)}
+                        {domain.verifiedAt
+                          ? ` · Verified ${formatDate(domain.verifiedAt)}`
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Actions for ${domain.name}`}
+                        className="text-zinc-300 hover:text-white shrink-0"
+                      >
+                        <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-52">
+                      <DropdownMenuItem asChild>
+                        <Link href={setupHref}>
+                          <Shield className="mr-2 h-4 w-4" aria-hidden="true" />
+                          DNS Setup &amp; Verify
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild>
+                        <Link href="/mail/inbox">
+                          <ExternalLink
+                            className="mr-2 h-4 w-4"
+                            aria-hidden="true"
+                          />
+                          Open Web Mail
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild>
+                        <Link href="/dashboard/settings">
+                          <Settings
+                            className="mr-2 h-4 w-4"
+                            aria-hidden="true"
+                          />
+                          Domain Settings
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className="text-red-400 focus:text-red-300"
+                        onSelect={() => {
+                          setDeleteError(null);
+                          setDomainToDelete(domain);
+                        }}
+                      >
+                        <Trash className="mr-2 h-4 w-4" aria-hidden="true" />
+                        Delete Domain
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+
+                {/* Stats */}
+                <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="rounded-lg bg-zinc-800/50 p-3">
+                    <div className="flex items-center gap-2 text-zinc-400">
+                      <Mail className="h-4 w-4" aria-hidden="true" />
+                      <span className="text-xs uppercase tracking-wide">
+                        Mailboxes
+                      </span>
+                    </div>
+                    <p className="mt-1 text-2xl font-semibold text-white">
+                      {domain.mailboxCount}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-zinc-800/50 p-3">
+                    <div className="flex items-center gap-2 text-zinc-400">
+                      <Mail className="h-4 w-4" aria-hidden="true" />
+                      <span className="text-xs uppercase tracking-wide">
+                        This Week
+                      </span>
+                    </div>
+                    <p className="mt-1 text-2xl font-semibold text-white">
+                      {domain.messagesThisWeek}
+                    </p>
+                  </div>
+                  <div className="sm:col-span-2 rounded-lg bg-zinc-800/50 p-3 flex flex-col justify-between gap-2">
+                    <div className="flex items-center gap-2 text-zinc-400">
+                      <Shield className="h-4 w-4" aria-hidden="true" />
+                      <span className="text-xs uppercase tracking-wide">
+                        DNS Configuration
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {domain.status === "active" ? (
+                        <span className="text-sm text-emerald-300">
+                          Required MX &amp; SPF records verified
+                        </span>
+                      ) : domain.status === "suspended" ? (
+                        <span className="text-sm text-red-300">
+                          Domain suspended — contact support
+                        </span>
+                      ) : (
+                        <span className="text-sm text-zinc-300">
+                          DNS verification required before mail routing activates
+                        </span>
+                      )}
+                      {domain.status !== "suspended" && (
+                        <Link
+                          href={setupHref}
+                          className="text-sm font-medium text-indigo-300 hover:text-indigo-200 hover:underline"
+                        >
+                          {domain.status === "active"
+                            ? "View DNS Records →"
+                            : "Configure DNS →"}
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Accessible Delete Confirmation Dialog */}
+      <Dialog
+        open={domainToDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !isDeleting) {
+            setDomainToDelete(null);
+            setDeleteError(null);
+          }
+        }}
+      >
+        <DialogContent
+          className="border-zinc-800 bg-zinc-900 text-zinc-100"
+          onEscapeKeyDown={(e) => {
+            if (isDeleting) e.preventDefault();
+          }}
+          onPointerDownOutside={(e) => {
+            if (isDeleting) e.preventDefault();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="text-white">
+              Delete {domainToDelete?.name}?
+            </DialogTitle>
+            <DialogDescription className="text-zinc-300">
+              This permanently deletes{" "}
+              <strong className="text-white">{domainToDelete?.name}</strong> and
+              schedules permanent removal of all mailboxes, messages, and
+              statistics under this domain. This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+
+          {deleteError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-900/60 bg-red-950/40 px-3 py-2 text-sm text-red-200"
+            >
+              {deleteError}
+            </div>
+          )}
+
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeleting}
+              className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
+              onClick={() => {
+                setDomainToDelete(null);
+                setDeleteError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isDeleting}
+              className="bg-red-600 text-white hover:bg-red-500"
+              onClick={() => void handleConfirmDelete()}
+            >
+              {isDeleting ? (
+                <>
+                  <Loader2
+                    className="mr-2 h-4 w-4 animate-spin"
+                    aria-hidden="true"
+                  />
+                  Deleting…
+                </>
+              ) : (
+                "Delete Domain"
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function DomainsUnavailableState() {
+  return (
+    <div
+      role="alert"
+      data-testid="domains-backend-unavailable"
+      className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-6 space-y-3"
+    >
+      <div className="flex items-start gap-3">
+        <AlertCircle
+          className="h-5 w-5 text-amber-300 shrink-0 mt-0.5"
+          aria-hidden="true"
+        />
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold text-white">
+            Live domain management is unavailable
+          </h2>
+          <p className="text-sm text-zinc-200">
+            The backend connection is not configured for this environment.
+            Verify authentication and Convex deployment settings, then reload.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function DomainsPage() {
-  const [domains] = useState(mockDomains);
+  const convexEnabled = useConvexEnabled();
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div>
-        <h1 className="text-2xl font-semibold text-white">Domains</h1>
-        <p className="mt-1 text-sm text-zinc-400">
-          Manage your email domains and DNS configuration
-        </p>
-      </div>
-
-      {/* Domain cards */}
-      <div className="grid gap-4">
-        {domains.map((domain) => (
-          <div
-            key={domain.id}
-            className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 transition-colors hover:border-zinc-700"
-          >
-            <div className="flex items-start justify-between">
-              <div className="flex items-start gap-4">
-                <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-indigo-500/10">
-                  <Globe className="h-6 w-6 text-indigo-400" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-3">
-                    <h3 className="text-lg font-medium text-white">
-                      {domain.name}
-                    </h3>
-                    <StatusBadge status={domain.status} />
-                  </div>
-                  <p className="mt-1 text-sm text-zinc-500">
-                    Added {new Date(domain.createdAt).toLocaleDateString()}
-                  </p>
-                </div>
-              </div>
-
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" className="text-zinc-400">
-                    <MoreVertical className="h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-48">
-                  <DropdownMenuItem asChild>
-                    <Link href="/mail/inbox">
-                      <ExternalLink className="mr-2 h-4 w-4" aria-hidden="true" />
-                      Open Web Mail
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/dashboard/settings">
-                      <Settings className="mr-2 h-4 w-4" aria-hidden="true" />
-                      Domain Settings
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem className="text-red-400">
-                    <Trash className="mr-2 h-4 w-4" aria-hidden="true" />
-                    Delete Domain
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-
-            {/* Stats */}
-            <div className="mt-6 grid grid-cols-4 gap-4">
-              <div className="rounded-lg bg-zinc-800/50 p-3">
-                <div className="flex items-center gap-2 text-zinc-400">
-                  <Mail className="h-4 w-4" />
-                  <span className="text-xs uppercase tracking-wide">
-                    Mailboxes
-                  </span>
-                </div>
-                <p className="mt-1 text-2xl font-semibold text-white">
-                  {domain.mailboxes}
-                </p>
-              </div>
-              <div className="rounded-lg bg-zinc-800/50 p-3">
-                <div className="flex items-center gap-2 text-zinc-400">
-                  <Mail className="h-4 w-4" />
-                  <span className="text-xs uppercase tracking-wide">
-                    This Week
-                  </span>
-                </div>
-                <p className="mt-1 text-2xl font-semibold text-white">
-                  {domain.messagesThisWeek}
-                </p>
-              </div>
-              <div className="col-span-2 rounded-lg bg-zinc-800/50 p-3">
-                <div className="flex items-center gap-2 text-zinc-400">
-                  <Shield className="h-4 w-4" />
-                  <span className="text-xs uppercase tracking-wide">
-                    DNS Records
-                  </span>
-                </div>
-                <div className="mt-2 flex items-center gap-4">
-                  <span className="flex items-center gap-1.5 text-sm text-zinc-300">
-                    <DnsStatusDot configured={domain.dnsStatus.mx} />
-                    MX
-                  </span>
-                  <span className="flex items-center gap-1.5 text-sm text-zinc-300">
-                    <DnsStatusDot configured={domain.dnsStatus.spf} />
-                    SPF
-                  </span>
-                  <span className="flex items-center gap-1.5 text-sm text-zinc-300">
-                    <DnsStatusDot configured={domain.dnsStatus.dkim} />
-                    DKIM
-                  </span>
-                  <span className="flex items-center gap-1.5 text-sm text-zinc-300">
-                    <DnsStatusDot configured={domain.dnsStatus.dmarc} />
-                    DMARC
-                  </span>
-                  {domain.status === "pending" && (
-                    <Link
-                      href="/dashboard/domains/new"
-                      className="ml-auto text-sm text-indigo-400 hover:underline"
-                    >
-                      Configure DNS →
-                    </Link>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Empty state */}
-      {domains.length === 0 && (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800 py-16">
-          <Globe className="h-12 w-12 text-zinc-600" />
-          <h3 className="mt-4 text-lg font-medium text-white">No domains yet</h3>
-          <p className="mt-1 text-sm text-zinc-500">
-            Add your first domain to get started
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-white">Domains</h1>
+          <p className="mt-1 text-sm text-zinc-400">
+            Manage your email domains, mailboxes, and DNS verification
           </p>
+        </div>
+        {convexEnabled && (
           <Link
             href="/dashboard/domains/new"
-            className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
           >
+            <Plus className="h-4 w-4" aria-hidden="true" />
             Add Domain
           </Link>
-        </div>
+        )}
+      </div>
+
+      {convexEnabled ? (
+        <DomainsErrorBoundary>
+          <DashboardDomainsLive />
+        </DomainsErrorBoundary>
+      ) : (
+        <DomainsUnavailableState />
       )}
     </div>
   );

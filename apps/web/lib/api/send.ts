@@ -298,7 +298,7 @@ export async function handleSendPost(
   }
 
   // 5. Ensure Resend API key is configured
-  const resendApiKey = env.RESEND_API_KEY;
+  const resendApiKey = env.RESEND_API_KEY?.trim();
   if (!resendApiKey) {
     return NextResponse.json(
       { error: "Email sending not configured" },
@@ -308,7 +308,9 @@ export async function handleSendPost(
 
   // 6. Lock `from` to server-configured sender domain and send via Resend
   const senderDomain =
-    env.HUSTLEMAIL_DOMAIN || env.hustlemail_DOMAIN || "mail.hustlelaunch.com";
+    env.HUSTLEMAIL_DOMAIN?.trim() ||
+    env.hustlemail_DOMAIN?.trim() ||
+    "mail.hustlelaunch.com";
   const fromAddress = `HustleMail <noreply@${senderDomain}>`;
 
   try {

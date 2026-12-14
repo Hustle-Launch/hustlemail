@@ -10,6 +10,7 @@ import {
   mergeEntitlementUpdate,
   parseClerkBillingWebhookEvent,
   resolveNextBillingEnabled,
+  resolveUpgradedEffectAction,
   sanitizeRedirectPath,
   shouldInitBillingSync,
 } from "./lib/billing";
@@ -1182,6 +1183,118 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     expect(mergedTransient.billingEnabled).toBe(false);
     expect(mergedTransient.jwtSynced).toBe(false);
 
+    // Also preserves billingEnabled across null (API response shape without isAuthenticated) & updates false -> true
+    const mergedNullApi = mergeEntitlementUpdate(prevEntitlement, {
+      userId: "u1",
+      plan: "free",
+      isPro: false,
+      features: prevEntitlement.features,
+      subscription: null,
+      jwtSynced: true,
+      billingEnabled: null,
+    });
+    expect(mergedNullApi.isAuthenticated).toBe(true);
+    expect(mergedNullApi.billingEnabled).toBe(false);
+
+    const mergedActivated = mergeEntitlementUpdate(prevEntitlement, {
+      userId: "u1",
+      plan: "pro",
+      isPro: true,
+      features: {
+        managed_infrastructure: true,
+        managed_outbound: true,
+        managed_spam_ai: true,
+        email_support: true,
+      },
+      subscription: null,
+      jwtSynced: true,
+      billingEnabled: true,
+    });
+    expect(mergedActivated.billingEnabled).toBe(true);
+    expect(mergedActivated.isPro).toBe(true);
+
+    // resolveUpgradedEffectAction prevents repeat-upgrade lockup & billingDisabled mid-sync clobber
+    expect(
+      resolveUpgradedEffectAction({
+        upgradedParam: false,
+        billingDisabled: false,
+        isLoaded: true,
+        isSignedIn: true,
+        syncInFlight: false,
+        upgradedHandled: true,
+      })
+    ).toBe("reset_handled");
+    expect(
+      resolveUpgradedEffectAction({
+        upgradedParam: true,
+        billingDisabled: true,
+        isLoaded: true,
+        isSignedIn: true,
+        syncInFlight: false,
+        upgradedHandled: false,
+      })
+    ).toBe("clear_disabled_noop");
+    expect(
+      resolveUpgradedEffectAction({
+        upgradedParam: true,
+        billingDisabled: true,
+        isLoaded: true,
+        isSignedIn: true,
+        syncInFlight: true,
+        upgradedHandled: true,
+      })
+    ).toBe("noop");
+    expect(
+      resolveUpgradedEffectAction({
+        upgradedParam: true,
+        billingDisabled: true,
+        isLoaded: true,
+        isSignedIn: true,
+        syncInFlight: false,
+        upgradedHandled: true,
+      })
+    ).toBe("noop");
+    expect(
+      resolveUpgradedEffectAction({
+        upgradedParam: true,
+        billingDisabled: false,
+        isLoaded: false,
+        isSignedIn: false,
+        syncInFlight: false,
+        upgradedHandled: false,
+      })
+    ).toBe("noop");
+    expect(
+      resolveUpgradedEffectAction({
+        upgradedParam: true,
+        billingDisabled: false,
+        isLoaded: true,
+        isSignedIn: false,
+        syncInFlight: false,
+        upgradedHandled: false,
+      })
+    ).toBe("clear_signed_out");
+    expect(
+      resolveUpgradedEffectAction({
+        upgradedParam: true,
+        billingDisabled: false,
+        isLoaded: true,
+        isSignedIn: true,
+        syncInFlight: false,
+        upgradedHandled: false,
+      })
+    ).toBe("start_sync");
+    expect(
+      resolveUpgradedEffectAction({
+        upgradedParam: true,
+        billingDisabled: false,
+        isLoaded: true,
+        isSignedIn: true,
+        syncInFlight: false,
+        upgradedHandled: true,
+      })
+    ).toBe("noop");
+
     // Free user when billingEnabled=false finishes sync immediately even if expectProActivation was true
     expect(
       isBillingSyncComplete({
@@ -1270,8 +1383,20 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     });
     expect(previewResult.afterAuthUrl).toBe("/dashboard/billing?plan=pro");
 
-    // Malicious schemes, userinfo, backslashes, whitespace, and invalid URLs are all ignored
+    // Bare host:port & origin deduplication
+    const withPortAndDup = getAllowedOrigins({
+      VERCEL_URL: "localhost:3001",
+      VERCEL_BRANCH_URL: "https://mail.hustlelaunch.com",
+    });
+    expect(withPortAndDup).toContain("https://localhost:3001");
+    expect(
+      withPortAndDup.filter((o) => o === "https://mail.hustlelaunch.com").length
+    ).toBe(1);
+
+    // Malicious schemes, protocol-relative, userinfo, backslashes, whitespace, and invalid URLs are all ignored
     for (const bad of [
+      "//evil.com",
+      "/relative/path",
       "mail.hustlelaunch.com@evil.com",
       "bad host\n",
       "ftp://evil.com",
@@ -1358,5 +1483,65 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
         "Live outbound email sending is disabled in billing test mode"
       );
     }
+
+    // Whitespace-only RESEND_API_KEY fails closed with 503; newline-padded RESEND_API_KEY & HUSTLEMAIL_DOMAIN are trimmed
+    const blankKeyRes = await handleSendPost(makeSendReq(), {
+      getAuth: proAuth,
+      getEnv: () => ({
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_123",
+        RESEND_API_KEY: "   \n ",
+      }),
+    });
+    expect(blankKeyRes.status).toBe(503);
+
+    let capturedKey = "";
+    let capturedFrom = "";
+    const trimmedSendRes = await handleSendPost(makeSendReq(), {
+      getAuth: proAuth,
+      getEnv: () => ({
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_123",
+        RESEND_API_KEY: " re_live_key \n",
+        HUSTLEMAIL_DOMAIN: "   ",
+        hustlemail_DOMAIN: " custom.hustlelaunch.com\n",
+      }),
+      sendEmail: async (apiKey, payload) => {
+        capturedKey = apiKey;
+        capturedFrom = payload.from;
+        return { data: { id: "email_1" }, error: null };
+      },
+    });
+    expect(trimmedSendRes.status).toBe(200);
+    expect(capturedKey).toBe("re_live_key");
+    expect(capturedFrom).toBe("HustleMail <noreply@custom.hustlelaunch.com>");
+
+    // Webhook handler trims whitespace-only secret (500) and newline-padded secret (validates Svix cleanly)
+    const blankWebhookRes = await handleClerkWebhookPost(
+      new NextRequest("https://mail.hustlelaunch.com/api/webhooks/clerk", {
+        method: "POST",
+        body: "{}",
+      }),
+      { getSecret: () => "   \n" }
+    );
+    expect(blankWebhookRes.status).toBe(500);
+
+    const rawSecret = "whsec_" + Buffer.from("0123456789abcdef").toString("base64");
+    const wh = new Webhook(rawSecret);
+    const bodyText = JSON.stringify({ type: "user.created", data: { id: "user_1" } });
+    const msgId = "msg_trim_test";
+    const ts = new Date();
+    const sig = wh.sign(msgId, ts, bodyText);
+    const paddedWebhookRes = await handleClerkWebhookPost(
+      new NextRequest("https://mail.hustlelaunch.com/api/webhooks/clerk", {
+        method: "POST",
+        headers: {
+          "svix-id": msgId,
+          "svix-timestamp": String(Math.floor(ts.getTime() / 1000)),
+          "svix-signature": sig,
+        },
+        body: bodyText,
+      }),
+      { getSecret: () => `  ${rawSecret}\n`, logger: () => {} }
+    );
+    expect(paddedWebhookRes.status).toBe(200);
   });
 });

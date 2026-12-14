@@ -538,7 +538,7 @@ program
               
               // In non-interactive mode, auto-proceed
               const isNonInteractive = process.env.CI === "true" || !process.stdin.isTTY;
-              let proceed = isNonInteractive;
+              let proceed: boolean | symbol = isNonInteractive;
               
               if (!isNonInteractive) {
                 proceed = await p.confirm({
@@ -547,7 +547,7 @@ program
                 });
               }
               
-              if (!proceed || p.isCancel(proceed)) {
+              if (p.isCancel(proceed) || !proceed) {
                 p.cancel("Deploy cancelled - resolve Resend domain limit first");
                 process.exit(1);
               }

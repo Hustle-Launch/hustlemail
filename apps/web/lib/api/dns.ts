@@ -1,12 +1,16 @@
 /**
  * Injectable handler for GET /api/dns/[domain].
- * Requires authenticated Clerk session, enforces strict RFC 1035 domain validation
- * (rejecting local/internal/IP hostnames), and performs anchored MX/SPF/CNAME checks.
+ * Requires authenticated Clerk session, enforces strict RFC 1035 domain & selector
+ * validation (rejecting local/internal/IP hostnames and >253-char FQDNs), and performs
+ * anchored MX/SPF/DKIM/DMARC/CNAME checks aligned with DEPLOY.md and Convex domains.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import dns from "dns/promises";
+import { isValidPublicDomain, validateDnsSelector } from "@/lib/domains";
+
+export { isValidPublicDomain };
 
 interface MxRecord {
   exchange: string;
@@ -21,24 +25,6 @@ interface DnsRecordCheck {
   status: "pass" | "fail" | "pending";
 }
 
-const RESERVED_TLDS = new Set([
-  "localhost",
-  "localdomain",
-  "local",
-  "internal",
-  "corp",
-  "intranet",
-  "private",
-  "arpa",
-  "lan",
-  "home",
-  "invalid",
-  "test",
-  "example",
-]);
-
-/** 253 RFC 1035 max minus "hustlemail._domainkey." (22 chars) = 231 max domain length. */
-const MAX_PUBLIC_DOMAIN_LEN = 231;
 const DNS_PER_QUERY_TIMEOUT_MS = 3000;
 const DNS_OVERALL_TIMEOUT_MS = 5000;
 
@@ -46,24 +32,6 @@ const PRIVATE_HEADERS = {
   "Cache-Control": "no-store, private",
   Vary: "Cookie, Authorization",
 };
-
-const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-
-export function isValidPublicDomain(raw: string): boolean {
-  if (!raw || raw.length > MAX_PUBLIC_DOMAIN_LEN) return false;
-  const domain = raw.toLowerCase();
-  if (IPV4_RE.test(domain) || domain.includes(":")) return false;
-
-  const labels = domain.split(".");
-  if (labels.length < 2) return false;
-
-  const tld = labels[labels.length - 1];
-  if (tld.length < 2 || !/^[a-z]{2,63}$/.test(tld)) return false;
-  if (RESERVED_TLDS.has(tld)) return false;
-
-  return labels.every((label) => LABEL_RE.test(label));
-}
 
 export interface DnsHandlerDeps {
   getAuth?: () => Promise<{ userId: string | null }>;
@@ -75,7 +43,7 @@ export interface DnsHandlerDeps {
 }
 
 export async function handleDnsGet(
-  _request: NextRequest,
+  request: NextRequest,
   rawDomain: string,
   deps: DnsHandlerDeps = {}
 ): Promise<NextResponse> {
@@ -102,6 +70,19 @@ export async function handleDnsGet(
     );
   }
 
+  const selectorParam = request.nextUrl?.searchParams.get("selector") ?? null;
+  const selectorValidation = validateDnsSelector(selectorParam, domain);
+  if (!selectorValidation.valid) {
+    return NextResponse.json(
+      { error: selectorValidation.error ?? "Invalid DKIM selector" },
+      { status: 400, headers: PRIVATE_HEADERS }
+    );
+  }
+  const dkimSelector = selectorValidation.selector;
+  const dkimHost = `${dkimSelector}._domainkey.${domain}`;
+  const dkimPending =
+    request.nextUrl?.searchParams.get("dkimPending") === "1";
+
   const ownedResolver = deps.resolver
     ? null
     : new dns.Resolver({ timeout: DNS_PER_QUERY_TIMEOUT_MS, tries: 1 });
@@ -123,7 +104,7 @@ export async function handleDnsGet(
     },
     dkim: {
       type: "TXT",
-      host: "hustlemail._domainkey",
+      host: `${dkimSelector}._domainkey`,
       value: "v=DKIM1; k=rsa; p=<generated-per-domain>",
       purpose: "Signs outgoing emails to prevent spoofing",
     },
@@ -135,9 +116,9 @@ export async function handleDnsGet(
     },
     webmail: {
       type: "CNAME",
-      host: "mail",
+      host: "app",
       value: "mail.hustlelaunch.com",
-      purpose: `Enables web mail access at mail.${domain}`,
+      purpose: `Enables optional custom web mail address at app.${domain}`,
     },
   };
 
@@ -179,7 +160,7 @@ export async function handleDnsGet(
     }
   }
 
-  // Run all 5 DNS checks in parallel under a hard overall timeout to prevent sequential DoS
+  // Run all DNS checks in parallel under a hard overall timeout to prevent sequential DoS
   let overallTimer: ReturnType<typeof setTimeout> | undefined;
   if (ownedResolver) {
     overallTimer = setTimeout(() => {
@@ -201,12 +182,11 @@ export async function handleDnsGet(
     [mx, txt, dkim, dmarc, cname] = await Promise.all([
       resolveDns(() => resolver.resolveMx(domain), [] as MxRecord[]),
       resolveDns(() => resolver.resolveTxt(domain), [] as string[][]),
-      resolveDns(
-        () => resolver.resolveTxt(`hustlemail._domainkey.${domain}`),
-        [] as string[][]
-      ),
+      dkimPending
+        ? Promise.resolve({ data: [] as string[][] })
+        : resolveDns(() => resolver.resolveTxt(dkimHost), [] as string[][]),
       resolveDns(() => resolver.resolveTxt(`_dmarc.${domain}`), [] as string[][]),
-      resolveDns(() => resolver.resolveCname(`mail.${domain}`), [] as string[]),
+      resolveDns(() => resolver.resolveCname(`app.${domain}`), [] as string[]),
     ]);
   } finally {
     if (overallTimer) clearTimeout(overallTimer);
@@ -243,19 +223,32 @@ export async function handleDnsGet(
     status: txt.error ? "fail" : hasSpf ? "pass" : "fail",
   });
 
-  // DKIM check
-  const dkimRecord = dkim.data
-    .map((parts) => parts.join(""))
-    .find((r) => /^v=DKIM1;/i.test(r));
-  checks.push({
-    type: "TXT (DKIM)",
-    host: `hustlemail._domainkey.${domain}`,
-    expectedValue: records.dkim.value,
-    actualValue: dkim.error?.message ?? dkimRecord ?? "Not set",
-    status: dkim.error ? "fail" : dkimRecord ? "pass" : "fail",
-  });
+  // DKIM check (non-blocking when dkimPending=1; rejects literal p=pending otherwise)
+  if (dkimPending) {
+    checks.push({
+      type: "TXT (DKIM)",
+      host: dkimHost,
+      expectedValue: "Provisioned after domain activation",
+      actualValue: "DKIM key provisioning pending",
+      status: "pending",
+    });
+  } else {
+    const dkimRecord = dkim.data
+      .map((parts) => parts.join(""))
+      .find(
+        (r) =>
+          /^v=DKIM1;/i.test(r) && !/(?:^|;\s*)p=pending(?:;|\s|$)/i.test(r)
+      );
+    checks.push({
+      type: "TXT (DKIM)",
+      host: dkimHost,
+      expectedValue: records.dkim.value,
+      actualValue: dkim.error?.message ?? dkimRecord ?? "Not set",
+      status: dkim.error ? "fail" : dkimRecord ? "pass" : "fail",
+    });
+  }
 
-  // DMARC check
+  // Optional DMARC check
   const dmarcRecord = dmarc.data
     .map((parts) => parts.join(""))
     .find((r) => /^v=DMARC1;/i.test(r));
@@ -267,7 +260,7 @@ export async function handleDnsGet(
     status: dmarc.error ? "fail" : dmarcRecord ? "pass" : "pending",
   });
 
-  // Exact anchored CNAME check
+  // Optional anchored CNAME check on `app.<domain>` (distinct from `mail.<domain>` MX host)
   const allowedCnames = new Set([
     "mail.hustlelaunch.com",
     "codemail-web.vercel.app",
@@ -275,12 +268,19 @@ export async function handleDnsGet(
   const hasCname = cname.data.some((r) =>
     allowedCnames.has(r.replace(/\.$/, "").toLowerCase())
   );
+  const cnameStatus: "pass" | "fail" | "pending" = cname.error
+    ? "fail"
+    : hasCname
+      ? "pass"
+      : cname.data.length > 0
+        ? "fail"
+        : "pending";
   checks.push({
     type: "CNAME",
-    host: `mail.${domain}`,
+    host: `app.${domain}`,
     expectedValue: records.webmail.value,
     actualValue: cname.error?.message ?? cname.data[0] ?? "Not set",
-    status: cname.error ? "fail" : hasCname ? "pass" : "fail",
+    status: cnameStatus,
   });
 
   const allPassing = checks

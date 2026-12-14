@@ -42,6 +42,23 @@ import {
   normalizeIssuerDomain,
   resolveClerkIssuerDomain,
 } from "../convex/lib/auth_config";
+import {
+  buildDomainDnsRecords,
+  createDomainHandler,
+  getDomainDnsRecordsHandler,
+  getDomainSetupStateHandler,
+  getOwnedDomainHandler,
+  isValidPublicDomainName,
+  listDomainsByOwnerHandler,
+  markDomainVerifiedHandler,
+  removeDomainHandler,
+  updateDomainConfigHandler,
+} from "../convex/lib/domains";
+import { createMailboxHandler } from "../convex/lib/mailboxes";
+import {
+  runDomainDnsChecks,
+  verifyOwnedDomainActionHandler,
+} from "../convex/lib/dns_verify";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const CONVEX_DIR = path.join(REPO_ROOT, "convex");
@@ -110,6 +127,31 @@ describe("Convex static egress & security invariants", () => {
     const domainsSrc = fs.readFileSync(path.join(CONVEX_DIR, "domains.ts"), "utf8");
     expect(domainsSrc).toMatch(/export const getById = internalQuery\(/);
     expect(domainsSrc).toMatch(/export const getByName = internalQuery\(/);
+    expect(domainsSrc).toMatch(/export const markVerified = internalMutation\(/);
+    expect(domainsSrc).not.toMatch(/export const verify = mutation\(/);
+
+    const mutationsSrc = fs.readFileSync(path.join(CONVEX_DIR, "mutations.ts"), "utf8");
+    expect(mutationsSrc).toMatch(/export const verifyDomain = internalMutation\(/);
+
+    // Every makeFunctionReference("module:fn") in apps/web/lib/convex-api.ts must match a real public export
+    const convexApiRefSrc = fs.readFileSync(
+      path.join(REPO_ROOT, "apps/web/lib/convex-api.ts"),
+      "utf8"
+    );
+    const refMatches = [
+      ...convexApiRefSrc.matchAll(
+        /makeFunctionReference<\s*"(query|mutation|action)"[\s\S]*?>\s*\(\s*"([a-zA-Z0-9_/]+):([a-zA-Z0-9_]+)"\s*\)/g
+      ),
+    ];
+    expect(refMatches.length).toBeGreaterThanOrEqual(6);
+    for (const [, kind, modName, fnName] of refMatches) {
+      const modPath = path.join(CONVEX_DIR, `${modName}.ts`);
+      expect(fs.existsSync(modPath)).toBe(true);
+      const modSrc = fs.readFileSync(modPath, "utf8");
+      expect(modSrc).toMatch(
+        new RegExp(`export const ${fnName}\\s*=\\s*${kind}\\(`)
+      );
+    }
 
     const usersSrc = fs.readFileSync(path.join(CONVEX_DIR, "users.ts"), "utf8");
     expect(usersSrc).toMatch(/export const getByEmail = internalQuery\(/);
@@ -289,6 +331,12 @@ function createFakeCtx(initialTables, identity = null) {
     },
     db: {
       query: queryBuilder,
+      normalizeId(tableName, id) {
+        if (typeof id !== "string" || !id.trim()) return null;
+        const rows = tables.get(tableName) ?? [];
+        if (rows.some((r) => r._id === id)) return id;
+        return id.startsWith(`${tableName}_`) ? id : null;
+      },
       async get(id) {
         return findDoc(id);
       },
@@ -1115,5 +1163,483 @@ describe("Convex Clerk JWT issuer normalization (convex/lib/auth_config.ts)", ()
         }
       )
     ).toBe("");
+  });
+});
+
+describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxes.ts, dns_verify.ts)", () => {
+  test("domains:list enforces auth, owner scoping, dkimPrivateKey stripping, newest-first order, and bounded metrics", async () => {
+    const tables = () => ({
+      domains: [
+        {
+          _id: "domains_1",
+          name: "older.com",
+          ownerId: "clerk_alice",
+          status: "active",
+          dkimSelector: "hustlemail1",
+          dkimPublicKey: "pending",
+          dkimPrivateKey: "SECRET_OLDER",
+          spfRecord: "v=spf1 include:_spf.resend.com ~all",
+          dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@older.com",
+          config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+          createdAt: 1000,
+        },
+        {
+          _id: "domains_2",
+          name: "newer.com",
+          ownerId: "clerk_alice",
+          status: "pending",
+          dkimSelector: "hustlemail2",
+          dkimPublicKey: "pending",
+          dkimPrivateKey: "SECRET_NEWER",
+          spfRecord: "v=spf1 include:_spf.resend.com ~all",
+          dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@newer.com",
+          config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+          createdAt: 2000,
+        },
+        {
+          _id: "domains_3",
+          name: "bob.com",
+          ownerId: "clerk_bob",
+          status: "active",
+          dkimSelector: "hustlemail3",
+          dkimPublicKey: "pending",
+          dkimPrivateKey: "SECRET_BOB",
+          spfRecord: "v=spf1 include:_spf.resend.com ~all",
+          dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@bob.com",
+          config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+          createdAt: 3000,
+        },
+      ],
+      mailboxes: [
+        { _id: "mailboxes_1", domainId: "domains_1", name: "support", type: "shared", createdAt: 1 },
+        { _id: "mailboxes_2", domainId: "domains_1", name: "team", type: "shared", createdAt: 2 },
+      ],
+      domainDailyStats: [
+        {
+          _id: "dds_1",
+          domainId: "domains_1",
+          day: "2026-12-10",
+          received: 9,
+          sent: 3,
+          spam: 1,
+          topSenderDomains: [],
+          updatedAt: 1,
+        },
+      ],
+    });
+
+    // Unauthenticated rejects
+    const unauthCtx = createFakeCtx(tables(), null);
+    await expect(listDomainsByOwnerHandler(unauthCtx, {})).rejects.toThrow("Unauthorized");
+
+    // Cross-tenant ownerId rejects
+    const aliceCtx = createFakeCtx(tables(), { subject: "clerk_alice" });
+    await expect(
+      listDomainsByOwnerHandler(aliceCtx, { ownerId: "clerk_bob" })
+    ).rejects.toThrow("Unauthorized");
+
+    // Returns only Alice's domains, newest first, with dkimPrivateKey stripped & real bounded stats
+    const list = await listDomainsByOwnerHandler(aliceCtx, { sinceDay: "2026-12-07" });
+    expect(list.map((d) => d.name)).toEqual(["newer.com", "older.com"]);
+    for (const d of list) {
+      expect("dkimPrivateKey" in d).toBe(false);
+    }
+    const older = list.find((d) => d.name === "older.com");
+    expect(older.mailboxCount).toBe(2);
+    expect(older.messagesThisWeek).toBe(13);
+  });
+
+  test("domains:create validates public RFC domains, enforces auth/owner/MAX_DOMAINS/uniqueness, and stores pending domain", async () => {
+    const unauthCtx = createFakeCtx({ domains: [] }, null);
+    await expect(
+      createDomainHandler(unauthCtx, { name: "acme.com" })
+    ).rejects.toThrow("Unauthorized");
+
+    const ctx = createFakeCtx({ domains: [] }, { subject: "clerk_alice" });
+    await expect(
+      createDomainHandler(ctx, { name: "acme.com", ownerId: "clerk_bob" })
+    ).rejects.toThrow("Unauthorized");
+
+    // Invalid / local / IP / overlength (>220 char) domains rejected
+    const badNames = [
+      "",
+      "   ",
+      "localhost",
+      "foo.local",
+      "foo.internal",
+      "127.0.0.1",
+      "https://acme.com",
+      "bad..com",
+      `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(50)}.com`, // > 220 chars
+    ];
+    for (const bad of badNames) {
+      expect(isValidPublicDomainName(bad)).toBe(false);
+      await expect(createDomainHandler(ctx, { name: bad })).rejects.toThrow("Invalid domain name");
+    }
+
+    // Valid creation normalizes case/whitespace and writes pending domain
+    const id = await createDomainHandler(ctx, { name: "  MyCompany.COM  " });
+    const created = await ctx.db.get(id);
+    expect(created.name).toBe("mycompany.com");
+    expect(created.ownerId).toBe("clerk_alice");
+    expect(created.status).toBe("pending");
+
+    // Own duplicate gives friendly message
+    await expect(
+      createDomainHandler(ctx, { name: "mycompany.com" })
+    ).rejects.toThrow("You have already added mycompany.com");
+
+    // Cross-tenant duplicate gives neutral message without leaking owner
+    const bobCtx = createFakeCtx(
+      { domains: ctx.tables.get("domains") },
+      { subject: "clerk_bob" }
+    );
+    await expect(
+      createDomainHandler(bobCtx, { name: "mycompany.com" })
+    ).rejects.toThrow("Domain mycompany.com is already registered");
+
+    // Enforce MAX_DOMAINS (50) per owner
+    const fiftyDomains = Array.from({ length: 50 }, (_, i) => ({
+      _id: `domains_cap_${i}`,
+      name: `d${i}.example.com`,
+      ownerId: "clerk_alice",
+    }));
+    const fullCtx = createFakeCtx({ domains: fiftyDomains }, { subject: "clerk_alice" });
+    await expect(
+      createDomainHandler(fullCtx, { name: "d51.example.com" })
+    ).rejects.toThrow("Domain limit reached");
+  });
+
+  test("getOwnedDomain, getDomainSetupState, getDnsRecords, updateConfig, markVerified, and remove enforce uniform auth & RFC records", async () => {
+    const tables = {
+      domains: [
+        {
+          _id: "domains_1",
+          name: "acme.com",
+          ownerId: "clerk_alice",
+          status: "pending",
+          dkimSelector: "hustlemailabc",
+          dkimPublicKey: "pending",
+          dkimPrivateKey: "PRIVATE_SECRET",
+          spfRecord: "v=spf1 include:_spf.resend.com ~all",
+          dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@acme.com",
+          config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+          createdAt: 1000,
+        },
+      ],
+      mailboxes: [
+        { _id: "mailboxes_1", domainId: "domains_1", name: "support", type: "shared", createdAt: 1000 },
+      ],
+      users: [],
+    };
+
+    // Uniform Unauthorized error for BOTH missing and unowned IDs (no existence oracle)
+    const bobCtx = createFakeCtx(tables, { subject: "clerk_bob" });
+    let unownedErr = "";
+    let missingErr = "";
+    try {
+      await getOwnedDomainHandler(bobCtx, { id: "domains_1" });
+    } catch (e) {
+      unownedErr = e.message;
+    }
+    try {
+      await getOwnedDomainHandler(bobCtx, { id: "domains_nonexistent" });
+    } catch (e) {
+      missingErr = e.message;
+    }
+    expect(unownedErr).toContain("Unauthorized");
+    expect(unownedErr).toBe(missingErr);
+
+    // Non-throwing getDomainSetupState returns null for unauth, malformed, missing, unowned
+    expect(
+      await getDomainSetupStateHandler(createFakeCtx(tables, null), { id: "domains_1" })
+    ).toBeNull();
+    expect(
+      await getDomainSetupStateHandler(bobCtx, { id: "not-a-valid-id" })
+    ).toBeNull();
+    expect(
+      await getDomainSetupStateHandler(bobCtx, { id: "domains_1" })
+    ).toBeNull();
+
+    // Owner gets safe domain (no dkimPrivateKey), RFC-aligned DNS records (app CNAME, pending DKIM), and real mailboxes
+    const aliceCtx = createFakeCtx(tables, { subject: "clerk_alice" });
+    const setup = await getDomainSetupStateHandler(aliceCtx, { id: "domains_1" });
+    expect(setup).not.toBeNull();
+    expect("dkimPrivateKey" in setup.domain).toBe(false);
+    expect(setup.dnsRecords.mx.value).toBe("mail.acme.com");
+    expect(setup.dnsRecords.webmail.host).toBe("app");
+    expect(setup.dnsRecords.dkim.pendingProvisioning).toBe(true);
+    expect(setup.dnsRecords.dkim.value).toBe("");
+    expect(setup.mailboxes.map((m) => m.name)).toEqual(["support"]);
+
+    // getDnsRecords enforces ownership and matches buildDomainDnsRecords
+    const dnsRecs = await getDomainDnsRecordsHandler(aliceCtx, { id: "domains_1" });
+    expect(dnsRecs).toEqual(buildDomainDnsRecords(tables.domains[0]));
+    await expect(
+      getDomainDnsRecordsHandler(bobCtx, { id: "domains_1" })
+    ).rejects.toThrow("Unauthorized");
+
+    // updateDomainConfig validates inputs and enforces ownership
+    await expect(
+      updateDomainConfigHandler(bobCtx, { id: "domains_1", config: { spamThreshold: 0.5 } })
+    ).rejects.toThrow("Unauthorized");
+    await expect(
+      updateDomainConfigHandler(aliceCtx, { id: "domains_1", config: { spamThreshold: 1.5 } })
+    ).rejects.toThrow("Invalid spam threshold");
+    await expect(
+      updateDomainConfigHandler(aliceCtx, { id: "domains_1", config: { catchAllMailbox: "bad..box" } })
+    ).rejects.toThrow("Invalid catch-all mailbox");
+    await updateDomainConfigHandler(aliceCtx, {
+      id: "domains_1",
+      config: { spamThreshold: 0.65, catchAllMailbox: "Support" },
+    });
+    expect((await aliceCtx.db.get("domains_1")).config.spamThreshold).toBe(0.65);
+    expect((await aliceCtx.db.get("domains_1")).config.catchAllMailbox).toBe("support");
+
+    // markDomainVerified patches status -> active and sets verifiedAt, and refuses suspended domains
+    await markDomainVerifiedHandler(aliceCtx, { id: "domains_1" });
+    expect((await aliceCtx.db.get("domains_1")).status).toBe("active");
+    expect(typeof (await aliceCtx.db.get("domains_1")).verifiedAt).toBe("number");
+    await aliceCtx.db.patch("domains_1", { status: "suspended" });
+    await expect(
+      markDomainVerifiedHandler(aliceCtx, { id: "domains_1" })
+    ).rejects.toThrow("Domain is suspended");
+
+    // removeDomain deletes parent first and schedules bounded purgeDomainData
+    await expect(
+      removeDomainHandler(bobCtx, { id: "domains_1" }, "internal.cleanup.purgeDomainData")
+    ).rejects.toThrow("Unauthorized");
+    await removeDomainHandler(aliceCtx, { id: "domains_1" }, "internal.cleanup.purgeDomainData");
+    expect(await aliceCtx.db.get("domains_1")).toBeNull();
+    expect(aliceCtx.scheduled.length).toBe(1);
+    expect(aliceCtx.scheduled[0].args).toEqual({ domainId: "domains_1" });
+  });
+
+  test("createMailboxHandler validates local-part (rejects '..'), enforces ownership, and auto-provisions owner users & mailboxAccess for new signups", async () => {
+    const ctx = createFakeCtx(
+      { domains: [], mailboxes: [], users: [], mailboxAccess: [], mailboxCounters: [] },
+      { subject: "clerk_new_pro", email: "founder@acme.com", emailVerified: true, name: "Founder" }
+    );
+
+    const domainId = await createDomainHandler(ctx, { name: "acme.com" });
+
+    // Rejects consecutive dots & invalid names
+    await expect(
+      createMailboxHandler(ctx, { domainId, name: "bad..name", type: "shared" })
+    ).rejects.toThrow("Invalid mailbox name");
+    await expect(
+      createMailboxHandler(ctx, { domainId, name: "bad@acme.com", type: "shared" })
+    ).rejects.toThrow("Invalid mailbox name");
+
+    // Valid mailbox creation lazily creates users row + owner mailboxAccess row + counter
+    const mbId = await createMailboxHandler(ctx, {
+      domainId,
+      name: "  Support  ",
+      type: "shared",
+    });
+    expect((await ctx.db.get(mbId)).name).toBe("support");
+    expect(ctx.tables.get("users").length).toBe(1);
+    expect(ctx.tables.get("users")[0].clerkId).toBe("clerk_new_pro");
+    expect(ctx.tables.get("mailboxAccess").length).toBe(1);
+    expect(ctx.tables.get("mailboxAccess")[0]).toMatchObject({
+      userId: ctx.tables.get("users")[0]._id,
+      mailboxId: mbId,
+      role: "owner",
+    });
+    expect(ctx.tables.get("mailboxCounters").length).toBe(1);
+
+    // Duplicate mailbox rejected
+    await expect(
+      createMailboxHandler(ctx, { domainId, name: "support", type: "shared" })
+    ).rejects.toThrow("Mailbox support already exists");
+
+    // Cross-tenant caller rejected
+    const outsiderCtx = createFakeCtx(
+      { domains: ctx.tables.get("domains"), mailboxes: ctx.tables.get("mailboxes"), users: [] },
+      { subject: "clerk_outsider" }
+    );
+    await expect(
+      createMailboxHandler(outsiderCtx, { domainId, name: "sales", type: "shared" })
+    ).rejects.toThrow("Unauthorized");
+
+    // displayName & forwardTo validation (length, control chars, count, email length, deduplication)
+    await expect(
+      createMailboxHandler(ctx, {
+        domainId,
+        name: "badname1",
+        displayName: "x".repeat(101),
+        type: "personal",
+      })
+    ).rejects.toThrow("Invalid display name");
+    await expect(
+      createMailboxHandler(ctx, {
+        domainId,
+        name: "badname2",
+        displayName: "Bad\nName",
+        type: "personal",
+      })
+    ).rejects.toThrow("Invalid display name");
+    await expect(
+      createMailboxHandler(ctx, {
+        domainId,
+        name: "badfwd1",
+        type: "alias",
+        forwardTo: ["not-an-email"],
+      })
+    ).rejects.toThrow("Invalid forwarding email");
+    await expect(
+      createMailboxHandler(ctx, {
+        domainId,
+        name: "badfwd2",
+        type: "alias",
+        forwardTo: [`${"a".repeat(250)}@example.com`],
+      })
+    ).rejects.toThrow("Invalid forwarding email");
+    await expect(
+      createMailboxHandler(ctx, {
+        domainId,
+        name: "badfwd3",
+        type: "alias",
+        forwardTo: Array.from({ length: 11 }, (_, i) => `u${i}@example.com`),
+      })
+    ).rejects.toThrow("Too many forwarding addresses");
+
+    const aliasId = await createMailboxHandler(ctx, {
+      domainId,
+      name: "sales",
+      displayName: "  Sales Team  ",
+      type: "alias",
+      forwardTo: ["  Alice@Acme.com ", "alice@acme.com", "bob@acme.com"],
+    });
+    const aliasDoc = await ctx.db.get(aliasId);
+    expect(aliasDoc.displayName).toBe("Sales Team");
+    expect(aliasDoc.forwardTo).toEqual(["alice@acme.com", "bob@acme.com"]);
+
+    // Enforce MAX_MAILBOXES_PER_DOMAIN (100) cap
+    const hundredBoxes = Array.from({ length: 100 }, (_, i) => ({
+      _id: `mailboxes_cap_${i}`,
+      domainId: "domains_cap",
+      name: `box${i}`,
+      type: "shared",
+      createdAt: i,
+    }));
+    const fullMbCtx = createFakeCtx(
+      {
+        domains: [{ _id: "domains_cap", name: "cap.com", ownerId: "clerk_new_pro" }],
+        mailboxes: hundredBoxes,
+        users: [],
+        mailboxAccess: [],
+        mailboxCounters: [],
+      },
+      { subject: "clerk_new_pro" }
+    );
+    await expect(
+      createMailboxHandler(fullMbCtx, {
+        domainId: "domains_cap",
+        name: "overflow",
+        type: "shared",
+      })
+    ).rejects.toThrow("Mailbox limit reached");
+  });
+
+  test("verifyOwnedDomainActionHandler enforces auth/ownership, handles pending DKIM honestly, rejects spoofed records, and only calls markVerified when checks pass", async () => {
+    const baseDomain = {
+      _id: "domains_1",
+      name: "acme.com",
+      ownerId: "clerk_alice",
+      status: "pending",
+      dkimSelector: "hustlemailabc",
+      dkimPublicKey: "pending",
+    };
+
+    const enodata = () => {
+      const e = new Error("ENODATA");
+      e.code = "ENODATA";
+      return Promise.reject(e);
+    };
+
+    // Unauthenticated & cross-tenant rejected without marking verified
+    let markedCount = 0;
+    await expect(
+      verifyOwnedDomainActionHandler("domains_1", {
+        getIdentity: async () => null,
+        loadDomain: async () => baseDomain,
+        markVerified: async () => {
+          markedCount++;
+        },
+        resolver: { resolveMx: async () => [], resolveTxt: enodata, resolveCname: enodata },
+      })
+    ).rejects.toThrow("Unauthorized");
+    await expect(
+      verifyOwnedDomainActionHandler("domains_1", {
+        getIdentity: async () => ({ subject: "clerk_bob" }),
+        loadDomain: async () => baseDomain,
+        markVerified: async () => {
+          markedCount++;
+        },
+        resolver: { resolveMx: async () => [], resolveTxt: enodata, resolveCname: enodata },
+      })
+    ).rejects.toThrow("Unauthorized");
+    expect(markedCount).toBe(0);
+
+    // Pending DKIM + valid MX & SPF passes even when optional DMARC & app CNAME are unset, calling markVerified once
+    const passRes = await verifyOwnedDomainActionHandler("domains_1", {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      loadDomain: async () => baseDomain,
+      markVerified: async () => {
+        markedCount++;
+      },
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com." }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+          return enodata();
+        },
+        resolveCname: enodata,
+      },
+    });
+    expect(passRes.verified).toBe(true);
+    expect(passRes.status).toBe("active");
+    expect(passRes.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("pending");
+    expect(passRes.checks.find((c) => c.type === "CNAME").status).toBe("pending");
+    expect(markedCount).toBe(1);
+
+    // Provisioned DKIM rejects literal p=pending and does NOT call markVerified
+    const fakeDkimRes = await verifyOwnedDomainActionHandler("domains_1", {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      loadDomain: async () => ({ ...baseDomain, dkimPublicKey: "MIGfMA0GCSqGSIb3DQEBAQUAA4" }),
+      markVerified: async () => {
+        markedCount++;
+      },
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+          if (host === "hustlemailabc._domainkey.acme.com") return [["v=DKIM1; k=rsa; p=pending"]];
+          return enodata();
+        },
+        resolveCname: enodata,
+      },
+    });
+    expect(fakeDkimRes.verified).toBe(false);
+    expect(fakeDkimRes.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("fail");
+    expect(markedCount).toBe(1);
+
+    // Spoofed optional app CNAME fails verification
+    const spoofedCname = await runDomainDnsChecks({
+      domain: "acme.com",
+      dkimSelector: "hustlemailabc",
+      dkimPending: true,
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+          return enodata();
+        },
+        resolveCname: async () => ["evil.example.com"],
+      },
+    });
+    expect(spoofedCname.verified).toBe(false);
+    expect(spoofedCname.checks.find((c) => c.type === "CNAME").status).toBe("fail");
   });
 });

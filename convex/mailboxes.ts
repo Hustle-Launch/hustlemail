@@ -12,7 +12,7 @@ import {
   requireMailboxAccess,
 } from "./lib/auth";
 import { MAX_ACCESS_RECORDS, MAX_MAILBOXES_PER_DOMAIN } from "./lib/limits";
-import { initMailboxCounter } from "./lib/stats";
+import { createMailboxHandler } from "./lib/mailboxes";
 
 export const listByDomain = query({
   args: { domainId: v.id("domains") },
@@ -33,11 +33,12 @@ export const getByName = query({
   },
   handler: async (ctx, args) => {
     await requireDomainOwnership(ctx, args.domainId);
+    const normalizedName = args.name.trim().toLowerCase();
 
     return await ctx.db
       .query("mailboxes")
       .withIndex("by_domain_name", (q) =>
-        q.eq("domainId", args.domainId).eq("name", args.name)
+        q.eq("domainId", args.domainId).eq("name", normalizedName)
       )
       .first();
   },
@@ -81,40 +82,7 @@ export const create = mutation({
     forwardTo: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const { user } = await requireDomainOwnership(ctx, args.domainId);
-
-    const existing = await ctx.db
-      .query("mailboxes")
-      .withIndex("by_domain_name", (q) =>
-        q.eq("domainId", args.domainId).eq("name", args.name)
-      )
-      .first();
-
-    if (existing) {
-      throw new Error(`Mailbox ${args.name} already exists`);
-    }
-
-    const mailboxId = await ctx.db.insert("mailboxes", {
-      domainId: args.domainId,
-      name: args.name,
-      displayName: args.displayName,
-      type: args.type,
-      forwardTo: args.forwardTo,
-      createdAt: Date.now(),
-    });
-
-    await initMailboxCounter(ctx, mailboxId, args.domainId);
-
-    if (user) {
-      await ctx.db.insert("mailboxAccess", {
-        mailboxId,
-        userId: user._id,
-        role: "owner",
-        createdAt: Date.now(),
-      });
-    }
-
-    return mailboxId;
+    return await createMailboxHandler(ctx, args);
   },
 });
 

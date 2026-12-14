@@ -1,31 +1,56 @@
 /**
- * New domain creation page.
- * @module app/(private)/dashboard/domains/new/page
+ * Live New Domain & DNS Setup Wizard backed by Convex (`domains:create`, `mailboxes:create`,
+ * `domains:getSetupState`, and server-side `domainActions:verify`).
+ * Supports `?domainId=<id>` deep links from /dashboard without mock data or throw loops.
+ * @module app/(app)/(private)/dashboard/domains/new/page
  */
 
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
   Globe,
   ArrowRight,
   ArrowLeft,
   Check,
+  CheckCircle2,
   Copy,
-  ExternalLink,
   Loader2,
   Terminal,
   Mail,
   Users,
+  AlertCircle,
+  Clock,
+  RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { useConvexEnabled } from "@/components/convex-provider";
+import {
+  DomainVerificationCheck,
+  domainActionsVerifyRef,
+  domainsCreateRef,
+  domainsGetSetupStateRef,
+  mailboxesCreateRef,
+} from "@/lib/convex-api";
+import {
+  DesiredMailbox,
+  formatConvexError,
+  getPendingMailboxesToCreate,
+  isAlreadyExistsError,
+  normalizeDomainInput,
+  normalizeMailboxInput,
+  validateDomainInput,
+  validateMailboxName,
+} from "@/lib/domains";
 
 type Step = "domain" | "mailboxes" | "dns" | "verify" | "complete";
 
-const steps: { id: Step; name: string }[] = [
+const STEPS: { id: Step; name: string }[] = [
   { id: "domain", name: "Domain" },
   { id: "mailboxes", name: "Mailboxes" },
   { id: "dns", name: "DNS Records" },
@@ -33,305 +58,1016 @@ const steps: { id: Step; name: string }[] = [
   { id: "complete", name: "Complete" },
 ];
 
-export default function NewDomainPage() {
+const DEFAULT_MAILBOXES: DesiredMailbox[] = [
+  { name: "support", type: "shared" },
+  { name: "team", type: "shared" },
+];
+
+class WizardErrorBoundary extends React.Component<
+  { children: React.ReactNode; resetKey: string; onResetToNew: () => void },
+  { error: Error | null }
+> {
+  constructor(props: {
+    children: React.ReactNode;
+    resetKey: string;
+    onResetToNew: () => void;
+  }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error !== null) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          role="alert"
+          className="mx-auto max-w-2xl rounded-xl border border-red-900/60 bg-red-950/30 p-6 space-y-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle
+              className="h-5 w-5 text-red-400 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div className="space-y-1">
+              <h1 className="text-lg font-semibold text-white">
+                Domain setup hit an error
+              </h1>
+              <p className="text-sm text-zinc-300">
+                {formatConvexError(
+                  this.state.error,
+                  "We could not load domain setup right now. Try again or start a new domain."
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="border-zinc-500 text-zinc-100 hover:bg-zinc-800"
+              onClick={() => this.setState({ error: null })}
+            >
+              <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+              Retry
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="bg-indigo-600 hover:bg-indigo-500 text-white"
+              onClick={() => {
+                this.setState({ error: null });
+                this.props.onResetToNew();
+              }}
+            >
+              Start a New Domain
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function WizardSkeleton() {
+  return (
+    <div aria-busy="true" className="mx-auto max-w-2xl space-y-8">
+      <div role="status" className="sr-only">
+        Loading domain setup…
+      </div>
+      <div
+        aria-hidden="true"
+        className="h-10 rounded-lg bg-zinc-900/70 animate-pulse"
+      />
+      <div
+        aria-hidden="true"
+        className="h-96 rounded-xl border border-zinc-800 bg-zinc-900/50 animate-pulse"
+      />
+    </div>
+  );
+}
+
+function NewDomainWizardLive({
+  domainIdParam,
+}: {
+  domainIdParam: string | null;
+}) {
   const router = useRouter();
-  const [currentStep, setCurrentStep] = useState<Step>("domain");
-  const [domain, setDomain] = useState("");
-  const [mailboxes, setMailboxes] = useState([
-    { name: "support", type: "shared" },
-    { name: "team", type: "shared" },
-  ]);
+  const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+
+  const createDomain = useMutation(domainsCreateRef);
+  const createMailbox = useMutation(mailboxesCreateRef);
+  const verifyDomainDns = useAction(domainActionsVerifyRef);
+
+  const [createdDomainId, setCreatedDomainId] = useState<string | null>(null);
+  const activeDomainId = createdDomainId ?? domainIdParam;
+
+  const setupState = useQuery(
+    domainsGetSetupStateRef,
+    isAuthenticated && activeDomainId ? { id: activeDomainId } : "skip"
+  );
+
+  const [currentStep, setCurrentStep] = useState<Step>(
+    domainIdParam ? "dns" : "domain"
+  );
+  const [domainInput, setDomainInput] = useState("");
+  const [domainFieldError, setDomainFieldError] = useState<string | null>(null);
+
+  const [mailboxes, setMailboxes] =
+    useState<DesiredMailbox[]>(DEFAULT_MAILBOXES);
+  const [createdMailboxNames, setCreatedMailboxNames] = useState<string[]>([]);
   const [newMailbox, setNewMailbox] = useState("");
+  const [mailboxFieldError, setMailboxFieldError] = useState<string | null>(
+    null
+  );
+
+  const [isCreating, setIsCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+
   const [isVerifying, setIsVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifyChecks, setVerifyChecks] = useState<
+    DomainVerificationCheck[] | null
+  >(null);
   const [copiedRecord, setCopiedRecord] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const verifyingRef = useRef(false);
+  const unmountedRef = useRef(false);
+  const hydratedDomainRef = useRef<string | null>(null);
+  const prevDomainIdParamRef = useRef<string | null>(domainIdParam);
 
-  const currentStepIndex = steps.findIndex((s) => s.id === currentStep);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
-  const dnsRecords = [
-    {
-      id: "mx",
-      type: "MX",
-      host: "@",
-      value: `mail.${domain || "yourdomain.com"}`,
-      priority: "10",
-    },
-    {
-      id: "spf",
-      type: "TXT",
-      host: "@",
-      value: "v=spf1 include:_spf.resend.com ~all",
-    },
-    {
-      id: "dkim",
-      type: "TXT",
-      host: "hustlemail._domainkey",
-      value: "v=DKIM1; k=rsa; p=MIGfMA0GCSq...(truncated)",
-    },
-    {
-      id: "dmarc",
-      type: "TXT",
-      host: "_dmarc",
-      value: `v=DMARC1; p=none; rua=mailto:dmarc@${domain || "yourdomain.com"}`,
-    },
-  ];
+  // Handle external navigation changes to `?domainId=` without unmounting during creation
+  useEffect(() => {
+    const prevParam = prevDomainIdParamRef.current;
+    prevDomainIdParamRef.current = domainIdParam;
+    if (prevParam === domainIdParam) return;
 
-  const copyToClipboard = (record: string, value: string) => {
-    navigator.clipboard.writeText(value);
-    setCopiedRecord(record);
-    setTimeout(() => setCopiedRecord(null), 2000);
-  };
-
-  const addMailbox = () => {
-    if (newMailbox && !mailboxes.find((m) => m.name === newMailbox)) {
-      setMailboxes([...mailboxes, { name: newMailbox, type: "personal" }]);
+    if (domainIdParam === null) {
+      setCreatedDomainId(null);
+      hydratedDomainRef.current = null;
+      setDomainInput("");
+      setDomainFieldError(null);
+      setMailboxes(DEFAULT_MAILBOXES);
+      setCreatedMailboxNames([]);
       setNewMailbox("");
+      setMailboxFieldError(null);
+      setCreateError(null);
+      setVerifyError(null);
+      setVerifyChecks(null);
+      setCurrentStep("domain");
+      return;
+    }
+
+    if (domainIdParam !== createdDomainId) {
+      setCreatedDomainId(null);
+      hydratedDomainRef.current = null;
+      setCreateError(null);
+      setVerifyError(null);
+      setVerifyChecks(null);
+      setCurrentStep("dns");
+    }
+  }, [domainIdParam, createdDomainId]);
+
+  // Sync deep-link domain state once setupState loads (lands on DNS step even for active domains
+  // so clicking "View DNS Records ->" from /dashboard shows the actual DNS records + active banner)
+  useEffect(() => {
+    if (!setupState) return;
+    if (hydratedDomainRef.current === setupState.domain._id) return;
+    hydratedDomainRef.current = setupState.domain._id;
+
+    if (domainIdParam && !createdDomainId) {
+      setDomainInput(setupState.domain.name);
+      setCurrentStep("dns");
+    }
+  }, [setupState, domainIdParam, createdDomainId]);
+
+  const effectiveDomainName =
+    setupState?.domain.name ?? normalizeDomainInput(domainInput);
+
+  const persistedMailboxNames = useMemo(() => {
+    const names = new Set<string>(createdMailboxNames);
+    if (setupState?.mailboxes) {
+      for (const mb of setupState.mailboxes) {
+        names.add(mb.name.toLowerCase());
+      }
+    }
+    return names;
+  }, [createdMailboxNames, setupState?.mailboxes]);
+
+  const displayMailboxes = useMemo(() => {
+    if (setupState?.mailboxes && setupState.mailboxes.length > 0) {
+      return setupState.mailboxes.map((mb) => ({
+        name: mb.name,
+        type: mb.type,
+      }));
+    }
+    if (createdMailboxNames.length > 0) {
+      return mailboxes.filter((mb) => persistedMailboxNames.has(mb.name));
+    }
+    return [];
+  }, [setupState?.mailboxes, createdMailboxNames.length, mailboxes, persistedMailboxNames]);
+
+  const currentStepIndex = STEPS.findIndex((s) => s.id === currentStep);
+
+  const copyToClipboard = async (recordId: string, value: string) => {
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedRecord(recordId);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        if (!unmountedRef.current) setCopiedRecord(null);
+      }, 2000);
+    } catch {
+      setCopyError(
+        "Clipboard copy was blocked by your browser — select and copy the value manually."
+      );
     }
   };
 
-  const removeMailbox = (name: string) => {
-    setMailboxes(mailboxes.filter((m) => m.name !== name));
+  const handleDomainContinue = (e: React.FormEvent) => {
+    e.preventDefault();
+    const check = validateDomainInput(domainInput);
+    if (!check.valid) {
+      setDomainFieldError(check.error);
+      return;
+    }
+    setDomainInput(check.normalized);
+    setDomainFieldError(null);
+    setCurrentStep("mailboxes");
   };
 
-  const handleVerify = async () => {
+  const handleAddMailbox = () => {
+    const check = validateMailboxName(newMailbox);
+    if (!check.valid) {
+      setMailboxFieldError(check.error);
+      return;
+    }
+    if (mailboxes.some((m) => m.name === check.normalized)) {
+      setMailboxFieldError(`${check.normalized} is already in your list.`);
+      return;
+    }
+    setMailboxes((prev) => [
+      ...prev,
+      { name: check.normalized, type: "personal" },
+    ]);
+    setNewMailbox("");
+    setMailboxFieldError(null);
+  };
+
+  const handleRemoveMailbox = (name: string) => {
+    if (persistedMailboxNames.has(name)) return;
+    setMailboxes((prev) => prev.filter((m) => m.name !== name));
+  };
+
+  const handleCreateDomainAndMailboxes = async () => {
+    if (submittingRef.current) return;
+
+    const domainCheck = validateDomainInput(effectiveDomainName);
+    if (!activeDomainId && !domainCheck.valid) {
+      setDomainFieldError(domainCheck.error);
+      setCurrentStep("domain");
+      return;
+    }
+
+    submittingRef.current = true;
+    setIsCreating(true);
+    setCreateError(null);
+
+    try {
+      let targetDomainId = activeDomainId;
+
+      if (!targetDomainId) {
+        targetDomainId = await createDomain({ name: domainCheck.normalized });
+        if (unmountedRef.current) return;
+        setCreatedDomainId(targetDomainId);
+        hydratedDomainRef.current = targetDomainId;
+      }
+
+      const pendingMailboxes = getPendingMailboxesToCreate(
+        mailboxes,
+        persistedMailboxNames
+      );
+      const newlyCreated: string[] = [];
+      const failedNames: string[] = [];
+
+      for (const mb of pendingMailboxes) {
+        try {
+          await createMailbox({
+            domainId: targetDomainId,
+            name: mb.name,
+            type: mb.type,
+          });
+          newlyCreated.push(mb.name);
+        } catch (err: unknown) {
+          if (isAlreadyExistsError(err)) {
+            newlyCreated.push(mb.name);
+          } else {
+            failedNames.push(mb.name);
+          }
+        }
+      }
+
+      if (unmountedRef.current) return;
+
+      if (newlyCreated.length > 0) {
+        setCreatedMailboxNames((prev) =>
+          Array.from(new Set([...prev, ...newlyCreated]))
+        );
+      }
+
+      if (failedNames.length > 0) {
+        setCreateError(
+          `Your domain was saved, but we couldn't create ${failedNames.join(", ")}. Retry below or continue to DNS setup and add mailboxes later.`
+        );
+        return;
+      }
+
+      router.replace(
+        `/dashboard/domains/new?domainId=${encodeURIComponent(targetDomainId)}`,
+        { scroll: false }
+      );
+      setCurrentStep("dns");
+    } catch (err: unknown) {
+      if (!unmountedRef.current) {
+        setCreateError(
+          formatConvexError(
+            err,
+            "Could not create domain right now. Please try again."
+          )
+        );
+      }
+    } finally {
+      submittingRef.current = false;
+      if (!unmountedRef.current) {
+        setIsCreating(false);
+      }
+    }
+  };
+
+  const handleVerifyDns = async () => {
+    if (!activeDomainId || verifyingRef.current) return;
+    verifyingRef.current = true;
     setIsVerifying(true);
-    // Simulate verification
-    await new Promise((r) => setTimeout(r, 2000));
-    setIsVerifying(false);
-    setCurrentStep("complete");
-  };
+    setVerifyError(null);
 
-  const nextStep = () => {
-    const idx = currentStepIndex;
-    if (idx < steps.length - 1) {
-      setCurrentStep(steps[idx + 1].id);
+    try {
+      const result = await verifyDomainDns({ id: activeDomainId });
+      if (unmountedRef.current) return;
+
+      setVerifyChecks(result.checks);
+      if (result.verified) {
+        setCurrentStep("complete");
+      } else {
+        setVerifyError(
+          "Required DNS records are not fully propagated yet. Review the check results below, wait a few minutes for DNS propagation, and re-check — or finish later from your dashboard."
+        );
+      }
+    } catch (err: unknown) {
+      if (!unmountedRef.current) {
+        setVerifyError(
+          formatConvexError(
+            err,
+            "DNS verification could not complete right now. Please try again."
+          )
+        );
+      }
+    } finally {
+      verifyingRef.current = false;
+      if (!unmountedRef.current) {
+        setIsVerifying(false);
+      }
     }
   };
 
-  const prevStep = () => {
-    const idx = currentStepIndex;
-    if (idx > 0) {
-      setCurrentStep(steps[idx - 1].id);
-    }
-  };
+  if (isAuthLoading) {
+    return <WizardSkeleton />;
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <div
+        role="alert"
+        className="mx-auto max-w-2xl rounded-xl border border-amber-500/40 bg-amber-950/30 p-6 space-y-4"
+      >
+        <div className="flex items-start gap-3">
+          <AlertCircle
+            className="h-5 w-5 text-amber-300 shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <div className="space-y-1">
+            <h1 className="text-lg font-semibold text-white">
+              Backend session unavailable
+            </h1>
+            <p className="text-sm text-zinc-200">
+              Your session could not authenticate with the live domain backend.
+              Reload to refresh your session token or sign in again.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="border-zinc-500 text-zinc-100 hover:bg-zinc-800"
+            onClick={() => window.location.reload()}
+          >
+            <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+            Retry
+          </Button>
+          <Button asChild size="sm" variant="ghost" className="text-zinc-200">
+            <Link href="/sign-in?redirect_url=/dashboard/domains/new">
+              Sign in again
+            </Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  // Deep link loading or missing/unowned domain
+  if (activeDomainId && setupState === undefined && currentStep !== "mailboxes") {
+    return <WizardSkeleton />;
+  }
+
+  if (activeDomainId && setupState === null) {
+    return (
+      <div
+        role="alert"
+        data-testid="domain-not-found-state"
+        className="mx-auto max-w-2xl rounded-xl border border-zinc-800 bg-zinc-900/60 p-8 space-y-4"
+      >
+        <div className="flex items-start gap-3">
+          <AlertCircle
+            className="h-5 w-5 text-amber-300 shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <div className="space-y-1">
+            <h1 className="text-lg font-semibold text-white">
+              Domain not found or access denied
+            </h1>
+            <p className="text-sm text-zinc-300">
+              We couldn&apos;t find this domain under your account. It may have
+              been deleted or belong to another account.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Button
+            type="button"
+            className="bg-indigo-600 hover:bg-indigo-500 text-white"
+            onClick={() => {
+              setCreatedDomainId(null);
+              hydratedDomainRef.current = null;
+              setDomainInput("");
+              setMailboxes(DEFAULT_MAILBOXES);
+              setCreatedMailboxNames([]);
+              setCurrentStep("domain");
+              router.replace("/dashboard/domains/new", { scroll: false });
+            }}
+          >
+            Add a New Domain
+          </Button>
+          <Button
+            asChild
+            variant="outline"
+            className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
+          >
+            <Link href="/dashboard">Back to Dashboard</Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const dnsRecordsList = setupState
+    ? [
+        {
+          id: "mx",
+          type: setupState.dnsRecords.mx.type,
+          host: setupState.dnsRecords.mx.host,
+          value: setupState.dnsRecords.mx.value,
+          priority: String(setupState.dnsRecords.mx.priority),
+          description: setupState.dnsRecords.mx.description,
+          required: true,
+          pendingProvisioning: false,
+        },
+        {
+          id: "spf",
+          type: setupState.dnsRecords.spf.type,
+          host: setupState.dnsRecords.spf.host,
+          value: setupState.dnsRecords.spf.value,
+          description: setupState.dnsRecords.spf.description,
+          required: true,
+          pendingProvisioning: false,
+        },
+        {
+          id: "dkim",
+          type: setupState.dnsRecords.dkim.type,
+          host: setupState.dnsRecords.dkim.host,
+          value: setupState.dnsRecords.dkim.value,
+          description: setupState.dnsRecords.dkim.description,
+          required: !setupState.dnsRecords.dkim.pendingProvisioning,
+          pendingProvisioning: setupState.dnsRecords.dkim.pendingProvisioning,
+        },
+        {
+          id: "dmarc",
+          type: setupState.dnsRecords.dmarc.type,
+          host: setupState.dnsRecords.dmarc.host,
+          value: setupState.dnsRecords.dmarc.value,
+          description: setupState.dnsRecords.dmarc.description,
+          required: false,
+          pendingProvisioning: false,
+        },
+        {
+          id: "webmail",
+          type: setupState.dnsRecords.webmail.type,
+          host: setupState.dnsRecords.webmail.host,
+          value: setupState.dnsRecords.webmail.value,
+          description: setupState.dnsRecords.webmail.description,
+          required: false,
+          pendingProvisioning: false,
+        },
+      ]
+    : [];
 
   return (
     <div className="mx-auto max-w-2xl space-y-8">
       {/* Progress */}
-      <div className="flex items-center justify-between">
-        {steps.map((step, idx) => (
-          <div key={step.id} className="flex items-center">
-            <div
-              className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-full text-sm font-medium",
-                idx < currentStepIndex
-                  ? "bg-indigo-600 text-white"
-                  : idx === currentStepIndex
-                    ? "bg-indigo-600 text-white"
-                    : "bg-zinc-800 text-zinc-500"
-              )}
-            >
-              {idx < currentStepIndex ? (
-                <Check className="h-4 w-4" />
-              ) : (
-                idx + 1
-              )}
-            </div>
-            <span
-              className={cn(
-                "ml-2 text-sm",
-                idx <= currentStepIndex ? "text-white" : "text-zinc-500"
-              )}
-            >
-              {step.name}
-            </span>
-            {idx < steps.length - 1 && (
+      <nav aria-label="Domain setup progress">
+        <ol className="flex flex-wrap items-center justify-between gap-2">
+          {STEPS.map((step, idx) => (
+            <li key={step.id} className="flex items-center">
               <div
+                aria-current={idx === currentStepIndex ? "step" : undefined}
                 className={cn(
-                  "mx-4 h-px w-8",
-                  idx < currentStepIndex ? "bg-indigo-600" : "bg-zinc-800"
+                  "flex h-8 w-8 items-center justify-center rounded-full text-sm font-medium",
+                  idx <= currentStepIndex
+                    ? "bg-indigo-600 text-white"
+                    : "bg-zinc-800 text-zinc-400"
                 )}
-              />
-            )}
-          </div>
-        ))}
-      </div>
+              >
+                {idx < currentStepIndex ? (
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  idx + 1
+                )}
+              </div>
+              <span
+                className={cn(
+                  "ml-2 text-sm",
+                  idx <= currentStepIndex ? "text-white font-medium" : "text-zinc-400"
+                )}
+              >
+                {step.name}
+              </span>
+              {idx < STEPS.length - 1 && (
+                <div
+                  aria-hidden="true"
+                  className={cn(
+                    "mx-3 hidden sm:block h-px w-8",
+                    idx < currentStepIndex ? "bg-indigo-600" : "bg-zinc-800"
+                  )}
+                />
+              )}
+            </li>
+          ))}
+        </ol>
+      </nav>
 
       {/* Step content */}
-      <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-8">
-        {/* Domain step */}
+      <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 sm:p-8">
+        {/* Step 1: Domain */}
         {currentStep === "domain" && (
-          <div className="space-y-6">
+          <form onSubmit={handleDomainContinue} className="space-y-6" noValidate>
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
-                <Globe className="h-5 w-5 text-indigo-400" />
+                <Globe className="h-5 w-5 text-indigo-400" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-xl font-semibold text-white">
+                <h1 className="text-xl font-semibold text-white">
                   Enter your domain
-                </h2>
+                </h1>
                 <p className="text-sm text-zinc-400">
-                  The domain you want to receive email on
+                  The domain you want to send and receive email on
                 </p>
               </div>
             </div>
 
             <div className="space-y-2">
+              <label
+                htmlFor="domain-input"
+                className="block text-sm font-medium text-zinc-200"
+              >
+                Domain name
+              </label>
               <Input
+                id="domain-input"
                 type="text"
+                inputMode="url"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 placeholder="mycompany.com"
-                value={domain}
-                onChange={(e) => setDomain(e.target.value.toLowerCase())}
-                className="h-12 bg-zinc-800 text-lg"
+                value={domainInput}
+                disabled={Boolean(activeDomainId)}
+                aria-invalid={Boolean(domainFieldError)}
+                aria-describedby={
+                  domainFieldError ? "domain-input-error" : "domain-input-hint"
+                }
+                onChange={(e) => {
+                  setDomainInput(e.target.value.toLowerCase());
+                  if (domainFieldError) setDomainFieldError(null);
+                }}
+                className="h-12 bg-zinc-800 text-lg text-white placeholder:text-zinc-400"
               />
-              <p className="text-xs text-zinc-500">
-                Enter the root domain without www or subdomains
-              </p>
+              {domainFieldError ? (
+                <p
+                  id="domain-input-error"
+                  role="alert"
+                  className="text-sm text-red-400"
+                >
+                  {domainFieldError}
+                </p>
+              ) : (
+                <p id="domain-input-hint" className="text-xs text-zinc-400">
+                  Enter your root domain without http:// or www (e.g.
+                  mycompany.com).
+                </p>
+              )}
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex items-center justify-between">
+              <Button asChild variant="ghost" className="text-zinc-300">
+                <Link href="/dashboard">
+                  <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Cancel
+                </Link>
+              </Button>
               <Button
-                onClick={nextStep}
-                disabled={!domain}
-                className="bg-indigo-600 hover:bg-indigo-500"
+                type="submit"
+                disabled={!domainInput.trim()}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white"
               >
                 Continue
-                <ArrowRight className="ml-2 h-4 w-4" />
+                <ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
               </Button>
             </div>
-          </div>
+          </form>
         )}
 
-        {/* Mailboxes step */}
+        {/* Step 2: Mailboxes */}
         {currentStep === "mailboxes" && (
           <div className="space-y-6">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
-                <Users className="h-5 w-5 text-indigo-400" />
+                <Users className="h-5 w-5 text-indigo-400" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-xl font-semibold text-white">
-                  Configure mailboxes
-                </h2>
+                <h1 className="text-xl font-semibold text-white">
+                  Configure initial mailboxes
+                </h1>
                 <p className="text-sm text-zinc-400">
-                  Set up the email addresses you need
+                  Choose the email addresses to create on{" "}
+                  <strong className="text-zinc-200">{effectiveDomainName}</strong>
                 </p>
               </div>
             </div>
 
-            <div className="space-y-3">
-              {mailboxes.map((mb) => (
-                <div
-                  key={mb.name}
-                  className="flex items-center justify-between rounded-lg bg-zinc-800 px-4 py-3"
-                >
-                  <div className="flex items-center gap-3">
-                    <Mail className="h-4 w-4 text-zinc-400" />
-                    <span className="text-white">
-                      {mb.name}@{domain}
-                    </span>
-                    <span className="rounded bg-zinc-700 px-2 py-0.5 text-xs text-zinc-400">
-                      {mb.type}
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => removeMailbox(mb.name)}
-                    className="text-sm text-zinc-500 hover:text-red-400"
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex gap-2">
-              <Input
-                type="text"
-                placeholder="Add mailbox name"
-                value={newMailbox}
-                onChange={(e) => setNewMailbox(e.target.value.toLowerCase())}
-                onKeyDown={(e) => e.key === "Enter" && addMailbox()}
-                className="bg-zinc-800"
-              />
-              <Button onClick={addMailbox} variant="outline">
-                Add
-              </Button>
-            </div>
-
-            <div className="flex justify-between">
-              <Button onClick={prevStep} variant="ghost">
-                <ArrowLeft className="mr-2 h-4 w-4" />
-                Back
-              </Button>
-              <Button
-                onClick={nextStep}
-                disabled={mailboxes.length === 0}
-                className="bg-indigo-600 hover:bg-indigo-500"
+            {createError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-900/60 bg-red-950/40 p-4 flex items-start gap-2.5 text-sm text-red-200"
               >
-                Continue
-                <ArrowRight className="ml-2 h-4 w-4" />
-              </Button>
+                <AlertCircle
+                  className="h-4 w-4 mt-0.5 shrink-0 text-red-400"
+                  aria-hidden="true"
+                />
+                <span>{createError}</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {mailboxes.map((mb) => {
+                const alreadySaved = persistedMailboxNames.has(mb.name);
+                return (
+                  <div
+                    key={mb.name}
+                    className="flex items-center justify-between rounded-lg bg-zinc-800 px-4 py-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-3 min-w-0">
+                      <Mail
+                        className="h-4 w-4 text-zinc-400 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-white">
+                        {mb.name}@{effectiveDomainName}
+                      </span>
+                      <span className="rounded bg-zinc-700 px-2 py-0.5 text-xs text-zinc-200">
+                        {mb.type}
+                      </span>
+                      {alreadySaved && (
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-950/70 px-2 py-0.5 text-xs text-emerald-300">
+                          <Check className="h-3 w-3" aria-hidden="true" />
+                          Saved
+                        </span>
+                      )}
+                    </div>
+                    {!alreadySaved && (
+                      <button
+                        type="button"
+                        disabled={isCreating}
+                        onClick={() => handleRemoveMailbox(mb.name)}
+                        className="text-sm text-zinc-300 hover:text-red-400 disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="mailbox-input"
+                className="block text-sm font-medium text-zinc-200"
+              >
+                Add another mailbox
+              </label>
+              <div className="flex gap-2">
+                <Input
+                  id="mailbox-input"
+                  type="text"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="hello"
+                  value={newMailbox}
+                  disabled={isCreating}
+                  aria-invalid={Boolean(mailboxFieldError)}
+                  aria-describedby={
+                    mailboxFieldError ? "mailbox-input-error" : undefined
+                  }
+                  onChange={(e) => {
+                    setNewMailbox(normalizeMailboxInput(e.target.value));
+                    if (mailboxFieldError) setMailboxFieldError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddMailbox();
+                    }
+                  }}
+                  className="bg-zinc-800 text-white placeholder:text-zinc-400"
+                />
+                <Button
+                  type="button"
+                  onClick={handleAddMailbox}
+                  variant="outline"
+                  disabled={isCreating}
+                  className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
+                >
+                  Add
+                </Button>
+              </div>
+              {mailboxFieldError && (
+                <p
+                  id="mailbox-input-error"
+                  role="alert"
+                  className="text-sm text-red-400"
+                >
+                  {mailboxFieldError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {activeDomainId ? (
+                <Button asChild variant="ghost" disabled={isCreating}>
+                  <Link href="/dashboard">
+                    <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Back to Dashboard
+                  </Link>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  onClick={() => {
+                    setCreateError(null);
+                    setCurrentStep("domain");
+                  }}
+                  variant="ghost"
+                  disabled={isCreating}
+                >
+                  <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Back
+                </Button>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeDomainId && createError && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
+                    onClick={() => {
+                      setCreateError(null);
+                      router.replace(
+                        `/dashboard/domains/new?domainId=${encodeURIComponent(activeDomainId)}`,
+                        { scroll: false }
+                      );
+                      setCurrentStep("dns");
+                    }}
+                  >
+                    Continue to DNS Setup
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  onClick={() => void handleCreateDomainAndMailboxes()}
+                  disabled={isCreating || mailboxes.length === 0}
+                  className="bg-indigo-600 hover:bg-indigo-500 text-white"
+                >
+                  {isCreating ? (
+                    <>
+                      <Loader2
+                        className="mr-2 h-4 w-4 animate-spin"
+                        aria-hidden="true"
+                      />
+                      Saving domain…
+                    </>
+                  ) : activeDomainId ? (
+                    <>
+                      Retry Mailboxes &amp; Continue
+                      <ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
+                    </>
+                  ) : (
+                    <>
+                      Create Domain &amp; Continue
+                      <ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
+                    </>
+                  )}
+                </Button>
+              </div>
             </div>
           </div>
         )}
 
-        {/* DNS step */}
-        {currentStep === "dns" && (
+        {/* Step 3: DNS Records */}
+        {currentStep === "dns" && setupState && (
           <div className="space-y-6">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
-                <Terminal className="h-5 w-5 text-indigo-400" />
+                <Terminal
+                  className="h-5 w-5 text-indigo-400"
+                  aria-hidden="true"
+                />
               </div>
               <div>
-                <h2 className="text-xl font-semibold text-white">
-                  Configure DNS records
-                </h2>
+                <h1 className="text-xl font-semibold text-white">
+                  Configure DNS records for {setupState.domain.name}
+                </h1>
                 <p className="text-sm text-zinc-400">
-                  Add these records to your DNS provider
+                  Add the required MX and SPF records at your DNS provider, then
+                  verify below.
                 </p>
               </div>
             </div>
 
+            {setupState.domain.status === "active" && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-sm text-emerald-200">
+                  <CheckCircle2
+                    className="h-4 w-4 shrink-0 text-emerald-400"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    <strong className="text-white">
+                      {setupState.domain.name}
+                    </strong>{" "}
+                    is verified and active. Your DNS records are shown below for
+                    reference.
+                  </span>
+                </div>
+                <Button
+                  asChild
+                  size="sm"
+                  className="bg-indigo-600 hover:bg-indigo-500 text-white"
+                >
+                  <Link href="/mail/inbox">Open Web Mail</Link>
+                </Button>
+              </div>
+            )}
+
+            {copyError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-200"
+              >
+                {copyError}
+              </div>
+            )}
+
             <div className="space-y-4">
-              {dnsRecords.map((record) => (
+              {dnsRecordsList.map((record) => (
                 <div
                   key={record.id}
                   className="rounded-lg border border-zinc-800 bg-zinc-800/50 p-4"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="rounded bg-indigo-500/10 px-2 py-0.5 text-sm font-medium text-indigo-400">
-                      {record.type}
-                    </span>
-                    <button
-                      onClick={() => copyToClipboard(record.id, record.value)}
-                      className="flex items-center gap-1 text-sm text-zinc-400 hover:text-white"
-                    >
-                      {copiedRecord === record.id ? (
-                        <>
-                          <Check className="h-4 w-4 text-emerald-400" />
-                          Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-4 w-4" />
-                          Copy
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <div className="mt-3 space-y-2">
-                    <div className="flex">
-                      <span className="w-20 text-sm text-zinc-500">Host:</span>
-                      <code className="text-sm text-white">{record.host}</code>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-sm font-medium text-indigo-300">
+                        {record.type}
+                      </span>
+                      <span className="text-xs text-zinc-400">
+                        {record.pendingProvisioning
+                          ? "Pending key provisioning"
+                          : record.required
+                            ? "Required"
+                            : "Recommended / Optional"}
+                      </span>
                     </div>
-                    <div className="flex">
-                      <span className="w-20 text-sm text-zinc-500">Value:</span>
+                    {!record.pendingProvisioning && record.value && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyToClipboard(record.id, record.value)
+                        }
+                        className="flex items-center gap-1 text-sm text-zinc-300 hover:text-white"
+                      >
+                        {copiedRecord === record.id ? (
+                          <>
+                            <Check
+                              className="h-4 w-4 text-emerald-400"
+                              aria-hidden="true"
+                            />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-4 w-4" aria-hidden="true" />
+                            Copy
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  <p className="mt-2 text-xs text-zinc-400">
+                    {record.description}
+                  </p>
+                  <div className="mt-3 space-y-2">
+                    <div className="flex gap-2">
+                      <span className="w-20 shrink-0 text-sm text-zinc-400">
+                        Host:
+                      </span>
                       <code className="break-all text-sm text-white">
-                        {record.value}
+                        {record.host}
                       </code>
                     </div>
+                    {record.pendingProvisioning ? (
+                      <p className="text-sm text-amber-200">
+                        DKIM public key is not provisioned yet. You can verify
+                        MX and SPF now and add DKIM once key provisioning is
+                        enabled.
+                      </p>
+                    ) : (
+                      <div className="flex gap-2">
+                        <span className="w-20 shrink-0 text-sm text-zinc-400">
+                          Value:
+                        </span>
+                        <code className="break-all text-sm text-white">
+                          {record.value}
+                        </code>
+                      </div>
+                    )}
                     {record.priority && (
-                      <div className="flex">
-                        <span className="w-20 text-sm text-zinc-500">
+                      <div className="flex gap-2">
+                        <span className="w-20 shrink-0 text-sm text-zinc-400">
                           Priority:
                         </span>
                         <code className="text-sm text-white">
@@ -346,121 +1082,271 @@ export default function NewDomainPage() {
 
             <div className="rounded-lg bg-amber-500/10 p-4">
               <p className="text-sm text-amber-200">
-                DNS changes can take up to 48 hours to propagate, but usually
-                complete within 15 minutes.
+                DNS changes can take up to 48 hours to propagate, though most
+                providers update within 15 minutes. Your domain is already saved
+                in your dashboard if you want to verify later.
               </p>
             </div>
 
-            <div className="flex justify-between">
-              <Button onClick={prevStep} variant="ghost">
-                <ArrowLeft className="mr-2 h-4 w-4" />
-                Back
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Button asChild variant="ghost" className="text-zinc-300">
+                <Link href="/dashboard">
+                  <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Back to Dashboard
+                </Link>
               </Button>
               <Button
-                onClick={nextStep}
-                className="bg-indigo-600 hover:bg-indigo-500"
+                type="button"
+                onClick={() => setCurrentStep("verify")}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white"
               >
                 I&apos;ve added the records
-                <ArrowRight className="ml-2 h-4 w-4" />
+                <ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
               </Button>
             </div>
           </div>
         )}
 
-        {/* Verify step */}
-        {currentStep === "verify" && (
+        {/* Step 4: Server-Side Verify DNS */}
+        {currentStep === "verify" && setupState && (
           <div className="space-y-6">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
-                <Check className="h-5 w-5 text-indigo-400" />
+                <Check className="h-5 w-5 text-indigo-400" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="text-xl font-semibold text-white">
-                  Verify DNS configuration
-                </h2>
+                <h1 className="text-xl font-semibold text-white">
+                  Verify DNS for {setupState.domain.name}
+                </h1>
                 <p className="text-sm text-zinc-400">
-                  We&apos;ll check that your DNS records are set up correctly
+                  We&apos;ll perform a live server-side DNS lookup to confirm
+                  your records before activating this domain.
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-col items-center py-8">
+            {verifyError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-4 flex items-start gap-2.5 text-sm text-amber-200"
+              >
+                <AlertCircle
+                  className="h-4 w-4 mt-0.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{verifyError}</span>
+              </div>
+            )}
+
+            {verifyChecks && (
+              <div className="space-y-2.5">
+                {verifyChecks.map((check) => (
+                  <div
+                    key={`${check.type}-${check.host}`}
+                    className="rounded-lg border border-zinc-800 bg-zinc-800/40 p-3.5 text-sm"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-white">
+                        {check.type}{" "}
+                        <code className="text-xs text-zinc-400">
+                          ({check.host})
+                        </code>
+                      </span>
+                      {check.status === "pass" ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-400">
+                          <CheckCircle2
+                            className="h-4 w-4"
+                            aria-hidden="true"
+                          />
+                          Verified
+                        </span>
+                      ) : check.status === "pending" ? (
+                        <span className="inline-flex items-center gap-1 text-zinc-300">
+                          <Clock className="h-4 w-4" aria-hidden="true" />
+                          Optional / Pending
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-red-400">
+                          <AlertCircle
+                            className="h-4 w-4"
+                            aria-hidden="true"
+                          />
+                          Not found
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-400 break-all">
+                      Found: {check.actualValue || "Not set"}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-col items-center py-4 gap-3">
               {isVerifying ? (
                 <>
-                  <Loader2 className="h-12 w-12 animate-spin text-indigo-400" />
-                  <p className="mt-4 text-zinc-400">Verifying DNS records...</p>
+                  <Loader2
+                    className="h-10 w-10 animate-spin text-indigo-400"
+                    aria-hidden="true"
+                  />
+                  <p role="status" className="text-zinc-300">
+                    Checking live DNS records…
+                  </p>
                 </>
               ) : (
-                <>
-                  <p className="text-center text-zinc-400">
-                    Click verify to check your DNS configuration
-                  </p>
+                <div className="flex flex-wrap items-center justify-center gap-3">
                   <Button
-                    onClick={handleVerify}
-                    className="mt-4 bg-indigo-600 hover:bg-indigo-500"
+                    type="button"
+                    onClick={() => void handleVerifyDns()}
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white"
                   >
-                    Verify DNS
+                    {verifyChecks ? "Re-check DNS" : "Verify DNS"}
                   </Button>
-                </>
+                  <Button
+                    asChild
+                    variant="outline"
+                    className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
+                  >
+                    <Link href="/dashboard">Finish later in Dashboard</Link>
+                  </Button>
+                </div>
               )}
             </div>
 
             <div className="flex justify-start">
-              <Button onClick={prevStep} variant="ghost" disabled={isVerifying}>
-                <ArrowLeft className="mr-2 h-4 w-4" />
-                Back
+              <Button
+                type="button"
+                onClick={() => setCurrentStep("dns")}
+                variant="ghost"
+                disabled={isVerifying}
+              >
+                <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+                Back to DNS Records
               </Button>
             </div>
           </div>
         )}
 
-        {/* Complete step */}
+        {/* Step 5: Complete */}
         {currentStep === "complete" && (
           <div className="space-y-6 text-center">
             <div className="flex justify-center">
               <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/10">
-                <Check className="h-8 w-8 text-emerald-400" />
+                <Check
+                  className="h-8 w-8 text-emerald-400"
+                  aria-hidden="true"
+                />
               </div>
             </div>
 
             <div>
-              <h2 className="text-2xl font-semibold text-white">
+              <h1 className="text-2xl font-semibold text-white">
                 You&apos;re all set!
-              </h2>
-              <p className="mt-2 text-zinc-400">
-                {domain} is now configured and ready to receive email
+              </h1>
+              <p className="mt-2 text-zinc-300">
+                <strong className="text-white">{effectiveDomainName}</strong> is
+                verified and active.
               </p>
             </div>
 
-            <div className="rounded-lg bg-zinc-800 p-4">
-              <p className="text-sm text-zinc-400">Your mailboxes:</p>
-              <div className="mt-2 space-y-1">
-                {mailboxes.map((mb) => (
-                  <p key={mb.name} className="text-white">
-                    {mb.name}@{domain}
-                  </p>
-                ))}
+            {displayMailboxes.length > 0 && (
+              <div className="rounded-lg bg-zinc-800 p-4">
+                <p className="text-sm text-zinc-400">Your mailboxes:</p>
+                <div className="mt-2 space-y-1">
+                  {displayMailboxes.map((mb) => (
+                    <p key={mb.name} className="text-white">
+                      {mb.name}@{effectiveDomainName}
+                    </p>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
-            <div className="flex justify-center gap-4">
+            <div className="flex flex-wrap justify-center gap-4">
               <Button
+                type="button"
                 onClick={() => router.push("/mail/inbox")}
-                className="bg-indigo-600 hover:bg-indigo-500"
+                className="bg-indigo-600 hover:bg-indigo-500 text-white"
               >
-                <Mail className="mr-2 h-4 w-4" />
+                <Mail className="mr-2 h-4 w-4" aria-hidden="true" />
                 Open Web Mail
               </Button>
               <Button
+                type="button"
                 onClick={() => router.push("/dashboard")}
                 variant="outline"
+                className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
               >
                 Go to Dashboard
               </Button>
+              {setupState && (
+                <Button
+                  type="button"
+                  onClick={() => setCurrentStep("dns")}
+                  variant="ghost"
+                  className="text-zinc-300 hover:text-white"
+                >
+                  View DNS Records
+                </Button>
+              )}
             </div>
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+function NewDomainPageContent() {
+  const convexEnabled = useConvexEnabled();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawDomainId = searchParams.get("domainId")?.trim() || null;
+
+  if (!convexEnabled) {
+    return (
+      <div
+        role="alert"
+        data-testid="new-domain-backend-unavailable"
+        className="mx-auto max-w-2xl rounded-xl border border-amber-500/40 bg-amber-950/30 p-6 space-y-3"
+      >
+        <div className="flex items-start gap-3">
+          <AlertCircle
+            className="h-5 w-5 text-amber-300 shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <div className="space-y-1">
+            <h1 className="text-base font-semibold text-white">
+              Domain creation is unavailable
+            </h1>
+            <p className="text-sm text-zinc-200">
+              The live backend connection is not configured for this
+              environment. Verify authentication and Convex deployment settings,
+              then reload.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <WizardErrorBoundary
+      resetKey={rawDomainId ?? "new"}
+      onResetToNew={() =>
+        router.replace("/dashboard/domains/new", { scroll: false })
+      }
+    >
+      <NewDomainWizardLive domainIdParam={rawDomainId} />
+    </WizardErrorBoundary>
+  );
+}
+
+export default function NewDomainPage() {
+  return (
+    <Suspense fallback={<WizardSkeleton />}>
+      <NewDomainPageContent />
+    </Suspense>
   );
 }

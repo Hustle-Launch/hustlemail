@@ -118,7 +118,9 @@ Add these records to your domain:
 | TXT | @ | v=spf1 include:_spf.resend.com ~all | - |
 | TXT | hustlemail._domainkey | v=DKIM1; k=rsa; p=... | - |
 | TXT | _dmarc | v=DMARC1; p=none | - |
-| CNAME | mail | mail.hustlelaunch.com | - |
+| CNAME | app | mail.hustlelaunch.com | - |
+
+*(Do not place both an `A` record and a `CNAME` record on `mail` — per RFC 1034 / RFC 2181, `MX` targets must resolve to an `A`/`AAAA` record, not a `CNAME`. Use a separate subdomain such as `app` for the optional web app CNAME.)*
 
 ### 6. Verify Setup
 
@@ -126,8 +128,8 @@ Add these records to your domain:
 # Check DNS records
 hustlemail dns
 
-# Check domain status (requires authenticated Clerk session)
-curl https://mail.hustlelaunch.com/api/dns/yourdomain.com
+# Check domain DNS verification status (requires an authenticated Clerk browser session or session cookie)
+# Open https://mail.hustlelaunch.com/api/dns/yourdomain.com while signed in (unauthenticated requests return 401)
 
 # Public pages return HTTP 200 outside Clerk handshake
 curl -I https://mail.hustlelaunch.com/

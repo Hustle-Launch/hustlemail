@@ -31,6 +31,7 @@ import {
   PRO_PLAN_SLUG,
   isBillingSyncComplete,
   mergeEntitlementUpdate,
+  resolveUpgradedEffectAction,
   shouldInitBillingSync,
 } from "@/lib/billing";
 import { clerkDarkAppearance, useClerkEnabled } from "@/components/clerk-provider";
@@ -160,8 +161,13 @@ function ClerkBillingSyncAndTable({
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
-      syncAbortRef.current?.abort();
-      syncAbortRef.current = null;
+      if (syncAbortRef.current) {
+        syncAbortRef.current.abort();
+        syncAbortRef.current = null;
+        syncInFlightRef.current = false;
+        upgradedHandledRef.current = false;
+        lastDivergenceKeyRef.current = null;
+      }
       focusAbortRef.current?.abort();
       focusAbortRef.current = null;
       if (retryTimerRef.current) {
@@ -305,10 +311,10 @@ function ClerkBillingSyncAndTable({
       } finally {
         if (syncAbortRef.current === controller) {
           syncAbortRef.current = null;
-        }
-        syncInFlightRef.current = false;
-        if (!unmountedRef.current) {
-          setIsSyncing(false);
+          syncInFlightRef.current = false;
+          if (!unmountedRef.current) {
+            setIsSyncing(false);
+          }
         }
       }
     },
@@ -342,28 +348,36 @@ function ClerkBillingSyncAndTable({
   ]);
 
   // 1. Post-checkout ?upgraded=1 handler (clears spinner & strips param cleanly if billing
-  //    is disabled or session ended before sync started)
+  //    is disabled or session ended before sync started, without stomping in-flight/completed syncs)
   useEffect(() => {
-    if (!upgradedParam) return;
-    if (billingDisabled) {
+    const action = resolveUpgradedEffectAction({
+      upgradedParam,
+      billingDisabled,
+      isLoaded,
+      isSignedIn: Boolean(isSignedIn),
+      syncInFlight: syncInFlightRef.current,
+      upgradedHandled: upgradedHandledRef.current,
+    });
+
+    if (action === "reset_handled") {
+      upgradedHandledRef.current = false;
+      return;
+    }
+    if (action === "clear_disabled_noop") {
       setIsSyncing(false);
       setStatusMessage("");
       router.replace("/dashboard/billing", { scroll: false });
       return;
     }
-    if (!isLoaded) return;
-    if (!isSignedIn) {
+    if (action === "clear_signed_out") {
       setIsSyncing(false);
       setStatusMessage("");
       return;
     }
-    if (upgradedHandledRef.current) return;
-    upgradedHandledRef.current = true;
-    void runSync(true).finally(() => {
-      if (unmountedRef.current) {
-        upgradedHandledRef.current = false;
-      }
-    });
+    if (action === "start_sync") {
+      upgradedHandledRef.current = true;
+      void runSync(true);
+    }
   }, [
     upgradedParam,
     billingDisabled,

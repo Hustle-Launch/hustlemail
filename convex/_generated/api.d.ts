@@ -10,13 +10,17 @@
 
 import type * as cleanup from "../cleanup.js";
 import type * as dkimActions from "../dkimActions.js";
+import type * as domainActions from "../domainActions.js";
 import type * as domains from "../domains.js";
 import type * as http from "../http.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_auth_config from "../lib/auth_config.js";
 import type * as lib_cleanup from "../lib/cleanup.js";
 import type * as lib_dkim_stub from "../lib/dkim_stub.js";
+import type * as lib_dns_verify from "../lib/dns_verify.js";
+import type * as lib_domains from "../lib/domains.js";
 import type * as lib_limits from "../lib/limits.js";
+import type * as lib_mailboxes from "../lib/mailboxes.js";
 import type * as lib_messages from "../lib/messages.js";
 import type * as lib_queries from "../lib/queries.js";
 import type * as lib_stats from "../lib/stats.js";
@@ -36,13 +40,17 @@ import type {
 declare const fullApi: ApiFromModules<{
   cleanup: typeof cleanup;
   dkimActions: typeof dkimActions;
+  domainActions: typeof domainActions;
   domains: typeof domains;
   http: typeof http;
   "lib/auth": typeof lib_auth;
   "lib/auth_config": typeof lib_auth_config;
   "lib/cleanup": typeof lib_cleanup;
   "lib/dkim_stub": typeof lib_dkim_stub;
+  "lib/dns_verify": typeof lib_dns_verify;
+  "lib/domains": typeof lib_domains;
   "lib/limits": typeof lib_limits;
+  "lib/mailboxes": typeof lib_mailboxes;
   "lib/messages": typeof lib_messages;
   "lib/queries": typeof lib_queries;
   "lib/stats": typeof lib_stats;

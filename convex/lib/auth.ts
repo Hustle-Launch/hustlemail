@@ -6,6 +6,7 @@
 
 import { QueryCtx, MutationCtx } from "../_generated/server";
 import { Doc, Id } from "../_generated/dataModel";
+import type { UserIdentity } from "convex/server";
 
 export type MailboxRole = "owner" | "member" | "readonly";
 
@@ -224,7 +225,57 @@ export async function requireMessageAccess(
 }
 
 /**
+ * Resolves or lazily creates the authenticated user's Convex `users` row inside a mutation.
+ * Ensures newly signed-up Clerk users immediately receive owner `mailboxAccess` rows when
+ * creating mailboxes, even before an external webhook syncs their profile.
+ */
+export async function ensureCurrentUser(
+  ctx: MutationCtx,
+  identity: UserIdentity
+): Promise<Doc<"users">> {
+  const existing = await ctx.db
+    .query("users")
+    .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
+    .first();
+
+  if (existing) {
+    return existing;
+  }
+
+  const verifiedEmail =
+    typeof identity.email === "string" &&
+    identity.email.trim().length > 0 &&
+    identity.emailVerified !== false
+      ? identity.email.trim().toLowerCase()
+      : `${identity.subject}@users.hustlemail.local`;
+
+  const displayName =
+    typeof identity.name === "string" && identity.name.trim().length > 0
+      ? identity.name.trim()
+      : verifiedEmail.split("@")[0] || "User";
+
+  const userId = await ctx.db.insert("users", {
+    clerkId: identity.subject,
+    email: verifiedEmail,
+    name: displayName,
+    avatarUrl:
+      typeof identity.pictureUrl === "string" && identity.pictureUrl.length > 0
+        ? identity.pictureUrl
+        : undefined,
+    createdAt: Date.now(),
+  });
+
+  const created = await ctx.db.get(userId);
+  if (!created) {
+    throw new Error("Failed to resolve user");
+  }
+  return created;
+}
+
+/**
  * Verifies the current user owns a domain.
+ * Throws a uniform Unauthorized error for missing and unowned IDs to prevent
+ * cross-tenant domain-ID existence oracles.
  * @throws Error if unauthenticated, domain not found, or not owned.
  */
 export async function requireDomainOwnership(
@@ -234,12 +285,8 @@ export async function requireDomainOwnership(
   const identity = await requireIdentity(ctx);
 
   const domain = await ctx.db.get(domainId);
-  if (!domain) {
-    throw new Error("Domain not found");
-  }
-
-  if (domain.ownerId !== identity.subject) {
-    throw new Error("Unauthorized: Must be domain owner");
+  if (!domain || domain.ownerId !== identity.subject) {
+    throw new Error("Unauthorized: Domain not found or access denied");
   }
 
   const user = await ctx.db

@@ -4,7 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { BillingEntitlement } from "@/lib/billing";
+import { BillingEntitlement, EntitlementApiResponse } from "@/lib/billing";
 import { getServerBillingEntitlement } from "@/lib/billing-server";
 
 export interface EntitlementHandlerDeps {
@@ -33,16 +33,15 @@ export async function handleEntitlementGet(
     );
   }
 
-  return NextResponse.json(
-    {
-      userId: entitlement.userId,
-      plan: entitlement.plan,
-      isPro: entitlement.isPro,
-      features: entitlement.features,
-      subscription: entitlement.subscription,
-      jwtSynced: entitlement.jwtSynced,
-      billingEnabled: entitlement.billingEnabled ?? null,
-    },
-    { status: 200, headers }
-  );
+  const payload: EntitlementApiResponse = {
+    userId: entitlement.userId,
+    plan: entitlement.plan,
+    isPro: entitlement.isPro,
+    features: entitlement.features,
+    subscription: entitlement.subscription,
+    jwtSynced: entitlement.jwtSynced,
+    billingEnabled: entitlement.billingEnabled ?? null,
+  };
+
+  return NextResponse.json(payload, { status: 200, headers });
 }
