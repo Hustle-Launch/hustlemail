@@ -9,6 +9,7 @@ import { internal } from "./_generated/api";
 import {
   backfillStatsStep,
   pruneOldDeliveryEventsBatch,
+  pruneStaleDraftsAndQueueBatch,
   purgeDomainDataBatch,
   purgeExpiredPendingAttachmentsBatch,
   purgeMailboxDataBatch,
@@ -43,7 +44,7 @@ export const purgeMailboxData = internalMutation({
 });
 
 export const purgeUserAccess = internalMutation({
-  args: { userId: v.id("users") },
+  args: { userId: v.id("users"), clerkId: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ done: boolean; deleted: number }> => {
     return await purgeUserAccessBatch(ctx, args, internal.cleanup.purgeUserAccess);
   },
@@ -96,6 +97,20 @@ export const pruneOldDeliveryEvents = internalMutation({
       ctx,
       args,
       internal.cleanup.pruneOldDeliveryEvents
+    );
+  },
+});
+
+export const pruneStaleDraftsAndQueue = internalMutation({
+  args: { depth: v.optional(v.number()) },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ done: boolean; stage: string; deleted: number }> => {
+    return await pruneStaleDraftsAndQueueBatch(
+      ctx,
+      args,
+      internal.cleanup.pruneStaleDraftsAndQueue
     );
   },
 });

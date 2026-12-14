@@ -422,7 +422,7 @@ const ALLOWED_AUTH_RESULTS = new Set([
   "permerror",
 ]);
 
-function buildMessageSnippet(bodyText?: string, bodyHtml?: string): string {
+export function buildMessageSnippet(bodyText?: string, bodyHtml?: string): string {
   const source = (bodyText && bodyText.trim()) || bodyHtml || "";
   const collapsed = source
     .replace(/<[^>]*>/g, " ")
@@ -859,7 +859,7 @@ export async function recordSentMessageHandler(
     }
 
     if (
-      storedRow.status !== "pending" ||
+      (storedRow.status !== "pending" && storedRow.status !== "draft") ||
       storedRow.direction !== "outbound" ||
       storedRow.mailboxId !== args.mailboxId ||
       storedRow.domainId !== mailbox.domainId ||
@@ -990,11 +990,13 @@ export async function recordSentMessageHandler(
 
   const insertedId = await ctx.db.insert("messages", newDoc);
 
-  // Atomically mark verified pending storedAttachments as attached to this message
+  // Atomically mark verified pending/draft storedAttachments as attached to this message
   for (const storedRowId of rowsToAttach) {
     await ctx.db.patch(storedRowId, {
       status: "attached",
       messageId: insertedId,
+      draftId: undefined,
+      outboundId: undefined,
       expiresAt: undefined,
     });
   }
@@ -1007,6 +1009,186 @@ export async function recordSentMessageHandler(
   await recordDailyMessageStat(ctx, newDoc);
 
   return { success: true, messageId: insertedId, deduplicated: false };
+}
+
+/**
+ * Shared server-side helper used by the durable outbound worker (`completeOutboundSendHandler`)
+ * to idempotently insert a Sent message into `messages`, fold early buffered `deliveryEvents`,
+ * attach queued `storedAttachments`, and record daily stats (omitting BCC).
+ */
+export async function insertSentMessageFromQueue(
+  ctx: MutationCtx,
+  params: {
+    domainId: Id<"domains">;
+    mailboxId: Id<"mailboxes">;
+    domainName: string;
+    mailboxName: string;
+    mailboxDisplayName?: string;
+    to: string[];
+    cc?: string[];
+    subject: string;
+    bodyText?: string;
+    bodyHtml?: string;
+    inReplyTo?: string;
+    providerMessageId: string;
+    attachments: Array<{
+      filename: string;
+      contentType: string;
+      size: number;
+      storageId?: Id<"_storage">;
+      skippedReason?: string;
+    }>;
+    storedAttachmentRowIds: Array<Id<"storedAttachments">>;
+    nowMs: number;
+  }
+): Promise<{ messageId: Id<"messages">; deduplicated: boolean }> {
+  const cleanProviderId = params.providerMessageId.trim();
+  const scopedProviderId = `sent:${cleanProviderId}`;
+  const rfcMessageId = `<sent-${cleanProviderId}@${params.domainName}>`;
+
+  // Primary O(1) idempotency check
+  const existing = await ctx.db
+    .query("messages")
+    .withIndex("by_mailbox_provider_message_id", (q) =>
+      q
+        .eq("mailboxId", params.mailboxId)
+        .eq("providerMessageId", scopedProviderId)
+    )
+    .first();
+
+  if (existing) {
+    return { messageId: existing._id, deduplicated: true };
+  }
+
+  let threadId = rfcMessageId;
+  const cleanInReplyTo =
+    params.inReplyTo && HEADER_MESSAGE_ID_RE.test(params.inReplyTo.trim())
+      ? params.inReplyTo.trim()
+      : undefined;
+  if (cleanInReplyTo) {
+    const original = await ctx.db
+      .query("messages")
+      .withIndex("by_mailbox_message_id", (q) =>
+        q.eq("mailboxId", params.mailboxId).eq("messageId", cleanInReplyTo)
+      )
+      .first();
+    if (original?.threadId) {
+      threadId = original.threadId;
+    }
+  }
+
+  const senderAddress = `${params.mailboxName}@${params.domainName}`;
+  const from = params.mailboxDisplayName
+    ? { name: params.mailboxDisplayName, address: senderAddress }
+    : { address: senderAddress };
+
+  const toDoc = params.to.map((address) => ({ address }));
+  const ccDoc =
+    params.cc && params.cc.length > 0
+      ? params.cc.map((address) => ({ address }))
+      : undefined;
+
+  const bufferedEvents = await ctx.db
+    .query("deliveryEvents")
+    .withIndex("by_provider_message_id", (q) =>
+      q.eq("providerMessageId", scopedProviderId)
+    )
+    .order("asc")
+    .take(MAX_BUFFERED_DELIVERY_EVENTS);
+
+  const matchingBuffered = bufferedEvents.filter(
+    (ev) => !ev.applied && ev.domainId === params.domainId
+  );
+
+  let deliveryState: MessageDeliveryPatch = {
+    deliveryStatus: "sent",
+    deliveryUpdatedAt: params.nowMs,
+  };
+  for (const ev of matchingBuffered) {
+    deliveryState = applyDeliveryEventToMessage(
+      {
+        to: toDoc,
+        cc: ccDoc,
+        ...deliveryState,
+      },
+      {
+        eventType: ev.eventType,
+        recipient: ev.recipient,
+        bounceType: ev.bounceType,
+        reason: ev.reason,
+        occurredAt: ev.occurredAt,
+      }
+    );
+  }
+
+  const newDoc = {
+    domainId: params.domainId,
+    mailboxId: params.mailboxId,
+    messageId: rfcMessageId,
+    providerMessageId: scopedProviderId,
+    inReplyTo: cleanInReplyTo,
+    threadId,
+    from,
+    to: toDoc,
+    cc: ccDoc,
+    replyTo: from,
+    subject: params.subject,
+    bodyText: params.bodyText,
+    bodyHtml: params.bodyHtml,
+    snippet: buildMessageSnippet(params.bodyText, params.bodyHtml),
+    attachments: params.attachments,
+    labels: [],
+    isRead: true,
+    isStarred: false,
+    isArchived: false,
+    isDraft: false,
+    isSent: true,
+    isSpam: false,
+    isTrashed: false,
+    deliveryStatus: deliveryState.deliveryStatus,
+    deliveryUpdatedAt: deliveryState.deliveryUpdatedAt,
+    ...(deliveryState.deliveryBounceType
+      ? { deliveryBounceType: deliveryState.deliveryBounceType }
+      : {}),
+    ...(deliveryState.deliveryDetails
+      ? { deliveryDetails: deliveryState.deliveryDetails }
+      : {}),
+    ...(deliveryState.recipientDeliveries
+      ? { recipientDeliveries: deliveryState.recipientDeliveries }
+      : {}),
+    ...(deliveryState.hiddenDeliveryStatus
+      ? { hiddenDeliveryStatus: deliveryState.hiddenDeliveryStatus }
+      : {}),
+    ...(deliveryState.hiddenDeliveryBounceType
+      ? { hiddenDeliveryBounceType: deliveryState.hiddenDeliveryBounceType }
+      : {}),
+    ...(deliveryState.hiddenDeliveryUpdatedAt !== undefined
+      ? { hiddenDeliveryUpdatedAt: deliveryState.hiddenDeliveryUpdatedAt }
+      : {}),
+    date: params.nowMs,
+    receivedAt: params.nowMs,
+    statsRecorded: true,
+  };
+
+  const insertedId = await ctx.db.insert("messages", newDoc);
+
+  for (const storedRowId of params.storedAttachmentRowIds) {
+    await ctx.db.patch(storedRowId, {
+      status: "attached",
+      messageId: insertedId,
+      draftId: undefined,
+      outboundId: undefined,
+      expiresAt: undefined,
+    });
+  }
+
+  for (const ev of matchingBuffered) {
+    await ctx.db.patch(ev._id, { applied: true });
+  }
+
+  await recordDailyMessageStat(ctx, newDoc);
+
+  return { messageId: insertedId, deduplicated: false };
 }
 
 export interface CreateInboundMessageArgs {

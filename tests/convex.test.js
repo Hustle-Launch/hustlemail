@@ -86,13 +86,50 @@ import {
   unarchiveMessageHandler,
 } from "../convex/lib/messages";
 import {
+  computeOutboundPayloadHash,
+  signOutboundEnqueueToken,
+  signOutboundRetryToken,
   signSentDeliveryReceipt,
+  verifyOutboundEnqueueToken,
+  verifyOutboundRetryToken,
   verifySentDeliveryReceipt,
 } from "../convex/lib/sent_receipt";
 import {
+  computeOutboundPayloadHash as webComputeOutboundPayloadHash,
+  signOutboundEnqueueToken as webSignOutboundEnqueueToken,
+  signOutboundRetryToken as webSignOutboundRetryToken,
   signSentDeliveryReceipt as webSignSentDeliveryReceipt,
+  verifyOutboundEnqueueToken as webVerifyOutboundEnqueueToken,
+  verifyOutboundRetryToken as webVerifyOutboundRetryToken,
   verifySentDeliveryReceipt as webVerifySentDeliveryReceipt,
 } from "../apps/web/lib/sent-receipt";
+import {
+  discardDraftHandler,
+  getDraftHandler,
+  listDraftsByMailboxHandler,
+  saveDraftHandler,
+} from "../convex/lib/drafts";
+import {
+  MAX_OUTBOUND_ATTEMPTS,
+  OUTBOUND_IDEMPOTENCY_WINDOW_MS,
+  OUTBOUND_LOCK_LEASE_MS,
+  buildResendIdempotencyHeader,
+  cancelFailedOutboundHandler,
+  claimOutboundAttemptHandler,
+  classifyProviderFailure,
+  completeOutboundSendHandler,
+  computeOutboundRetryDelayMs,
+  dispatchDueOutboundBatchHandler,
+  enqueueOutboundHandler,
+  getOutboundRetryStateHandler,
+  listOutboundByMailboxHandler,
+  recordOutboundAttemptFailureHandler,
+  retryFailedOutboundHandler,
+} from "../convex/lib/outbound";
+import {
+  parseRetryAfterMs,
+  processOutboundItemHandler,
+} from "../convex/lib/outbound_worker";
 import {
   extractEmailHeaders,
   parseInboundAddress,
@@ -102,9 +139,11 @@ import {
 import {
   backfillStatsStep,
   pruneOldDeliveryEventsBatch,
+  pruneStaleDraftsAndQueueBatch,
   purgeDomainDataBatch,
   purgeExpiredPendingAttachmentsBatch,
   purgeMailboxDataBatch,
+  purgeUserAccessBatch,
 } from "../convex/lib/cleanup";
 import { handleResendWebhookRequest } from "../convex/lib/svix";
 import {
@@ -325,6 +364,14 @@ describe("Convex static egress & security invariants", () => {
     expect(dkimActionsSrc).toMatch(/export const generateAndStoreDKIMKeys = internalAction\(/);
     expect(dkimActionsSrc).toMatch(/export const signEmailWithDKIM = internalAction\(/);
     expect(dkimActionsSrc).not.toMatch(/=\s*(?:query|mutation|action)\(/);
+
+    const outboundActionsSrc = fs.readFileSync(
+      path.join(CONVEX_DIR, "outboundActions.ts"),
+      "utf8"
+    );
+    expect(outboundActionsSrc.startsWith('"use node";')).toBe(true);
+    expect(outboundActionsSrc).toMatch(/export const processOutboundItem = internalAction\(/);
+    expect(outboundActionsSrc).not.toMatch(/=\s*(?:query|mutation|action)\(/);
 
     // Convex V8 runtime isolation: no non-`"use node"` file under convex/ may import node:* or dkim_node
     for (const file of listTsFiles(CONVEX_DIR)) {
@@ -3192,7 +3239,16 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(recent).toHaveLength(2);
     expect("bodyText" in recent[0]).toBe(false);
     const counts = await getUnreadCountsHandler(searchCtx, { mailboxId: "mb_1" });
-    expect(counts).toEqual({ inbox: 1, spam: 1, capped: false, inboxCapped: false, spamCapped: false });
+    expect(counts).toEqual({
+      inbox: 1,
+      spam: 1,
+      capped: false,
+      inboxCapped: false,
+      spamCapped: false,
+      draftCount: 0,
+      outboundPending: 0,
+      outboundFailed: 0,
+    });
 
     // Folder mutual-exclusivity guards
     await expect(archiveMessageHandler(searchCtx, { messageId: "m_sent" })).rejects.toThrow("Sent messages cannot be archived");
@@ -5793,4 +5849,1353 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(mismatchCheck.verified).toBe(false);
     expect(mismatchCheck.hadTransientError).toBe(false);
   }, 20_000);
+
+  test("Webmail Draft Auto-Save: private per-user ownership, caps, optimistic concurrency, resurrection guard, and attachment lifecycle", async () => {
+    const now = Date.UTC(2026, 11, 14, 10, 0, 0);
+    const baseTables = {
+      domains: [
+        {
+          _id: "dom_pending",
+          name: "drafts.test",
+          ownerId: "clerk_owner",
+          status: "pending",
+          dkimStatus: "pending",
+          dnsVerificationState: "pending",
+          config: {
+            spamThreshold: 0.7,
+            largeFileStrategy: "bounce",
+            maxAttachmentSize: 5 * 1024 * 1024,
+          },
+          createdAt: now - 10_000,
+        },
+      ],
+      mailboxes: [
+        {
+          _id: "mb_shared",
+          domainId: "dom_pending",
+          name: "support",
+          type: "shared",
+          createdAt: now - 10_000,
+        },
+        {
+          _id: "mb_alias",
+          domainId: "dom_pending",
+          name: "info",
+          type: "alias",
+          forwardTo: ["dest@example.com"],
+          createdAt: now - 10_000,
+        },
+      ],
+      users: [
+        { _id: "u_owner", clerkId: "clerk_owner", email: "owner@drafts.test", createdAt: now },
+        { _id: "u_member", clerkId: "clerk_member", email: "member@drafts.test", createdAt: now },
+        { _id: "u_ro", clerkId: "clerk_ro", email: "ro@drafts.test", createdAt: now },
+      ],
+      mailboxAccess: [
+        { _id: "ma_m", mailboxId: "mb_shared", userId: "u_member", role: "member", createdAt: now },
+        { _id: "ma_ro", mailboxId: "mb_shared", userId: "u_ro", role: "readonly", createdAt: now },
+      ],
+      messages: [],
+      drafts: [],
+      userDraftCounters: [],
+      outboundQueue: [],
+      storedAttachments: [
+        {
+          _id: "sa_1",
+          storageId: "st_att_1",
+          domainId: "dom_pending",
+          mailboxId: "mb_shared",
+          direction: "outbound",
+          uploadedByClerkId: "clerk_owner",
+          filename: "spec.pdf",
+          contentType: "application/pdf",
+          size: 1024,
+          status: "pending",
+          expiresAt: now + 3_600_000,
+          createdAt: now,
+        },
+        {
+          _id: "sa_2",
+          storageId: "st_att_2",
+          domainId: "dom_pending",
+          mailboxId: "mb_shared",
+          direction: "outbound",
+          uploadedByClerkId: "clerk_owner",
+          filename: "notes.txt",
+          contentType: "text/plain",
+          size: 256,
+          status: "pending",
+          expiresAt: now + 3_600_000,
+          createdAt: now,
+        },
+        {
+          _id: "sa_member",
+          storageId: "st_member_1",
+          domainId: "dom_pending",
+          mailboxId: "mb_shared",
+          direction: "outbound",
+          uploadedByClerkId: "clerk_member",
+          filename: "private.pdf",
+          contentType: "application/pdf",
+          size: 512,
+          status: "pending",
+          expiresAt: now + 3_600_000,
+          createdAt: now,
+        },
+      ],
+      mailboxCounters: [],
+    };
+    const storageInit = {
+      st_att_1: { size: 1024, contentType: "application/pdf", blob: new Blob(["%PDF-1.7"]) },
+      st_att_2: { size: 256, contentType: "text/plain", blob: new Blob(["notes"]) },
+      st_member_1: { size: 512, contentType: "application/pdf", blob: new Blob(["%PDF-1.7"]) },
+    };
+
+    const ownerCtx = createFakeCtx(baseTables, { subject: "clerk_owner" }, storageInit);
+    const asUser = (subject) => ({
+      ...ownerCtx,
+      auth: { async getUserIdentity() { return { subject }; } },
+    });
+
+    // 1. Readonly & alias mailboxes cannot save drafts
+    await expect(
+      saveDraftHandler(asUser("clerk_ro"), {
+        mailboxId: "mb_shared",
+        composeKey: "ro-key",
+        mode: "new",
+        to: "a@example.com",
+        cc: "",
+        subject: "Nope",
+        bodyHtml: "<p>Hi</p>",
+        bodyText: "Hi",
+        attachmentStorageIds: [],
+      }, now)
+    ).rejects.toThrow(/Unauthorized|Read-only|permission/i);
+
+    await expect(
+      saveDraftHandler(ownerCtx, {
+        mailboxId: "mb_alias",
+        composeKey: "alias-key",
+        mode: "new",
+        to: "a@example.com",
+        cc: "",
+        subject: "Nope",
+        bodyHtml: "<p>Hi</p>",
+        bodyText: "Hi",
+        attachmentStorageIds: [],
+      }, now)
+    ).rejects.toThrow(/alias/i);
+
+    // 2. Empty draft & oversized (>256 KiB combined) rejected
+    await expect(
+      saveDraftHandler(ownerCtx, {
+        mailboxId: "mb_shared",
+        composeKey: "empty-key",
+        mode: "new",
+        to: "",
+        cc: "",
+        subject: "",
+        bodyHtml: "<p></p>",
+        bodyText: "   ",
+        attachmentStorageIds: [],
+      }, now)
+    ).rejects.toThrow(/empty/i);
+
+    await expect(
+      saveDraftHandler(ownerCtx, {
+        mailboxId: "mb_shared",
+        composeKey: "big-key",
+        mode: "new",
+        to: "a@example.com",
+        cc: "",
+        subject: "Huge",
+        bodyHtml: `<p>${"x".repeat(150 * 1024)}</p>`,
+        bodyText: "y".repeat(150 * 1024),
+        attachmentStorageIds: [],
+      }, now)
+    ).rejects.toThrow(/256 KB|too large/i);
+
+    // 3. Pending-DNS domain STILL allows drafting + promotes pending attachments ("pending" -> "draft", clears expiresAt)
+    const saved1 = await saveDraftHandler(ownerCtx, {
+      mailboxId: "mb_shared",
+      composeKey: "reply:msg_1",
+      mode: "replyAll",
+      inReplyTo: "<orig-1@partner.test>",
+      references: ["<root@partner.test>", "<orig-1@partner.test>"],
+      to: "alice@partner.test",
+      cc: "bob@partner.test",
+      subject: "Re: Proposal",
+      bodyHtml: "<p>Draft body</p>",
+      bodyText: "Draft body",
+      attachmentStorageIds: ["st_att_1", "st_att_2"],
+    }, now + 1000);
+    expect(saved1.status).toBe("saved");
+    expect(saved1.revision).toBe(1);
+    expect(saved1.droppedStorageIds).toEqual([]);
+
+    const sa1After = await ownerCtx.db.get("sa_1");
+    expect(sa1After.status).toBe("draft");
+    expect(sa1After.draftId).toBe(saved1.draftId);
+    expect(sa1After.expiresAt).toBeUndefined();
+
+    // O(1) unread/draft count reflects 1 draft for owner, 0 for shared-mailbox peer & readonly
+    const ownerCounts = await getUnreadCountsHandler(ownerCtx, { mailboxId: "mb_shared" });
+    expect(ownerCounts.draftCount).toBe(1);
+    const memberCounts = await getUnreadCountsHandler(asUser("clerk_member"), { mailboxId: "mb_shared" });
+    expect(memberCounts.draftCount).toBe(0);
+    const roCounts = await getUnreadCountsHandler(asUser("clerk_ro"), { mailboxId: "mb_shared" });
+    expect(roCounts.draftCount).toBe(0);
+
+    // 4. Strict per-user privacy on shared mailbox: peer cannot list, get, update, steal attachment, or discard owner's draft
+    const memberDrafts = await listDraftsByMailboxHandler(asUser("clerk_member"), {
+      mailboxId: "mb_shared",
+    });
+    expect(memberDrafts).toEqual([]);
+    const stolenGet = await getDraftHandler(asUser("clerk_member"), {
+      draftId: saved1.draftId,
+    });
+    expect(stolenGet).toBeNull();
+    await expect(
+      discardDraftHandler(asUser("clerk_member"), { draftId: saved1.draftId })
+    ).rejects.toThrow(/Draft not found|access denied/i);
+
+    // Peer cannot attach owner's draft attachment to peer's own draft
+    await expect(
+      saveDraftHandler(asUser("clerk_member"), {
+        mailboxId: "mb_shared",
+        composeKey: "member-steal",
+        mode: "new",
+        to: "x@partner.test",
+        cc: "",
+        subject: "Steal",
+        bodyHtml: "<p>Hi</p>",
+        bodyText: "Hi",
+        attachmentStorageIds: ["st_att_1"],
+      }, now + 2000)
+    ).rejects.toThrow(/Invalid attachment reference|Attachment not found|access denied|belongs to another/i);
+
+    // 5. Optimistic concurrency: stale expectedRevision returns conflict with serverDraft; forceOverwrite succeeds
+    const saved2 = await saveDraftHandler(ownerCtx, {
+      draftId: saved1.draftId,
+      mailboxId: "mb_shared",
+      composeKey: "reply:msg_1",
+      mode: "replyAll",
+      inReplyTo: "<orig-1@partner.test>",
+      references: ["<root@partner.test>", "<orig-1@partner.test>"],
+      to: "alice@partner.test",
+      cc: "bob@partner.test",
+      subject: "Re: Proposal v2",
+      bodyHtml: "<p>Updated on device B</p>",
+      bodyText: "Updated on device B",
+      attachmentStorageIds: ["st_att_1", "st_att_2"],
+      expectedRevision: 1,
+    }, now + 3000);
+    expect(saved2.status).toBe("saved");
+    expect(saved2.revision).toBe(2);
+
+    const conflictRes = await saveDraftHandler(ownerCtx, {
+      draftId: saved1.draftId,
+      mailboxId: "mb_shared",
+      composeKey: "reply:msg_1",
+      mode: "replyAll",
+      to: "alice@partner.test",
+      cc: "",
+      subject: "Stale device A",
+      bodyHtml: "<p>Stale</p>",
+      bodyText: "Stale",
+      attachmentStorageIds: ["st_att_1"],
+      expectedRevision: 1,
+    }, now + 4000);
+    expect(conflictRes.status).toBe("conflict");
+    expect(conflictRes.revision).toBe(2);
+    expect(conflictRes.serverDraft.subject).toBe("Re: Proposal v2");
+
+    // 6. deletePendingAttachmentHandler supports "draft" attachments, detaches from draft, deletes blob, bumps revision
+    const delAtt = await deletePendingAttachmentHandler(ownerCtx, {
+      mailboxId: "mb_shared",
+      storageId: "st_att_2",
+    });
+    expect(delAtt.success).toBe(true);
+    expect(delAtt.draftRevision).toBe(3);
+    expect(ownerCtx.deletedStorageIds).toContain("st_att_2");
+    const draftAfterAttDel = await getDraftHandler(ownerCtx, { draftId: saved1.draftId });
+    expect(draftAfterAttDel.revision).toBe(3);
+    expect(draftAfterAttDel.attachments.map((a) => a.storageId)).toEqual(["st_att_1"]);
+
+    // 7. Missing storage blob on save is gracefully reported in droppedStorageIds (no crash)
+    ownerCtx.storageBlobs.delete("st_att_1");
+    const hydratedMissing = await getDraftHandler(ownerCtx, { draftId: saved1.draftId });
+    expect(hydratedMissing.attachments[0].missing).toBe(true);
+    const savedDropped = await saveDraftHandler(ownerCtx, {
+      draftId: saved1.draftId,
+      mailboxId: "mb_shared",
+      composeKey: "reply:msg_1",
+      mode: "replyAll",
+      to: "alice@partner.test",
+      cc: "",
+      subject: "Re: Proposal v4",
+      bodyHtml: "<p>Still saving</p>",
+      bodyText: "Still saving",
+      attachmentStorageIds: ["st_att_1"],
+      expectedRevision: 3,
+    }, now + 5000);
+    expect(savedDropped.status).toBe("saved");
+    expect(savedDropped.droppedStorageIds).toEqual(["st_att_1"]);
+
+    // 8. Discard cleans up draft + decrements userDraftCounters + cross-connection resurrection guard
+    const discarded = await discardDraftHandler(ownerCtx, { draftId: saved1.draftId });
+    expect(discarded.success).toBe(true);
+    expect((await getUnreadCountsHandler(ownerCtx, { mailboxId: "mb_shared" })).draftCount).toBe(0);
+
+    // Late autosave with deleted draftId returns { status: "deleted" } and does NOT resurrect!
+    const lateSave = await saveDraftHandler(ownerCtx, {
+      draftId: saved1.draftId,
+      mailboxId: "mb_shared",
+      composeKey: "reply:msg_1",
+      mode: "replyAll",
+      to: "alice@partner.test",
+      cc: "",
+      subject: "Ghost save",
+      bodyHtml: "<p>Ghost</p>",
+      bodyText: "Ghost",
+      attachmentStorageIds: [],
+    }, now + 6000);
+    expect(lateSave).toEqual({ status: "deleted" });
+    expect((ownerCtx.tables.get("drafts") ?? []).length).toBe(0);
+
+    // Late first-time autosave whose composeKey was already enqueued in outboundQueue ALSO returns { status: "deleted" }
+    ownerCtx.tables.get("outboundQueue").push({
+      _id: "oq_sent_1",
+      domainId: "dom_pending",
+      mailboxId: "mb_shared",
+      createdByClerkId: "clerk_owner",
+      composeKey: "already-sent-key",
+      idempotencyKey: "idem_already_sent_1",
+      fromAddress: "HustleMail <noreply@mail.hustlelaunch.com>",
+      to: ["alice@partner.test"],
+      subject: "Sent",
+      status: "sent",
+      attempts: 1,
+      maxAttempts: 5,
+      createdAt: now,
+    });
+    const ghostComposeKey = await saveDraftHandler(ownerCtx, {
+      mailboxId: "mb_shared",
+      composeKey: "already-sent-key",
+      mode: "new",
+      to: "alice@partner.test",
+      cc: "",
+      subject: "Should not resurrect",
+      bodyHtml: "<p>No</p>",
+      bodyText: "No",
+      attachmentStorageIds: [],
+    }, now + 7000);
+    expect(ghostComposeKey).toEqual({ status: "deleted" });
+
+    // Shared-mailbox peer using the SAME composeKey is NOT blocked by owner's outboundQueue row
+    const peerSameComposeKey = await saveDraftHandler(asUser("clerk_member"), {
+      mailboxId: "mb_shared",
+      composeKey: "already-sent-key",
+      mode: "new",
+      to: "bob@partner.test",
+      cc: "",
+      subject: "Peer own draft",
+      bodyHtml: "<p>Allowed</p>",
+      bodyText: "Allowed",
+      attachmentStorageIds: [],
+    }, now + 7500);
+    expect(peerSameComposeKey.status).toBe("saved");
+    await discardDraftHandler(asUser("clerk_member"), { draftId: peerSameComposeKey.draftId });
+
+    // 9. 20-draft cap per (user, mailbox) enforced on insert
+    for (let i = 0; i < 20; i++) {
+      const r = await saveDraftHandler(ownerCtx, {
+        mailboxId: "mb_shared",
+        composeKey: `cap-draft-${i}`,
+        mode: "new",
+        to: `u${i}@partner.test`,
+        cc: "",
+        subject: `Draft ${i}`,
+        bodyHtml: `<p>Body ${i}</p>`,
+        bodyText: `Body ${i}`,
+        attachmentStorageIds: [],
+      }, now + 10_000 + i);
+      expect(r.status).toBe("saved");
+    }
+    await expect(
+      saveDraftHandler(ownerCtx, {
+        mailboxId: "mb_shared",
+        composeKey: "cap-draft-21",
+        mode: "new",
+        to: "overflow@partner.test",
+        cc: "",
+        subject: "Overflow",
+        bodyHtml: "<p>Too many</p>",
+        bodyText: "Too many",
+        attachmentStorageIds: [],
+      }, now + 20_000)
+    ).rejects.toThrow(/Draft limit reached|Too many drafts/i);
+  });
+
+  test("Outbound Send Resilience: HMAC parity, exponential backoff + jitter, simulated transient failures -> exactly-once send, stale-lease recovery, 23h uncertainty window, manual retry & cancel", async () => {
+    const secret = ["unit", "test", "outbound", "hmac", "key"].join("-");
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+
+    // 1. Cross-runtime HMAC parity (Convex vs Next.js) for enqueue & retry tokens + tamper/expiry checks
+    const payloadInput = {
+      mailboxId: "mb_1",
+      fromAddress: "HustleMail <noreply@mail.hustlelaunch.com>",
+      to: ["Alice@Partner.test"],
+      cc: ["cc@partner.test"],
+      bcc: ["secret-bcc@partner.test"],
+      subject: "Quarterly report",
+      bodyText: "See attached.",
+      bodyHtml: "<p>See attached.</p>",
+      attachmentStorageIds: ["st_q1"],
+    };
+    const convexHash = await computeOutboundPayloadHash(payloadInput);
+    const webHash = await webComputeOutboundPayloadHash(payloadInput);
+    expect(convexHash).toBe(webHash);
+
+    const webEnqueueToken = await webSignOutboundEnqueueToken({
+      secret,
+      nowMs: now,
+      payload: {
+        userId: "clerk_owner",
+        idempotencyKey: "idem_key_0001",
+        ...payloadInput,
+        draftId: "draft_send_1",
+        composeKey: "compose-e2e-1",
+      },
+    });
+    expect(
+      (
+        await verifyOutboundEnqueueToken({
+          secret,
+          token: webEnqueueToken,
+          nowMs: now + 1000,
+          payload: {
+            userId: "clerk_owner",
+            idempotencyKey: "idem_key_0001",
+            ...payloadInput,
+            draftId: "draft_send_1",
+            composeKey: "compose-e2e-1",
+          },
+        })
+      ).ok
+    ).toBe(true);
+    // Tampered subject or expired (>5m) rejected
+    expect(
+      (
+        await verifyOutboundEnqueueToken({
+          secret,
+          token: webEnqueueToken,
+          nowMs: now + 1000,
+          payload: {
+            userId: "clerk_owner",
+            idempotencyKey: "idem_key_0001",
+            ...payloadInput,
+            subject: "Tampered subject",
+            draftId: "draft_send_1",
+            composeKey: "compose-e2e-1",
+          },
+        })
+      ).ok
+    ).toBe(false);
+    expect(
+      (
+        await verifyOutboundEnqueueToken({
+          secret,
+          token: webEnqueueToken,
+          nowMs: now + 6 * 60 * 1000,
+          payload: {
+            userId: "clerk_owner",
+            idempotencyKey: "idem_key_0001",
+            ...payloadInput,
+            draftId: "draft_send_1",
+            composeKey: "compose-e2e-1",
+          },
+        })
+      ).ok
+    ).toBe(false);
+
+    const convexEnqueueToken = await signOutboundEnqueueToken({
+      secret,
+      nowMs: now,
+      payload: {
+        userId: "clerk_owner",
+        idempotencyKey: "idem_key_0001",
+        ...payloadInput,
+      },
+    });
+    expect(
+      (
+        await webVerifyOutboundEnqueueToken({
+          secret,
+          token: convexEnqueueToken,
+          nowMs: now,
+          payload: {
+            userId: "clerk_owner",
+            idempotencyKey: "idem_key_0001",
+            ...payloadInput,
+          },
+        })
+      ).ok
+    ).toBe(true);
+
+    const webRetryTok = await webSignOutboundRetryToken({
+      secret,
+      nowMs: now,
+      payload: {
+        userId: "clerk_owner",
+        queueId: "oq_1",
+        expectedManualRetryCount: 0,
+      },
+    });
+    expect(
+      (
+        await verifyOutboundRetryToken({
+          secret,
+          token: webRetryTok,
+          nowMs: now + 1000,
+          payload: {
+            userId: "clerk_owner",
+            queueId: "oq_1",
+            expectedManualRetryCount: 0,
+          },
+        })
+      ).ok
+    ).toBe(true);
+    expect(
+      (
+        await verifyOutboundRetryToken({
+          secret,
+          token: webRetryTok,
+          nowMs: now + 1000,
+          payload: {
+            userId: "clerk_owner",
+            queueId: "oq_1",
+            expectedManualRetryCount: 1,
+          },
+        })
+      ).ok
+    ).toBe(false);
+    const convexRetryTok = await signOutboundRetryToken({
+      secret,
+      nowMs: now,
+      payload: {
+        userId: "clerk_owner",
+        queueId: "oq_1",
+        expectedManualRetryCount: 0,
+      },
+    });
+    expect(
+      (
+        await webVerifyOutboundRetryToken({
+          secret,
+          token: convexRetryTok,
+          nowMs: now,
+          payload: {
+            userId: "clerk_owner",
+            queueId: "oq_1",
+            expectedManualRetryCount: 0,
+          },
+        })
+      ).ok
+    ).toBe(true);
+
+    // 2. Backoff + jitter + Retry-After + error classification (no BCC leak)
+    expect(computeOutboundRetryDelayMs(1, 0)).toBe(7_500);
+    expect(computeOutboundRetryDelayMs(1, 1)).toBe(15_000);
+    expect(computeOutboundRetryDelayMs(2, 1)).toBe(30_000);
+    expect(computeOutboundRetryDelayMs(5, 1)).toBe(240_000);
+    expect(computeOutboundRetryDelayMs(8, 1)).toBe(300_000);
+    expect(computeOutboundRetryDelayMs(1, 0, 45_000)).toBe(45_000);
+    expect(computeOutboundRetryDelayMs(1, 0, 999_999)).toBe(300_000);
+    expect(parseRetryAfterMs("45", now)).toBe(45_000);
+    expect(parseRetryAfterMs(new Date(now + 30_000).toUTCString(), now)).toBe(30_000);
+
+    expect(classifyProviderFailure({ statusCode: 503 })).toMatchObject({
+      retryable: true,
+      deliveryUncertain: true,
+    });
+    expect(classifyProviderFailure({ statusCode: 429 })).toMatchObject({
+      retryable: true,
+      deliveryUncertain: false,
+    });
+    expect(classifyProviderFailure({ statusCode: 422 })).toMatchObject({
+      retryable: false,
+      deliveryUncertain: false,
+    });
+    expect(
+      classifyProviderFailure({ statusCode: 409, errorName: "concurrent_idempotent_requests" })
+    ).toMatchObject({ retryable: true, deliveryUncertain: true });
+    expect(
+      classifyProviderFailure({ statusCode: 409, errorName: "invalid_idempotent_request" })
+    ).toMatchObject({ retryable: false, deliveryUncertain: false });
+    expect(
+      classifyProviderFailure({ isNetworkOrTimeout: true, isTimeout: true })
+    ).toMatchObject({ retryable: true, deliveryUncertain: true, errorCode: "timeout" });
+
+    // 3. Full E2E: draft with 2 attachments -> enqueue with 1 promoted (other deleted) ->
+    //    attempt 1 HTTP 503 -> attempt 2 HTTP 429 Retry-After: 45 -> attempt 3 HTTP 200 -> Sent ONCE
+    const processRef = "internal:outboundActions:processOutboundItem";
+    const pdfBytes = new Uint8Array(Buffer.from("%PDF-1.7 report"));
+    const ctx = createFakeCtx(
+      {
+        domains: [
+          {
+            _id: "dom_1",
+            name: "acme.test",
+            ownerId: "clerk_owner",
+            status: "active",
+            ...VERIFIED_DKIM_FIELDS,
+            config: {
+              spamThreshold: 0.7,
+              largeFileStrategy: "bounce",
+              maxAttachmentSize: 5 * 1024 * 1024,
+            },
+            createdAt: now - 10_000,
+          },
+        ],
+        mailboxes: [
+          {
+            _id: "mb_1",
+            domainId: "dom_1",
+            name: "support",
+            type: "shared",
+            createdAt: now - 10_000,
+          },
+        ],
+        users: [
+          { _id: "u_owner", clerkId: "clerk_owner", email: "owner@acme.test", createdAt: now },
+          { _id: "u_peer", clerkId: "clerk_peer", email: "peer@acme.test", createdAt: now },
+        ],
+        mailboxAccess: [
+          { _id: "ma_peer", mailboxId: "mb_1", userId: "u_peer", role: "member", createdAt: now },
+        ],
+        drafts: [
+          {
+            _id: "draft_send_1",
+            domainId: "dom_1",
+            mailboxId: "mb_1",
+            ownerClerkId: "clerk_owner",
+            composeKey: "compose-e2e-1",
+            mode: "new",
+            to: "alice@partner.test",
+            cc: "cc@partner.test",
+            subject: "Quarterly report",
+            bodyHtml: "<p>See attached.</p>",
+            bodyText: "See attached.",
+            snippet: "See attached.",
+            attachments: [
+              { storageId: "st_q1", filename: "q1.pdf", contentType: "application/pdf", size: pdfBytes.length },
+              { storageId: "st_unused", filename: "drop.txt", contentType: "text/plain", size: 4 },
+            ],
+            revision: 1,
+            createdAt: now - 5000,
+            updatedAt: now - 1000,
+          },
+        ],
+        userDraftCounters: [
+          { _id: "udc_1", ownerClerkId: "clerk_owner", mailboxId: "mb_1", domainId: "dom_1", count: 1, updatedAt: now },
+        ],
+        storedAttachments: [
+          {
+            _id: "sa_q1",
+            storageId: "st_q1",
+            domainId: "dom_1",
+            mailboxId: "mb_1",
+            direction: "outbound",
+            uploadedByClerkId: "clerk_owner",
+            filename: "q1.pdf",
+            contentType: "application/pdf",
+            size: pdfBytes.length,
+            status: "draft",
+            draftId: "draft_send_1",
+            createdAt: now - 5000,
+          },
+          {
+            _id: "sa_unused",
+            storageId: "st_unused",
+            domainId: "dom_1",
+            mailboxId: "mb_1",
+            direction: "outbound",
+            uploadedByClerkId: "clerk_owner",
+            filename: "drop.txt",
+            contentType: "text/plain",
+            size: 4,
+            status: "draft",
+            draftId: "draft_send_1",
+            createdAt: now - 5000,
+          },
+        ],
+        outboundQueue: [],
+        messages: [],
+        deliveryEvents: [
+          // Pre-buffered webhook events arriving slightly before completeOutboundSend commits!
+          {
+            _id: "de_early_1",
+            providerMessageId: "sent:resend_e2e_ok_1",
+            domainId: "dom_1",
+            eventType: "delivered",
+            recipient: "alice@partner.test",
+            applied: false,
+            occurredAt: now + 95_000,
+            createdAt: now + 95_000,
+          },
+          {
+            _id: "de_early_2",
+            providerMessageId: "sent:resend_e2e_ok_1",
+            domainId: "dom_1",
+            eventType: "delivered",
+            recipient: "cc@partner.test",
+            applied: false,
+            occurredAt: now + 95_000,
+            createdAt: now + 95_000,
+          },
+        ],
+        suppressions: [],
+        mailboxCounters: [],
+        dailyStats: [],
+      },
+      { subject: "clerk_owner" },
+      {
+        st_q1: { size: pdfBytes.length, contentType: "application/pdf", blob: new Blob([pdfBytes]) },
+        st_unused: { size: 4, contentType: "text/plain", blob: new Blob(["drop"]) },
+      }
+    );
+
+    const enq = await enqueueOutboundHandler(
+      ctx,
+      {
+        mailboxId: "mb_1",
+        idempotencyKey: "idem_key_0001",
+        fromAddress: payloadInput.fromAddress,
+        to: payloadInput.to,
+        cc: payloadInput.cc,
+        bcc: payloadInput.bcc,
+        subject: payloadInput.subject,
+        bodyText: payloadInput.bodyText,
+        bodyHtml: payloadInput.bodyHtml,
+        attachmentStorageIds: ["st_q1"],
+        draftId: "draft_send_1",
+        composeKey: "compose-e2e-1",
+        enqueueToken: webEnqueueToken,
+      },
+      { receiptSecret: secret, nowMs: now, processItemRef: processRef }
+    );
+    expect(enq.deduplicated).toBe(false);
+    expect(enq.status).toBe("queued");
+    // Promoted blob survived draft deletion; unincluded draft blob was deleted!
+    expect(ctx.storageBlobs.has("st_q1")).toBe(true);
+    expect(ctx.deletedStorageIds).toContain("st_unused");
+    expect(await ctx.db.get("draft_send_1")).toBeNull();
+    expect((await ctx.db.get("sa_q1")).status).toBe("queued");
+    expect((await getUnreadCountsHandler(ctx, { mailboxId: "mb_1" })).outboundPending).toBe(1);
+
+    // O(1) idempotent re-enqueue returns identical queueId with deduplicated=true; mismatched payload throws Conflict
+    const enqDup = await enqueueOutboundHandler(
+      ctx,
+      {
+        mailboxId: "mb_1",
+        idempotencyKey: "idem_key_0001",
+        fromAddress: payloadInput.fromAddress,
+        to: payloadInput.to,
+        cc: payloadInput.cc,
+        bcc: payloadInput.bcc,
+        subject: payloadInput.subject,
+        bodyText: payloadInput.bodyText,
+        bodyHtml: payloadInput.bodyHtml,
+        attachmentStorageIds: ["st_q1"],
+        enqueueToken: convexEnqueueToken,
+      },
+      { receiptSecret: secret, nowMs: now + 500, processItemRef: processRef }
+    );
+    expect(enqDup.deduplicated).toBe(true);
+    expect(enqDup.queueId).toBe(enq.queueId);
+
+    // Shared-mailbox peer submitting owner's idempotencyKey with IDENTICAL payload MUST throw Conflict (no BCC-hash oracle!)
+    const peerOracleToken = await signOutboundEnqueueToken({
+      secret,
+      nowMs: now + 600,
+      payload: {
+        userId: "clerk_peer",
+        idempotencyKey: "idem_key_0001",
+        ...payloadInput,
+      },
+    });
+    await expect(
+      enqueueOutboundHandler(
+        { ...ctx, auth: { async getUserIdentity() { return { subject: "clerk_peer" }; } } },
+        {
+          mailboxId: "mb_1",
+          idempotencyKey: "idem_key_0001",
+          fromAddress: payloadInput.fromAddress,
+          to: payloadInput.to,
+          cc: payloadInput.cc,
+          bcc: payloadInput.bcc,
+          subject: payloadInput.subject,
+          bodyText: payloadInput.bodyText,
+          bodyHtml: payloadInput.bodyHtml,
+          attachmentStorageIds: ["st_q1"],
+          enqueueToken: peerOracleToken,
+        },
+        { receiptSecret: secret, nowMs: now + 600, processItemRef: processRef }
+      )
+    ).rejects.toThrow(/Conflict: Idempotency key already used/i);
+
+    // Cross-connection first-autosave race: draftId omitted, composeKey matches draft -> promoted "draft" attachment accepted!
+    ctx.storageBlobs.set("st_race_att", {
+      size: 8,
+      contentType: "text/plain",
+      blob: new Blob(["race-att"]),
+    });
+    await ctx.db.insert("drafts", {
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      ownerClerkId: "clerk_owner",
+      composeKey: "compose-race-1",
+      mode: "new",
+      to: "race@partner.test",
+      cc: "",
+      subject: "Race send",
+      bodyHtml: "<p>Race</p>",
+      bodyText: "Race",
+      snippet: "Race",
+      attachments: [
+        { storageId: "st_race_att", filename: "race.txt", contentType: "text/plain", size: 8 },
+      ],
+      revision: 1,
+      createdAt: now + 700,
+      updatedAt: now + 700,
+    });
+    const raceDraftRow = (ctx.tables.get("drafts") ?? []).find(
+      (d) => d.composeKey === "compose-race-1"
+    );
+    await ctx.db.insert("storedAttachments", {
+      storageId: "st_race_att",
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      direction: "outbound",
+      uploadedByClerkId: "clerk_owner",
+      filename: "race.txt",
+      contentType: "text/plain",
+      size: 8,
+      status: "draft",
+      draftId: raceDraftRow._id,
+      createdAt: now + 700,
+    });
+    const raceTok = await signOutboundEnqueueToken({
+      secret,
+      nowMs: now + 800,
+      payload: {
+        userId: "clerk_owner",
+        mailboxId: "mb_1",
+        idempotencyKey: "idem_race_compose_1",
+        fromAddress: payloadInput.fromAddress,
+        to: ["race@partner.test"],
+        cc: [],
+        bcc: [],
+        subject: "Race send",
+        bodyText: "Race",
+        bodyHtml: "<p>Race</p>",
+        attachmentStorageIds: ["st_race_att"],
+        composeKey: "compose-race-1",
+      },
+    });
+    const raceEnq = await enqueueOutboundHandler(
+      ctx,
+      {
+        mailboxId: "mb_1",
+        idempotencyKey: "idem_race_compose_1",
+        fromAddress: payloadInput.fromAddress,
+        to: ["race@partner.test"],
+        cc: [],
+        bcc: [],
+        subject: "Race send",
+        bodyText: "Race",
+        bodyHtml: "<p>Race</p>",
+        attachmentStorageIds: ["st_race_att"],
+        composeKey: "compose-race-1",
+        enqueueToken: raceTok,
+      },
+      { receiptSecret: secret, nowMs: now + 800, processItemRef: processRef }
+    );
+    expect(raceEnq.status).toBe("queued");
+    expect(await ctx.db.get(raceDraftRow._id)).toBeNull();
+    // Complete raceEnq so subsequent assertions on ctx.tables.get("messages") & outboundPending remain clean
+    await ctx.db.patch(raceEnq.queueId, { status: "cancelled" });
+    const mcAfterRace = (ctx.tables.get("mailboxCounters") ?? []).find((c) => c.mailboxId === "mb_1");
+    if (mcAfterRace) mcAfterRace.outboundPending = Math.max(0, (mcAfterRace.outboundPending ?? 1) - 1);
+    const saRace = (ctx.tables.get("storedAttachments") ?? []).find((a) => a.storageId === "st_race_att");
+    if (saRace) await ctx.db.delete(saRace._id);
+    await ctx.db.delete(raceEnq.queueId);
+
+    // Public list strips BCC, bodies, lockToken & storageIds; shows bccCount
+    const listedPeer = await listOutboundByMailboxHandler(
+      { ...ctx, auth: { async getUserIdentity() { return { subject: "clerk_peer" }; } } },
+      { mailboxId: "mb_1" }
+    );
+    expect(listedPeer).toHaveLength(1);
+    expect(listedPeer[0].bccCount).toBe(1);
+    expect("bcc" in listedPeer[0]).toBe(false);
+    expect("bodyHtml" in listedPeer[0]).toBe(false);
+    expect("lockToken" in listedPeer[0]).toBe(false);
+    expect(listedPeer[0].isSender).toBe(false);
+    expect(listedPeer[0].canRetry).toBe(false);
+
+    // Simulate 3 worker runs: 503 -> 429 (Retry-After: 45) -> 200 OK
+    const seenIdempotencyHeaders = [];
+    const seenPayloads = [];
+    let attemptTick = 0;
+    const simulatedTimes = [now + 1_000, now + 30_000, now + 90_000];
+    const runWorker = (simNow, fetchResp) =>
+      processOutboundItemHandler(enq.queueId, {
+        resendApiKey: secret,
+        generateLockToken: () => `lock_${++attemptTick}`,
+        nowMs: () => simNow,
+        claimAttempt: (a) => claimOutboundAttemptHandler(ctx, a, simNow),
+        readStorageBytes: async (sid) => {
+          const blob = await ctx.storage.get(sid);
+          return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+        },
+        completeSend: (a) => completeOutboundSendHandler(ctx, a, simNow),
+        recordFailure: (a) =>
+          recordOutboundAttemptFailureHandler(ctx, a, {
+            nowMs: simNow,
+            randomFloat: 1,
+            processItemRef: processRef,
+          }),
+        fetchImpl: async (_url, init) => {
+          seenIdempotencyHeaders.push(init.headers["Idempotency-Key"]);
+          seenPayloads.push(JSON.parse(init.body));
+          return fetchResp;
+        },
+      });
+
+    // Attempt 1: 503 Service Unavailable (includes sensitive BCC in upstream body -> MUST NOT appear in lastError!)
+    const r1 = await runWorker(
+      simulatedTimes[0],
+      new Response(JSON.stringify({ message: "Upstream 503 for secret-bcc@partner.test" }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    expect(r1.outcome).toBe("retrying");
+    const rowAfter1 = await ctx.db.get(enq.queueId);
+    expect(rowAfter1.status).toBe("retrying");
+    expect(rowAfter1.attemptCount).toBe(1);
+    expect(rowAfter1.deliveryUncertain).toBe(true);
+    expect(typeof rowAfter1.error).toBe("string");
+    expect(rowAfter1.error).not.toContain("secret-bcc@partner.test");
+
+    // Attempt 2: 429 Rate Limit with Retry-After: 45
+    const r2 = await runWorker(
+      simulatedTimes[1],
+      new Response(JSON.stringify({ name: "rate_limit_exceeded", message: "Slow down" }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "45" },
+      })
+    );
+    expect(r2.outcome).toBe("retrying");
+    const rowAfter2 = await ctx.db.get(enq.queueId);
+    expect(rowAfter2.attemptCount).toBe(2);
+    expect(rowAfter2.nextAttemptAt).toBe(simulatedTimes[1] + 45_000);
+
+    // Attempt 3: 200 OK -> Sent ONCE, early deliveryEvent folded, attachments promoted, PII wiped
+    const r3 = await runWorker(
+      simulatedTimes[2],
+      new Response(JSON.stringify({ id: "resend_e2e_ok_1" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    expect(r3.outcome).toBe("sent");
+    expect(r3.providerMessageId).toBe("resend_e2e_ok_1");
+    expect(seenIdempotencyHeaders).toEqual([
+      buildResendIdempotencyHeader("mb_1", "idem_key_0001"),
+      buildResendIdempotencyHeader("mb_1", "idem_key_0001"),
+      buildResendIdempotencyHeader("mb_1", "idem_key_0001"),
+    ]);
+    // Verify Resend snake_case fields & tags
+    expect(seenPayloads[2].reply_to).toBe("support@acme.test");
+    expect(seenPayloads[2].attachments[0].content_type).toBe("application/pdf");
+    expect(seenPayloads[2].tags).toEqual([
+      { name: "app", value: "hustlemail" },
+      { name: "domain_id", value: "dom_1" },
+    ]);
+
+    const sentMessages = ctx.tables.get("messages");
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].isSent).toBe(true);
+    expect(sentMessages[0].deliveryStatus).toBe("delivered"); // folded early webhook!
+    expect(sentMessages[0].bcc).toBeUndefined(); // BCC privacy preserved
+    expect((await ctx.db.get("sa_q1")).status).toBe("attached");
+
+    const rowDone = await ctx.db.get(enq.queueId);
+    expect(rowDone.status).toBe("sent");
+    expect(rowDone.bcc).toBeUndefined();
+    expect(rowDone.bodyHtml).toBeUndefined();
+    expect(rowDone.bodyText).toBeUndefined();
+    expect((await getUnreadCountsHandler(ctx, { mailboxId: "mb_1" })).outboundPending).toBe(0);
+
+    // Duplicate completeSend is idempotent (still 1 Sent message!)
+    const dupComplete = await completeOutboundSendHandler(
+      ctx,
+      { queueId: enq.queueId, providerMessageId: "resend_e2e_ok_1" },
+      simulatedTimes[2] + 500
+    );
+    expect(dupComplete.deduplicated).toBe(true);
+    expect(ctx.tables.get("messages")).toHaveLength(1);
+
+    // 4. Permanent 422 -> immediate failed (1 attempt), then manual retry + replay block + cancel
+    const permPayload = {
+      mailboxId: "mb_1",
+      fromAddress: payloadInput.fromAddress,
+      to: ["perm@partner.test"],
+      cc: [],
+      bcc: [],
+      subject: "Perm test",
+      bodyText: "Body",
+      bodyHtml: "<p>Body</p>",
+      attachmentStorageIds: [],
+    };
+    const permHash = await computeOutboundPayloadHash(permPayload);
+    const permToken = await signOutboundEnqueueToken({
+      secret,
+      nowMs: now + 200_000,
+      payload: {
+        userId: "clerk_owner",
+        idempotencyKey: "idem_perm_0001",
+        ...permPayload,
+      },
+    });
+    const permEnq = await enqueueOutboundHandler(
+      ctx,
+      {
+        mailboxId: "mb_1",
+        idempotencyKey: "idem_perm_0001",
+        ...permPayload,
+        enqueueToken: permToken,
+      },
+      { receiptSecret: secret, nowMs: now + 200_000, processItemRef: processRef }
+    );
+    const permRun = await processOutboundItemHandler(permEnq.queueId, {
+      resendApiKey: secret,
+      generateLockToken: () => "lock_perm_1",
+      nowMs: () => now + 201_000,
+      claimAttempt: (a) => claimOutboundAttemptHandler(ctx, a, now + 201_000),
+      readStorageBytes: async () => null,
+      completeSend: (a) => completeOutboundSendHandler(ctx, a, now + 201_000),
+      recordFailure: (a) =>
+        recordOutboundAttemptFailureHandler(ctx, a, {
+          nowMs: now + 201_000,
+          processItemRef: processRef,
+        }),
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ name: "validation_error", message: "Bad address" }), {
+          status: 422,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    expect(permRun.outcome).toBe("failed");
+    expect((await getUnreadCountsHandler(ctx, { mailboxId: "mb_1" })).outboundFailed).toBe(1);
+
+    // Sender can get retry state & manually retry with single-use expectedManualRetryCount token
+    const retryState = await getOutboundRetryStateHandler(ctx, { queueId: permEnq.queueId });
+    expect(retryState.allowed).toBe(true);
+    expect(retryState.manualRetryCount).toBe(0);
+    const manualTok0 = await signOutboundRetryToken({
+      secret,
+      nowMs: now + 210_000,
+      payload: {
+        userId: "clerk_owner",
+        queueId: permEnq.queueId,
+        expectedManualRetryCount: 0,
+      },
+    });
+    const retried = await retryFailedOutboundHandler(
+      ctx,
+      { queueId: permEnq.queueId, retryToken: manualTok0 },
+      { receiptSecret: secret, nowMs: now + 210_000, processItemRef: processRef }
+    );
+    expect(retried.status).toBe("queued");
+    expect(retried.manualRetryCount).toBe(1);
+    expect((await getUnreadCountsHandler(ctx, { mailboxId: "mb_1" })).outboundFailed).toBe(0);
+    expect((await getUnreadCountsHandler(ctx, { mailboxId: "mb_1" })).outboundPending).toBe(1);
+
+    // Fail it again and confirm replaying manualTok0 (bound to count 0) fails!
+    await claimOutboundAttemptHandler(ctx, { queueId: permEnq.queueId, lockToken: "lock_perm_2" }, now + 211_000);
+    await recordOutboundAttemptFailureHandler(
+      ctx,
+      {
+        queueId: permEnq.queueId,
+        lockToken: "lock_perm_2",
+        retryable: false,
+        deliveryUncertain: false,
+        errorCode: "validation_error",
+        safeMessage: "Rejected",
+      },
+      { nowMs: now + 212_000, processItemRef: processRef }
+    );
+    await expect(
+      retryFailedOutboundHandler(
+        ctx,
+        { queueId: permEnq.queueId, retryToken: manualTok0 },
+        { receiptSecret: secret, nowMs: now + 220_000, processItemRef: processRef }
+      )
+    ).rejects.toThrow(/Outbound retry token|Invalid or expired retry token/i);
+
+    // Cancel failed row wipes PII & updates outboundFailed counter
+    const cancelled = await cancelFailedOutboundHandler(ctx, { queueId: permEnq.queueId }, now + 225_000);
+    expect(cancelled.success).toBe(true);
+    expect((await ctx.db.get(permEnq.queueId)).status).toBe("cancelled");
+    expect((await ctx.db.get(permEnq.queueId)).bodyHtml).toBeUndefined();
+    expect((await getUnreadCountsHandler(ctx, { mailboxId: "mb_1" })).outboundFailed).toBe(0);
+
+    // 5. Stale lease crash recovery + 23h deliveryUncertain guard + dispatchDueOutboundBatchHandler
+    const staleId = await ctx.db.insert("outboundQueue", {
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      createdByClerkId: "clerk_owner",
+      idempotencyKey: "idem_stale_lease_1",
+      payloadHash: permHash,
+      fromAddress: payloadInput.fromAddress,
+      to: ["stale@partner.test"],
+      subject: "Stale lease",
+      bodyText: "Crash mid-send",
+      status: "sending",
+      attemptCount: MAX_OUTBOUND_ATTEMPTS,
+      attempts: MAX_OUTBOUND_ATTEMPTS,
+      maxAttempts: MAX_OUTBOUND_ATTEMPTS,
+      firstAttemptAt: now,
+      lockToken: "dead_worker_lock",
+      lockExpiresAt: now + 1000,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const dispatchRes = await dispatchDueOutboundBatchHandler(
+      ctx,
+      processRef,
+      now + OUTBOUND_LOCK_LEASE_MS + 5000
+    );
+    expect(dispatchRes.dispatched).toBe(1);
+    // Claiming an expired-lease item already at maxAttempts transitions directly to failed with deliveryUncertain=true
+    const claimAtCap = await claimOutboundAttemptHandler(
+      ctx,
+      { queueId: staleId, lockToken: "recovery_lock" },
+      now + OUTBOUND_LOCK_LEASE_MS + 5000
+    );
+    expect(claimAtCap.claimed).toBe(false);
+    const staleAfter = await ctx.db.get(staleId);
+    expect(staleAfter.status).toBe("failed");
+    expect(staleAfter.deliveryUncertain).toBe(true);
+
+    // Past 23h window -> manual retry is blocked to prevent duplicate send past Resend 24h key TTL!
+    const past23h = now + OUTBOUND_IDEMPOTENCY_WINDOW_MS + 60_000;
+    const expiredRetryTok = await signOutboundRetryToken({
+      secret,
+      nowMs: past23h,
+      payload: {
+        userId: "clerk_owner",
+        queueId: staleId,
+        expectedManualRetryCount: 0,
+      },
+    });
+    await expect(
+      retryFailedOutboundHandler(
+        ctx,
+        { queueId: staleId, retryToken: expiredRetryTok },
+        { receiptSecret: secret, nowMs: past23h, processItemRef: processRef }
+      )
+    ).rejects.toThrow(/24 hours|uncertain/i);
+
+    // Late 2xx completion from original crashed worker STILL commits Sent message rather than losing it!
+    const lateComplete = await completeOutboundSendHandler(
+      ctx,
+      { queueId: staleId, providerMessageId: "resend_late_ok_1" },
+      past23h + 1000
+    );
+    expect(lateComplete.completed).toBe(true);
+    expect((await ctx.db.get(staleId)).status).toBe("sent");
+
+    // 6. Fail-closed legacy sender RBAC: outbound row missing both createdByClerkId & valid userId fails terminally
+    const orphanSenderId = await ctx.db.insert("outboundQueue", {
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      idempotencyKey: "idem_orphan_sender_1",
+      payloadHash: permHash,
+      fromAddress: payloadInput.fromAddress,
+      to: ["orphan@partner.test"],
+      subject: "Orphan sender",
+      bodyText: "Should fail closed",
+      status: "queued",
+      attemptCount: 0,
+      maxAttempts: 5,
+      createdAt: past23h + 2000,
+      updatedAt: past23h + 2000,
+    });
+    const orphanClaim = await claimOutboundAttemptHandler(
+      ctx,
+      { queueId: orphanSenderId, lockToken: "lock_orphan" },
+      past23h + 3000
+    );
+    expect(orphanClaim.claimed).toBe(false);
+    expect(orphanClaim.reason).toBe("sender_access_revoked");
+    expect((await ctx.db.get(orphanSenderId)).status).toBe("failed");
+  });
+
+  test("Cleanup & Dual-Budget Hourly Pruning: mailbox (deleteMessages:false), user removal, domain purge, and stale draft/queue pruning", async () => {
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+    const old95d = now - 95 * 24 * 60 * 60 * 1000;
+    const old20d = now - 20 * 24 * 60 * 60 * 1000;
+    const old10d = now - 10 * 24 * 60 * 60 * 1000;
+    const nextRef = "internal:cleanup:next";
+
+    // 1. purgeMailboxDataBatch with deleteMessages: false STILL drains drafts, userDraftCounters & draft/queued blobs
+    const mbCtx = createFakeCtx(
+      {
+        domains: [{ _id: "dom_1", name: "clean.test", ownerId: "clerk_1", status: "active" }],
+        mailboxes: [{ _id: "mb_1", domainId: "dom_1", name: "a", type: "personal" }],
+        messages: [{ _id: "m_keep", domainId: "dom_1", mailboxId: "mb_1", subject: "Keep" }],
+        drafts: [
+          {
+            _id: "d_1",
+            domainId: "dom_1",
+            mailboxId: "mb_1",
+            ownerClerkId: "clerk_1",
+            composeKey: "k1",
+            mode: "new",
+            to: "",
+            cc: "",
+            subject: "D",
+            bodyHtml: "",
+            bodyText: "",
+            snippet: "",
+            attachments: [{ storageId: "st_d1", filename: "a.pdf", contentType: "application/pdf", size: 10 }],
+            revision: 1,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        userDraftCounters: [
+          { _id: "udc_1", ownerClerkId: "clerk_1", mailboxId: "mb_1", domainId: "dom_1", draftCount: 1, updatedAt: now },
+        ],
+        storedAttachments: [
+          { _id: "sa_d1", storageId: "st_d1", domainId: "dom_1", mailboxId: "mb_1", uploadedByClerkId: "clerk_1", filename: "a.pdf", contentType: "application/pdf", size: 10, status: "draft", draftId: "d_1", createdAt: now },
+          { _id: "sa_q1", storageId: "st_q1", domainId: "dom_1", mailboxId: "mb_1", uploadedByClerkId: "clerk_1", filename: "b.pdf", contentType: "application/pdf", size: 10, status: "queued", outboundId: "oq_1", createdAt: now },
+        ],
+        outboundQueue: [
+          { _id: "oq_1", domainId: "dom_1", mailboxId: "mb_1", senderClerkId: "clerk_1", idempotencyKey: "k", fromAddress: "a@b.test", to: ["x@y.test"], subject: "Q", status: "failed", attempts: 1, maxAttempts: 5, createdAt: now },
+        ],
+        mailboxCounters: [],
+        mailboxInvitations: [],
+        mailboxAccess: [],
+      },
+      null,
+      {
+        st_d1: { size: 10, blob: new Blob(["1"]) },
+        st_q1: { size: 10, blob: new Blob(["2"]) },
+      }
+    );
+
+    for (let i = 0; i < 10; i++) {
+      const step = await purgeMailboxDataBatch(
+        mbCtx,
+        { mailboxId: "mb_1", deleteMessages: false },
+        nextRef
+      );
+      if (step.done) break;
+    }
+    expect(mbCtx.tables.get("messages")).toHaveLength(1); // preserved!
+    expect(mbCtx.tables.get("drafts")).toHaveLength(0);
+    expect(mbCtx.tables.get("userDraftCounters")).toHaveLength(0);
+    expect(mbCtx.tables.get("outboundQueue")).toHaveLength(0);
+    expect(mbCtx.deletedStorageIds).toContain("st_d1");
+    expect(mbCtx.deletedStorageIds).toContain("st_q1");
+
+    // 2. purgeUserAccessBatch with clerkId drains deleted user's private drafts & counters
+    const userCtx = createFakeCtx(
+      {
+        drafts: [
+          { _id: "d_u1", domainId: "dom_1", mailboxId: "mb_1", ownerClerkId: "clerk_gone", composeKey: "k", mode: "new", to: "", cc: "", subject: "U", bodyHtml: "", bodyText: "", snippet: "", attachments: [], revision: 1, createdAt: now, updatedAt: now },
+        ],
+        storedAttachments: [
+          { _id: "sa_u1", storageId: "st_u1", domainId: "dom_1", mailboxId: "mb_1", uploadedByClerkId: "clerk_gone", filename: "u.pdf", contentType: "application/pdf", size: 10, status: "draft", draftId: "d_u1", createdAt: now },
+        ],
+        userDraftCounters: [
+          { _id: "udc_u1", ownerClerkId: "clerk_gone", mailboxId: "mb_1", domainId: "dom_1", draftCount: 1, updatedAt: now },
+        ],
+        mailboxAccess: [
+          { _id: "ma_u1", mailboxId: "mb_1", userId: "u_gone", role: "member", createdAt: now },
+        ],
+      },
+      null,
+      { st_u1: { size: 10, blob: new Blob(["u"]) } }
+    );
+    for (let i = 0; i < 6; i++) {
+      const step = await purgeUserAccessBatch(
+        userCtx,
+        { userId: "u_gone", clerkId: "clerk_gone" },
+        nextRef
+      );
+      if (step.done) break;
+    }
+    expect(userCtx.tables.get("drafts")).toHaveLength(0);
+    expect(userCtx.tables.get("userDraftCounters")).toHaveLength(0);
+    expect(userCtx.tables.get("mailboxAccess")).toHaveLength(0);
+    expect(userCtx.deletedStorageIds).toContain("st_u1");
+
+    // 3. pruneStaleDraftsAndQueueBatch prunes >90d drafts, >7d sent/cancelled, >14d failed and updates counters
+    const pruneCtx = createFakeCtx(
+      {
+        drafts: [
+          { _id: "d_old", domainId: "dom_1", mailboxId: "mb_1", ownerClerkId: "clerk_1", composeKey: "old", mode: "new", to: "", cc: "", subject: "Old", bodyHtml: "", bodyText: "", snippet: "", attachments: [{ storageId: "st_old_d", filename: "old.pdf", contentType: "application/pdf", size: 10 }], revision: 1, createdAt: old95d, updatedAt: old95d },
+          { _id: "d_fresh", domainId: "dom_1", mailboxId: "mb_1", ownerClerkId: "clerk_1", composeKey: "fresh", mode: "new", to: "", cc: "", subject: "Fresh", bodyHtml: "", bodyText: "", snippet: "", attachments: [], revision: 1, createdAt: now - 1000, updatedAt: now - 1000 },
+        ],
+        userDraftCounters: [
+          { _id: "udc_p", ownerClerkId: "clerk_1", mailboxId: "mb_1", domainId: "dom_1", count: 2, updatedAt: now },
+        ],
+        outboundQueue: [
+          { _id: "oq_old_sent", domainId: "dom_1", mailboxId: "mb_1", senderClerkId: "clerk_1", idempotencyKey: "s1", fromAddress: "a@b.test", to: ["x@y.test"], subject: "S", status: "sent", attempts: 1, maxAttempts: 5, createdAt: old10d, updatedAt: old10d },
+          { _id: "oq_old_fail", domainId: "dom_1", mailboxId: "mb_1", senderClerkId: "clerk_1", idempotencyKey: "f1", fromAddress: "a@b.test", to: ["x@y.test"], subject: "F", status: "failed", attempts: 5, maxAttempts: 5, createdAt: old20d, updatedAt: old20d },
+          { _id: "oq_recent_fail", domainId: "dom_1", mailboxId: "mb_1", senderClerkId: "clerk_1", idempotencyKey: "f2", fromAddress: "a@b.test", to: ["x@y.test"], subject: "F2", status: "failed", attempts: 5, maxAttempts: 5, createdAt: now - 1000, updatedAt: now - 1000 },
+        ],
+        storedAttachments: [
+          { _id: "sa_old_d", storageId: "st_old_d", domainId: "dom_1", mailboxId: "mb_1", uploadedByClerkId: "clerk_1", filename: "old.pdf", contentType: "application/pdf", size: 10, status: "draft", draftId: "d_old", createdAt: old95d },
+          { _id: "sa_old_f", storageId: "st_old_f", domainId: "dom_1", mailboxId: "mb_1", uploadedByClerkId: "clerk_1", filename: "fail.pdf", contentType: "application/pdf", size: 10, status: "queued", outboundId: "oq_old_fail", createdAt: old20d },
+        ],
+        mailboxCounters: [
+          { _id: "mc_p", mailboxId: "mb_1", domainId: "dom_1", unreadInbox: 0, unreadSpam: 0, outboundPending: 0, outboundFailed: 2, updatedAt: now },
+        ],
+      },
+      null,
+      {
+        st_old_d: { size: 10, blob: new Blob(["old_d"]) },
+        st_old_f: { size: 10, blob: new Blob(["old_f"]) },
+      }
+    );
+
+    const pruneStages = [];
+    for (let i = 0; i < 10; i++) {
+      const step = await pruneStaleDraftsAndQueueBatch(
+        pruneCtx,
+        { depth: i },
+        nextRef,
+        now
+      );
+      pruneStages.push(step);
+      if (step.done) break;
+    }
+    expect(pruneStages.some((s) => s.stage === "drafts" && s.deleted === 1)).toBe(true);
+    expect(pruneStages.some((s) => s.stage === "outbound_sent" && s.deleted === 1)).toBe(true);
+    expect(pruneStages.some((s) => s.stage === "outbound_failed" && s.deleted === 1)).toBe(true);
+    expect(pruneCtx.tables.get("drafts").map((d) => d._id)).toEqual(["d_fresh"]);
+    expect(pruneCtx.tables.get("outboundQueue").map((q) => q._id)).toEqual(["oq_recent_fail"]);
+    expect(pruneCtx.deletedStorageIds).toContain("st_old_d");
+    expect(pruneCtx.deletedStorageIds).toContain("st_old_f");
+    expect((await pruneCtx.db.get("udc_p")).count).toBe(1);
+    expect((await pruneCtx.db.get("mc_p")).outboundFailed).toBe(1);
+  });
 });

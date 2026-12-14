@@ -28,7 +28,13 @@ import { createPageMetadata } from "./lib/seo";
 import { handleAttachmentDownloadGet } from "./lib/api/attachments";
 import { handleEntitlementGet } from "./lib/api/entitlement";
 import { handleSendPost } from "./lib/api/send";
-import { verifySentDeliveryReceipt } from "./lib/sent-receipt";
+import { handleSendRetryPost } from "./lib/api/send-retry";
+import {
+  computeOutboundPayloadHash,
+  verifyOutboundEnqueueToken,
+  verifyOutboundRetryToken,
+  verifySentDeliveryReceipt,
+} from "./lib/sent-receipt";
 import { handleClerkWebhookPost } from "./lib/api/clerk-webhook";
 import { handleDnsGet, isValidPublicDomain } from "./lib/api/dns";
 
@@ -2183,5 +2189,369 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     expect(okRes.headers.get("x-frame-options")).toBe("DENY");
     expect(okRes.headers.get("vary")).toBe("Cookie, Authorization");
     expect(await okRes.text()).toBe("PDF_BYTES");
+  });
+
+  test("POST /api/send (deliveryMode: 'queued') enforces Pro gate, idempotencyKey, no inline base64, server-only 5m enqueueToken, 202/409/422/429, and never leaks token", async () => {
+    const makeReq = (body) =>
+      new NextRequest("https://mail.hustlelaunch.com/api/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const proAuth = async () => ({
+      userId: "user_pro_q",
+      has: ({ feature }) => feature === "managed_outbound",
+      getToken: async () => "convex_jwt_q",
+    });
+    const liveEnv = () => ({
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+      RESEND_API_KEY: "re_live_queue_secret_key",
+      HUSTLEMAIL_DOMAIN: "mail.hustlelaunch.com",
+    });
+    const okMailbox = async () => ({
+      allowed: true,
+      dkimVerified: true,
+      role: "owner",
+      address: "support@workspace.test",
+      type: "shared",
+      domainId: "dom_q_1",
+      maxAttachmentSize: 5 * 1024 * 1024,
+      suppressedRecipients: [],
+    });
+
+    // 1. Missing/invalid idempotencyKey -> 400
+    expect(
+      (
+        await handleSendPost(
+          makeReq({
+            deliveryMode: "queued",
+            mailboxId: "mb_q_1",
+            to: "alice@partner.test",
+            subject: "Queued",
+            text: "Hello",
+          }),
+          { getAuth: proAuth, getEnv: liveEnv, resolveAuthorizedMailbox: okMailbox }
+        )
+      ).status
+    ).toBe(400);
+
+    // 2. Inline base64 attachment rejected in queued mode -> 400
+    expect(
+      (
+        await handleSendPost(
+          makeReq({
+            deliveryMode: "queued",
+            mailboxId: "mb_q_1",
+            idempotencyKey: "idem_inline_reject_1",
+            to: "alice@partner.test",
+            subject: "Queued",
+            text: "Hello",
+            attachments: [
+              {
+                filename: "inline.txt",
+                content: Buffer.from("hi").toString("base64"),
+                contentType: "text/plain",
+              },
+            ],
+          }),
+          { getAuth: proAuth, getEnv: liveEnv, resolveAuthorizedMailbox: okMailbox }
+        )
+      ).status
+    ).toBe(400);
+
+    // 3. Billing test mode blocked -> 503
+    expect(
+      (
+        await handleSendPost(
+          makeReq({
+            deliveryMode: "queued",
+            mailboxId: "mb_q_1",
+            idempotencyKey: "idem_test_block_1",
+            to: "alice@partner.test",
+            subject: "Queued",
+            text: "Hello",
+          }),
+          {
+            getAuth: proAuth,
+            getEnv: () => ({
+              NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_abc",
+              RESEND_API_KEY: "re_test_123",
+            }),
+            resolveAuthorizedMailbox: okMailbox,
+          }
+        )
+      ).status
+    ).toBe(503);
+
+    // 4. Valid queued send -> 202 with verifiable server-only enqueueToken (NEVER exposed in HTTP JSON!)
+    let capturedEnqueue = null;
+    const queuedRes = await handleSendPost(
+      makeReq({
+        deliveryMode: "queued",
+        mailboxId: "mb_q_1",
+        idempotencyKey: "idem_queued_ok_01",
+        draftId: "draft_1",
+        composeKey: "ck_1",
+        to: ["alice@partner.test"],
+        cc: ["cc@partner.test"],
+        bcc: ["secret@partner.test"],
+        subject: "Resilient send",
+        text: "Hello world",
+        html: "<p>Hello world</p>",
+        attachments: [{ storageId: "st_queued_1" }],
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: okMailbox,
+        enqueueOutbound: async ({ payload }) => {
+          capturedEnqueue = payload;
+          return {
+            queueId: "oq_202_1",
+            status: "queued",
+            idempotencyKey: payload.idempotencyKey,
+            deduplicated: false,
+          };
+        },
+      }
+    );
+    expect(queuedRes.status).toBe(202);
+    expect(queuedRes.headers.get("cache-control")).toBe("no-store, private");
+    const queuedJson = await queuedRes.json();
+    expect(queuedJson).toEqual({
+      success: true,
+      queued: true,
+      queueId: "oq_202_1",
+      status: "queued",
+      idempotencyKey: "idem_queued_ok_01",
+      deduplicated: false,
+    });
+    expect("enqueueToken" in queuedJson).toBe(false);
+    expect(typeof capturedEnqueue.enqueueToken).toBe("string");
+    expect(JSON.stringify(queuedJson)).not.toContain(capturedEnqueue.enqueueToken);
+
+    const verifiedTok = await verifyOutboundEnqueueToken({
+      secret: "re_live_queue_secret_key",
+      token: capturedEnqueue.enqueueToken,
+      payload: {
+        userId: "user_pro_q",
+        mailboxId: "mb_q_1",
+        idempotencyKey: "idem_queued_ok_01",
+        fromAddress: "HustleMail <noreply@mail.hustlelaunch.com>",
+        to: ["alice@partner.test"],
+        cc: ["cc@partner.test"],
+        bcc: ["secret@partner.test"],
+        subject: "Resilient send",
+        bodyText: "Hello world",
+        bodyHtml: "<p>Hello world</p>",
+        attachmentStorageIds: ["st_queued_1"],
+        draftId: "draft_1",
+        composeKey: "ck_1",
+      },
+    });
+    expect(verifiedTok.ok).toBe(true);
+
+    // 5. Idempotency conflict -> 409, Queue full -> 429
+    const conflictRes = await handleSendPost(
+      makeReq({
+        deliveryMode: "queued",
+        mailboxId: "mb_q_1",
+        idempotencyKey: "idem_conflict_1",
+        to: "alice@partner.test",
+        subject: "Conflict",
+        text: "Body",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: okMailbox,
+        enqueueOutbound: async () => {
+          throw new Error("Conflict: Idempotency key already used with different message content");
+        },
+      }
+    );
+    expect(conflictRes.status).toBe(409);
+
+    const fullRes = await handleSendPost(
+      makeReq({
+        deliveryMode: "queued",
+        mailboxId: "mb_q_1",
+        idempotencyKey: "idem_full_1",
+        to: "alice@partner.test",
+        subject: "Full",
+        text: "Body",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: okMailbox,
+        enqueueOutbound: async () => {
+          throw new Error("Outbound queue is full (maximum 30 queued messages per mailbox).");
+        },
+      }
+    );
+    expect(fullRes.status).toBe(429);
+  });
+
+  test("POST /api/send/retry enforces 401/403 Pro/400/503/uniform-403/409/429 and mints single-use expectedManualRetryCount HMAC token", async () => {
+    const makeRetryReq = (body) =>
+      new NextRequest("https://mail.hustlelaunch.com/api/send/retry", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const proAuth = async () => ({
+      userId: "user_pro_r",
+      has: ({ feature }) => feature === "managed_outbound",
+      getToken: async () => "convex_jwt_r",
+    });
+    const liveEnv = () => ({
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+      RESEND_API_KEY: "re_live_retry_secret_key",
+    });
+
+    // 401 unauth
+    expect(
+      (
+        await handleSendRetryPost(makeRetryReq({ queueId: "oq_1" }), {
+          getAuth: async () => ({ userId: null, has: () => false }),
+          getEnv: liveEnv,
+        })
+      ).status
+    ).toBe(401);
+
+    // 403 Free user
+    const freeRes = await handleSendRetryPost(makeRetryReq({ queueId: "oq_1" }), {
+      getAuth: async () => ({ userId: "user_free", has: () => false }),
+      getEnv: liveEnv,
+    });
+    expect(freeRes.status).toBe(403);
+    expect((await freeRes.json()).upgradeUrl).toBe("/dashboard/billing");
+
+    // 400 invalid queueId
+    expect(
+      (
+        await handleSendRetryPost(makeRetryReq({ queueId: "../bad" }), {
+          getAuth: proAuth,
+          getEnv: liveEnv,
+        })
+      ).status
+    ).toBe(400);
+
+    // 503 test mode
+    expect(
+      (
+        await handleSendRetryPost(makeRetryReq({ queueId: "oq_1" }), {
+          getAuth: proAuth,
+          getEnv: () => ({
+            NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_123",
+            RESEND_API_KEY: "re_test_123",
+          }),
+        })
+      ).status
+    ).toBe(503);
+
+    // Fail-closed 503 when Convex unavailable
+    expect(
+      (
+        await handleSendRetryPost(makeRetryReq({ queueId: "oq_other" }), {
+          getAuth: proAuth,
+          getEnv: liveEnv,
+          getRetryState: async () => null,
+        })
+      ).status
+    ).toBe(503);
+
+    // Uniform 403 when missing or not sender
+    expect(
+      (
+        await handleSendRetryPost(makeRetryReq({ queueId: "oq_other" }), {
+          getAuth: proAuth,
+          getEnv: liveEnv,
+          getRetryState: async () => ({ allowed: false, reason: "unauthorized" }),
+        })
+      ).status
+    ).toBe(403);
+
+    // 409 when already sent
+    expect(
+      (
+        await handleSendRetryPost(makeRetryReq({ queueId: "oq_sent" }), {
+          getAuth: proAuth,
+          getEnv: liveEnv,
+          getRetryState: async () => ({
+            allowed: false,
+            reason: "already_sent",
+          }),
+        })
+      ).status
+    ).toBe(409);
+
+    // 429 on cooldown / max retries & 422 on suppressed recipient
+    expect(
+      (
+        await handleSendRetryPost(makeRetryReq({ queueId: "oq_cool" }), {
+          getAuth: proAuth,
+          getEnv: liveEnv,
+          getRetryState: async () => ({ allowed: false, reason: "cooldown" }),
+        })
+      ).status
+    ).toBe(429);
+    expect(
+      (
+        await handleSendRetryPost(makeRetryReq({ queueId: "oq_sup" }), {
+          getAuth: proAuth,
+          getEnv: liveEnv,
+          getRetryState: async () => ({
+            allowed: false,
+            reason: "suppressed",
+            suppressedRecipients: ["bounced@partner.test"],
+          }),
+        })
+      ).status
+    ).toBe(422);
+
+    // 200 success: mints verifiable retryToken bound to expectedManualRetryCount=2 and NEVER exposes token
+    let capturedRetryArgs = null;
+    const okRes = await handleSendRetryPost(makeRetryReq({ queueId: "oq_fail_1" }), {
+      getAuth: proAuth,
+      getEnv: liveEnv,
+      getRetryState: async () => ({
+        allowed: true,
+        queueId: "oq_fail_1",
+        mailboxId: "mb_1",
+        status: "failed",
+        manualRetryCount: 2,
+      }),
+      executeRetry: async (args) => {
+        capturedRetryArgs = args;
+        return {
+          queueId: args.queueId,
+          status: "queued",
+          manualRetryCount: 3,
+        };
+      },
+    });
+    expect(okRes.status).toBe(200);
+    const okJson = await okRes.json();
+    expect(okJson).toEqual({
+      success: true,
+      queueId: "oq_fail_1",
+      status: "queued",
+      manualRetryCount: 3,
+    });
+    expect("retryToken" in okJson).toBe(false);
+    expect(JSON.stringify(okJson)).not.toContain(capturedRetryArgs.retryToken);
+
+    const verifiedRetryTok = await verifyOutboundRetryToken({
+      secret: "re_live_retry_secret_key",
+      token: capturedRetryArgs.retryToken,
+      payload: {
+        userId: "user_pro_r",
+        queueId: "oq_fail_1",
+        expectedManualRetryCount: 2,
+      },
+    });
+    expect(verifiedRetryTok.ok).toBe(true);
   });
 });

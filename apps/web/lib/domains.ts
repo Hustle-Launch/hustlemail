@@ -813,6 +813,54 @@ export function formatConvexError(
   if (/Unauthorized: Suppression not found or access denied/i.test(raw)) {
     return "This suppression entry was not found or you do not have access.";
   }
+  if (/Alias mailboxes cannot save drafts/i.test(raw)) {
+    return "Forwarding alias mailboxes cannot save drafts.";
+  }
+  if (/Draft body exceeds 256 KB limit/i.test(raw)) {
+    return "Draft body exceeds the 256 KB limit.";
+  }
+  if (/Draft limit reached/i.test(raw)) {
+    return "You have reached the maximum of 20 drafts for this mailbox. Discard or send an existing draft first.";
+  }
+  if (/Too many draft attachments/i.test(raw)) {
+    return "Too many draft attachments in this mailbox. Remove unused draft attachments first.";
+  }
+  if (/Unauthorized: Draft not found or access denied/i.test(raw)) {
+    return "This draft could not be found or is no longer available.";
+  }
+  if (/Unauthorized: Attachment belongs to another draft|Unauthorized: Attachment is already attached or queued|Unauthorized: Invalid attachment reference for draft/i.test(raw)) {
+    return "One or more attachments are no longer valid for this draft. Please re-attach them.";
+  }
+  if (/Outbound queue is full/i.test(raw)) {
+    return "Outbound send queue is full for this mailbox. Wait for queued messages to finish sending.";
+  }
+  if (/Conflict: Idempotency key already used/i.test(raw)) {
+    return "This send key was already used for a different message. Please try sending again.";
+  }
+  if (/Outbound message was already delivered/i.test(raw)) {
+    return "This message was already delivered and cannot be retried.";
+  }
+  if (/Outbound message is not in a retryable state/i.test(raw)) {
+    return "This message is no longer in a retryable state.";
+  }
+  if (/Maximum manual retry limit/i.test(raw)) {
+    return "Maximum manual retry attempts reached for this message.";
+  }
+  if (/Delivery status is uncertain after 24 hours/i.test(raw)) {
+    return "Delivery status is uncertain after 24 hours. Check Sent or confirm with the recipient before sending a new message.";
+  }
+  if (/Please wait a few seconds before retrying again/i.test(raw)) {
+    return "Please wait a few seconds before retrying again.";
+  }
+  if (/Only failed outbound messages can be dismissed/i.test(raw)) {
+    return "Only failed outbound messages can be dismissed.";
+  }
+  if (/Unauthorized: Outbound message not found or access denied/i.test(raw)) {
+    return "This outbound message could not be found or you do not have permission to manage it.";
+  }
+  if (/Cannot retry because one or more recipients are now suppressed/i.test(raw)) {
+    return "Cannot retry because one or more recipients are now suppressed for this domain.";
+  }
   if (/Unauthorized: Member access required/i.test(raw)) {
     return "This mailbox is read-only for your account.";
   }

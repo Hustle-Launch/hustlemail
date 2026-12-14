@@ -1,12 +1,15 @@
 /**
  * Accessible email compose editor built on TipTap (`immediatelyRender: false`).
- * - Configures `@tiptap/extension-link` with strict `http:`/`https:`/`mailto:` protocol
- *   allowlist (`isAllowedUri`) and an accessible inline link popover (zero `window.prompt`).
+ * - Debounced (1000ms) server-side draft autosave with single-flight coalescing,
+ *   fast-throttled (150ms) + `visibilitychange`/`pagehide` `localStorage` offline backup
+ *   (strictly excluding BCC), automatic reconnect flush, multi-device conflict resolution,
+ *   and visible AA-contrast `Saving…` / `Saved` / `Offline` / `Save failed` status indicator.
  * - Direct Convex File Storage uploads per attachment (up to 10 files, 5 MB/file, 10 MB total)
- *   with stable `clientId` keys, `AbortController`, `uploading|ready|error` states, Retry/Remove,
- *   24px+ remove target, `From` mailbox lock while files are attached, polite live announcements,
- *   Send & `Cmd/Ctrl+Enter` locks while uploads are in flight or failed, and discard cleanup.
- * - Generalized `ComposeErrorBanner` supporting Pro upgrade and HTTP 422 suppressed-recipient CTAs.
+ *   with restored server draft attachment support (optional `file?: File`, missing-ref warning
+ *   without broken Retry button, revision sync on remove, and immediate autosave on ready).
+ * - Differentiates header Close (keeps saved draft) from footer Discard (hardened async dialog
+ *   cleaning up server draft, attachments, and local backup).
+ * - Payload-scoped `idempotencyKey` reused across unchanged send retries and rotated on edit.
  * @module components/mail/compose-editor
  */
 
@@ -33,6 +36,8 @@ import {
   Loader2,
   RefreshCw,
   CheckCircle2,
+  CloudOff,
+  AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -57,19 +62,42 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { formatFileSize } from "@/lib/utils";
-import type { AccessibleMailboxItem } from "@/lib/convex-api";
+import type {
+  AccessibleMailboxItem,
+  DraftAttachmentItem,
+  DraftComposeMode,
+  SaveDraftResult,
+} from "@/lib/convex-api";
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   clampEffectiveSingleAttachmentMax,
 } from "@/lib/attachments";
 import {
+  formatConvexError,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
   isDomainSendReady,
 } from "@/lib/domains";
 import {
+  DRAFT_AUTOSAVE_DEBOUNCE_MS,
+  DRAFT_LOCAL_MIRROR_THROTTLE_MS,
+  buildDraftContentSignature,
+  buildDraftSlotKey,
+  clearLocalDraftBackup,
+  formatDraftRelativeTime,
+  generateClientDraftKey,
+  generateSendIdempotencyKey,
+  isDraftEffectivelyEmpty,
+  normalizeDraftBodyHtml,
+  sanitizeRestoredDraftHtml,
+  saveLocalDraftBackup,
+  type DraftSaveVisualState,
+  type SanitizedRestoredDraft,
+} from "@/lib/draft-autosave";
+import {
   getMailboxEmailAddress,
   isSafeMailHref,
+  stripHtmlToPlainText,
   toSafeMailHref,
   validateAttachmentFiles,
   validateComposeDraft,
@@ -84,11 +112,11 @@ export interface UploadedComposeAttachment {
 
 export interface ComposeAttachmentItem {
   clientId: string;
-  file: File;
+  file?: File;
   filename: string;
   size: number;
   contentType: string;
-  status: "uploading" | "ready" | "error";
+  status: "uploading" | "ready" | "error" | "missing";
   storageId?: string;
   error?: string;
 }
@@ -104,6 +132,11 @@ export interface ComposeSubmitPayload {
   bodyText: string;
   bodyHtml: string;
   attachments: UploadedComposeAttachment[];
+  idempotencyKey: string;
+  draftId?: string;
+  composeKey: string;
+  inReplyTo?: string;
+  references?: string[];
 }
 
 export interface ComposeErrorBanner {
@@ -119,6 +152,24 @@ export interface DeliveredRecoveryState {
   errorMessage: string;
 }
 
+export interface SaveDraftCallbackArgs {
+  draftId?: string;
+  mailboxId: string;
+  composeKey: string;
+  mode: DraftComposeMode;
+  sourceMessageId?: string;
+  inReplyTo?: string;
+  references?: string[];
+  to: string;
+  cc: string;
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  attachmentStorageIds: string[];
+  expectedRevision?: number;
+  forceOverwrite?: boolean;
+}
+
 export interface ComposeEditorProps {
   modeTitle?: string;
   mailboxes: readonly AccessibleMailboxItem[];
@@ -127,6 +178,18 @@ export interface ComposeEditorProps {
   initialCc?: string;
   initialSubject?: string;
   initialBodyHtml?: string;
+  initialBodyText?: string;
+  initialAttachments?: readonly DraftAttachmentItem[];
+  initialDraftId?: string | null;
+  initialDraftRevision?: number;
+  initialComposeKey?: string;
+  initialDraftMode?: DraftComposeMode;
+  initialSourceMessageId?: string;
+  initialInReplyTo?: string;
+  initialReferences?: string[];
+  initialAutoFlush?: boolean;
+  initialConflictDraft?: SanitizedRestoredDraft | null;
+  currentUserId?: string | null;
   submitError?: ComposeErrorBanner | null;
   deliveredRecovery?: DeliveredRecoveryState | null;
   isRetryingSave?: boolean;
@@ -136,10 +199,20 @@ export interface ComposeEditorProps {
     file: File,
     signal: AbortSignal
   ) => Promise<UploadedComposeAttachment>;
-  onDeletePendingAttachment: (storageId: string) => Promise<void>;
+  onDeletePendingAttachment: (
+    storageId: string
+  ) => Promise<{ success?: boolean; draftRevision?: number } | void>;
+  onSaveDraft?: (args: SaveDraftCallbackArgs) => Promise<SaveDraftResult>;
+  onDraftAdopted?: (draftId: string) => void;
+  onDiscardDraft?: (args: {
+    draftId?: string;
+    mailboxId: string;
+    composeKey: string;
+  }) => Promise<void>;
+  onClose?: (hasSavedDraft: boolean) => void;
   onRetrySaveToSent?: () => Promise<void>;
   onDismissRecovery?: () => void;
-  onSend: (data: ComposeSubmitPayload) => Promise<void>;
+  onSend: (data: ComposeSubmitPayload) => Promise<boolean | void>;
   onDiscard: () => void;
 }
 
@@ -147,6 +220,164 @@ let attachmentIdSeq = 0;
 function nextAttachmentClientId(): string {
   attachmentIdSeq += 1;
   return `att_${Date.now()}_${attachmentIdSeq}`;
+}
+
+/**
+ * Pure, SSR-testable compose draft save status pill (rendered in Compose header).
+ * Retry button is kept outside live text nodes so focus/screen readers stay stable.
+ */
+export function DraftStatusIndicator({
+  state,
+  onRetrySave,
+  disabled = false,
+  nowMs,
+}: {
+  state: DraftSaveVisualState;
+  onRetrySave?: () => void;
+  disabled?: boolean;
+  nowMs?: number;
+}) {
+  if (state.kind === "idle") return null;
+
+  if (state.kind === "saving") {
+    return (
+      <span
+        data-testid="compose-draft-status"
+        data-draft-state="saving"
+        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs font-medium text-muted-foreground"
+      >
+        <Loader2 className="h-3 w-3 animate-spin shrink-0" aria-hidden="true" />
+        <span>Saving…</span>
+      </span>
+    );
+  }
+
+  if (state.kind === "saved") {
+    return (
+      <span
+        data-testid="compose-draft-status"
+        data-draft-state="saved"
+        className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300"
+      >
+        <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>Saved {formatDraftRelativeTime(state.savedAt, nowMs)}</span>
+      </span>
+    );
+  }
+
+  if (state.kind === "offline") {
+    return (
+      <span
+        data-testid="compose-draft-status"
+        data-draft-state="offline"
+        className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-200"
+      >
+        <CloudOff className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>Offline — saved locally</span>
+      </span>
+    );
+  }
+
+  if (state.kind === "conflict") {
+    return (
+      <span
+        data-testid="compose-draft-status"
+        data-draft-state="conflict"
+        className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-200"
+      >
+        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>Updated on another device</span>
+      </span>
+    );
+  }
+
+  return (
+    <div
+      data-testid="compose-draft-status"
+      data-draft-state="error"
+      className="inline-flex items-center gap-1.5"
+    >
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/40 bg-red-500/15 px-2.5 py-0.5 text-xs font-medium text-red-200">
+        <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>Save failed</span>
+      </span>
+      {onRetrySave && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={disabled}
+          onClick={onRetrySave}
+          className="h-6 px-2 text-xs"
+        >
+          Retry
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Pure, SSR-testable multi-device draft conflict banner.
+ */
+export function DraftConflictBanner({
+  onKeepMine,
+  onLoadLatest,
+  disabled = false,
+}: {
+  onKeepMine: () => void;
+  onLoadLatest: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div
+      role="alert"
+      data-testid="compose-draft-conflict-banner"
+      className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3.5 py-2.5 text-sm text-amber-200"
+    >
+      <div className="flex items-start gap-2 min-w-0">
+        <AlertTriangle
+          className="mt-0.5 h-4 w-4 shrink-0"
+          aria-hidden="true"
+        />
+        <span>
+          This draft was updated on another device while you were editing.
+          Choose which version to keep.
+        </span>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <Button
+          type="button"
+          size="sm"
+          variant="default"
+          disabled={disabled}
+          onClick={onKeepMine}
+        >
+          Keep my version
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={onLoadLatest}
+          className="border-amber-400/50 text-amber-100 hover:bg-amber-900/40"
+        >
+          Load latest
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function isLikelyNetworkError(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /network|offline|failed to fetch|disconnected|timeout|socket|connection/i.test(
+    msg
+  );
 }
 
 export function ComposeEditor({
@@ -157,17 +388,35 @@ export function ComposeEditor({
   initialCc = "",
   initialSubject = "",
   initialBodyHtml = "",
+  initialBodyText,
+  initialAttachments = [],
+  initialDraftId = null,
+  initialDraftRevision = 0,
+  initialComposeKey,
+  initialDraftMode = "new",
+  initialSourceMessageId,
+  initialInReplyTo,
+  initialReferences,
+  initialAutoFlush = false,
+  initialConflictDraft = null,
+  currentUserId = null,
   submitError = null,
   deliveredRecovery = null,
   isRetryingSave = false,
   isRedirecting = false,
   onUploadAttachment,
   onDeletePendingAttachment,
+  onSaveDraft,
+  onDraftAdopted,
+  onDiscardDraft,
+  onClose,
   onRetrySaveToSent,
   onDismissRecovery,
   onSend,
   onDiscard,
 }: ComposeEditorProps) {
+  const safeInitialBodyHtml = sanitizeRestoredDraftHtml(initialBodyHtml);
+
   const [mailboxId, setMailboxId] = useState(
     initialMailboxId || mailboxes[0]?._id || ""
   );
@@ -177,17 +426,107 @@ export function ComposeEditor({
   const [subject, setSubject] = useState(initialSubject);
   const [showCc, setShowCc] = useState(Boolean(initialCc.trim()));
   const [showBcc, setShowBcc] = useState(false);
-  const [attachments, setAttachments] = useState<ComposeAttachmentItem[]>([]);
+  const [attachments, setAttachments] = useState<ComposeAttachmentItem[]>(() =>
+    initialAttachments.map((att) => ({
+      clientId: nextAttachmentClientId(),
+      filename: att.filename,
+      size: att.size,
+      contentType: att.contentType,
+      storageId: att.storageId,
+      status: att.missing ? "missing" : "ready",
+      error: att.missing
+        ? "This attachment expired or is missing. Remove it and re-attach."
+        : undefined,
+    }))
+  );
   const [validationError, setValidationError] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const [isSending, setIsSending] = useState(false);
+  const [isDiscarding, setIsDiscarding] = useState(false);
+  const [discardError, setDiscardError] = useState<string | null>(null);
+
+  // Draft auto-save & offline state
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(
+    initialDraftId
+  );
+  const [conflictDraft, setConflictDraft] =
+    useState<SanitizedRestoredDraft | null>(initialConflictDraft);
+  const conflictDraftRef = useRef<SanitizedRestoredDraft | null>(
+    initialConflictDraft
+  );
+  conflictDraftRef.current = conflictDraft;
+  const [draftVisualState, setDraftVisualState] =
+    useState<DraftSaveVisualState>(() => {
+      if (initialConflictDraft) {
+        return {
+          kind: "conflict",
+          serverDraft: {
+            _id: initialConflictDraft.draftId ?? initialDraftId ?? "",
+            domainId: "",
+            mailboxId: initialMailboxId || mailboxes[0]?._id || "",
+            composeKey: initialConflictDraft.composeKey,
+            mode: initialConflictDraft.mode,
+            to: initialConflictDraft.to,
+            cc: initialConflictDraft.cc,
+            subject: initialConflictDraft.subject,
+            bodyHtml: initialConflictDraft.bodyHtml,
+            bodyText: initialConflictDraft.bodyText,
+            snippet: initialConflictDraft.bodyText.slice(0, 140),
+            attachments: initialConflictDraft.attachments,
+            revision: initialConflictDraft.revision,
+            createdAt: initialConflictDraft.updatedAt,
+            updatedAt: initialConflictDraft.updatedAt,
+          },
+        };
+      }
+      if (initialAutoFlush) {
+        const offlineNow =
+          typeof navigator !== "undefined" && navigator.onLine === false;
+        return offlineNow
+          ? { kind: "offline", savedAt: Date.now() }
+          : { kind: "saving" };
+      }
+      if (initialDraftId) {
+        return { kind: "saved", savedAt: Date.now() };
+      }
+      return { kind: "idle" };
+    });
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [relativeTick, setRelativeTick] = useState(() => Date.now());
+
+  // Refs for synchronous single-flight autosave & send/discard race prevention
+  const composeKeyRef = useRef<string>(
+    initialComposeKey?.trim() || generateClientDraftKey()
+  );
+  const draftIdRef = useRef<string | null>(initialDraftId);
+  const revisionRef = useRef<number>(initialDraftRevision);
+  const dirtyRef = useRef<boolean>(initialAutoFlush);
+  const hasUserEditedRef = useRef<boolean>(initialAutoFlush);
+  const sessionCancelledRef = useRef<boolean>(false);
+  const saveInFlightRef = useRef<Promise<void> | null>(null);
+  const pendingResaveRef = useRef<boolean>(false);
+  const debounceTimerRef = useRef<number | null>(null);
+  const localMirrorTimerRef = useRef<number | null>(null);
+  const lastSavedSigRef = useRef<string>("");
   const sendingRef = useRef(false);
+  const discardingRef = useRef(false);
+  const idempotencyRef = useRef<{ sig: string; key: string } | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const linkTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const removedIdsRef = useRef<Set<string>>(new Set());
-  const attachmentsRef = useRef<ComposeAttachmentItem[]>([]);
+  const attachmentsRef = useRef<ComposeAttachmentItem[]>(attachments);
   attachmentsRef.current = attachments;
+  const bodyHtmlRef = useRef<string>(safeInitialBodyHtml);
+  const bodyTextRef = useRef<string>(
+    typeof initialBodyText === "string"
+      ? initialBodyText
+      : stripHtmlToPlainText(safeInitialBodyHtml)
+  );
 
   // Inline accessible link popover state (replaces window.prompt)
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
@@ -197,12 +536,20 @@ export function ComposeEditor({
   // Discard confirmation dialog
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
 
-  const isLocked = isSending || isRedirecting || Boolean(deliveredRecovery);
+  const isLocked =
+    isSending || isDiscarding || isRedirecting || Boolean(deliveredRecovery);
   const hasUploadingAttachments = attachments.some(
     (a) => a.status === "uploading"
   );
-  const hasFailedAttachments = attachments.some((a) => a.status === "error");
+  const hasFailedAttachments = attachments.some(
+    (a) => a.status === "error" || a.status === "missing"
+  );
   const hasAnyAttachments = attachments.length > 0;
+  const isFromLocked =
+    isLocked ||
+    mailboxes.length <= 1 ||
+    hasAnyAttachments ||
+    Boolean(activeDraftId);
 
   const selectedMailbox =
     mailboxes.find((mb) => mb._id === mailboxId) ?? mailboxes[0] ?? null;
@@ -214,12 +561,512 @@ export function ComposeEditor({
     selectedMailbox?.domain.config?.maxAttachmentSize
   );
 
+  // Keep latest field values in ref for single-flight async autosave / visibility flush
+  const latestFieldsRef = useRef({
+    mailboxId: effectiveMailboxId,
+    to,
+    cc,
+    bcc,
+    subject,
+  });
+  latestFieldsRef.current = {
+    mailboxId: effectiveMailboxId,
+    to,
+    cc,
+    bcc,
+    subject,
+  };
+
+  const preSaveSlotKey = buildDraftSlotKey({
+    mode: initialDraftMode,
+    sourceMessageId: initialSourceMessageId,
+  });
+
+  const clearAllLocalSlots = useCallback(
+    (targetMailboxId?: string) => {
+      if (!currentUserId) return;
+      const mbId = targetMailboxId || latestFieldsRef.current.mailboxId;
+      if (!mbId) return;
+      clearLocalDraftBackup(currentUserId, mbId, preSaveSlotKey);
+      if (draftIdRef.current) {
+        clearLocalDraftBackup(
+          currentUserId,
+          mbId,
+          `id:${draftIdRef.current}`
+        );
+      }
+      if (initialDraftId) {
+        clearLocalDraftBackup(currentUserId, mbId, `id:${initialDraftId}`);
+      }
+    },
+    [currentUserId, initialDraftId, preSaveSlotKey]
+  );
+
+  const writeLocalMirrorNow = useCallback(
+    (isDirty: boolean) => {
+      if (!currentUserId || sessionCancelledRef.current) return;
+      const f = latestFieldsRef.current;
+      if (!f.mailboxId) return;
+      const readyAtts: DraftAttachmentItem[] = attachmentsRef.current
+        .filter(
+          (a): a is ComposeAttachmentItem & { storageId: string } =>
+            (a.status === "ready" || a.status === "missing") &&
+            Boolean(a.storageId)
+        )
+        .map((a) => ({
+          storageId: a.storageId,
+          filename: a.filename,
+          contentType: a.contentType,
+          size: a.size,
+          ...(a.status === "missing" ? { missing: true } : {}),
+        }));
+
+      const normalizedHtml = normalizeDraftBodyHtml(bodyHtmlRef.current);
+      const bodyText = bodyTextRef.current;
+
+      if (
+        !draftIdRef.current &&
+        isDraftEffectivelyEmpty({
+          to: f.to,
+          cc: f.cc,
+          subject: f.subject,
+          bodyText,
+          bodyHtml: normalizedHtml,
+          attachments: readyAtts,
+        })
+      ) {
+        clearAllLocalSlots(f.mailboxId);
+        return;
+      }
+
+      const now = Date.now();
+      const targetSlot = draftIdRef.current
+        ? `id:${draftIdRef.current}`
+        : preSaveSlotKey;
+
+      saveLocalDraftBackup({
+        userId: currentUserId,
+        mailboxId: f.mailboxId,
+        slotKey: targetSlot,
+        composeKey: composeKeyRef.current,
+        draftId: draftIdRef.current ?? undefined,
+        mode: initialDraftMode,
+        sourceMessageId: initialSourceMessageId,
+        inReplyTo: initialInReplyTo,
+        references: initialReferences,
+        to: f.to,
+        cc: f.cc,
+        subject: f.subject,
+        bodyHtml: normalizedHtml,
+        bodyText,
+        attachments: readyAtts,
+        baseRevision: revisionRef.current,
+        dirty: isDirty,
+        updatedAt: now,
+      });
+
+      // Once promoted to a real draftId, clear the pre-save slot so /mail/drafts doesn't duplicate it
+      if (draftIdRef.current && targetSlot !== preSaveSlotKey) {
+        clearLocalDraftBackup(currentUserId, f.mailboxId, preSaveSlotKey);
+      }
+    },
+    [
+      clearAllLocalSlots,
+      currentUserId,
+      initialDraftMode,
+      initialInReplyTo,
+      initialReferences,
+      initialSourceMessageId,
+      preSaveSlotKey,
+    ]
+  );
+
+  const scheduleLocalMirror = useCallback(() => {
+    if (localMirrorTimerRef.current !== null || typeof window === "undefined") {
+      return;
+    }
+    localMirrorTimerRef.current = window.setTimeout(() => {
+      localMirrorTimerRef.current = null;
+      writeLocalMirrorNow(dirtyRef.current);
+    }, DRAFT_LOCAL_MIRROR_THROTTLE_MS);
+  }, [writeLocalMirrorNow]);
+
+  const executeServerSave = useCallback(
+    async (options: { forceOverwrite?: boolean } = {}) => {
+      if (
+        !onSaveDraft ||
+        sessionCancelledRef.current ||
+        sendingRef.current ||
+        discardingRef.current
+      ) {
+        return;
+      }
+      if (conflictDraftRef.current && !options.forceOverwrite) {
+        return;
+      }
+
+      // Single-flight guard: coalesce overlapping saves cleanly
+      if (saveInFlightRef.current) {
+        pendingResaveRef.current = true;
+        return;
+      }
+
+      const f = latestFieldsRef.current;
+      if (!f.mailboxId) return;
+
+      const normalizedHtml = normalizeDraftBodyHtml(bodyHtmlRef.current);
+      const bodyText = bodyTextRef.current;
+      const readyStorageIds = attachmentsRef.current
+        .filter(
+          (a): a is ComposeAttachmentItem & { storageId: string } =>
+            a.status === "ready" && Boolean(a.storageId)
+        )
+        .map((a) => a.storageId);
+
+      // Don't create a brand-new empty server draft
+      if (
+        !draftIdRef.current &&
+        isDraftEffectivelyEmpty({
+          to: f.to,
+          cc: f.cc,
+          subject: f.subject,
+          bodyText,
+          bodyHtml: normalizedHtml,
+          attachments: readyStorageIds.map((storageId) => ({ storageId })),
+        })
+      ) {
+        dirtyRef.current = false;
+        setDraftVisualState({ kind: "idle" });
+        return;
+      }
+
+      const sig = buildDraftContentSignature({
+        mailboxId: f.mailboxId,
+        to: f.to,
+        cc: f.cc,
+        subject: f.subject,
+        bodyHtml: normalizedHtml,
+        bodyText,
+        attachmentStorageIds: readyStorageIds,
+      });
+
+      if (
+        !options.forceOverwrite &&
+        sig === lastSavedSigRef.current &&
+        draftIdRef.current &&
+        !dirtyRef.current
+      ) {
+        return;
+      }
+
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        dirtyRef.current = true;
+        writeLocalMirrorNow(true);
+        setDraftVisualState({ kind: "offline", savedAt: Date.now() });
+        setStatusAnnouncement("Offline — draft saved locally.");
+        return;
+      }
+
+      setDraftVisualState({ kind: "saving" });
+
+      const run = (async () => {
+        try {
+          const result = await onSaveDraft({
+            draftId: draftIdRef.current ?? undefined,
+            mailboxId: f.mailboxId,
+            composeKey: composeKeyRef.current,
+            mode: initialDraftMode,
+            sourceMessageId: initialSourceMessageId,
+            inReplyTo: initialInReplyTo,
+            references: initialReferences,
+            to: f.to,
+            cc: f.cc,
+            subject: f.subject,
+            bodyHtml: normalizedHtml,
+            bodyText,
+            attachmentStorageIds: readyStorageIds,
+            expectedRevision:
+              draftIdRef.current && revisionRef.current > 0
+                ? revisionRef.current
+                : undefined,
+            forceOverwrite: options.forceOverwrite,
+          });
+
+          if (sessionCancelledRef.current) {
+            return;
+          }
+
+          if (result.status === "deleted") {
+            dirtyRef.current = false;
+            clearAllLocalSlots(f.mailboxId);
+            setDraftVisualState({ kind: "idle" });
+            return;
+          }
+
+          if (result.status === "conflict") {
+            const sanitizedServer: SanitizedRestoredDraft = {
+              draftId: result.serverDraft._id,
+              composeKey: result.serverDraft.composeKey,
+              mode: result.serverDraft.mode,
+              sourceMessageId: result.serverDraft.sourceMessageId,
+              inReplyTo: result.serverDraft.inReplyTo,
+              references: result.serverDraft.references,
+              to: result.serverDraft.to,
+              cc: result.serverDraft.cc,
+              subject: result.serverDraft.subject,
+              bodyHtml: sanitizeRestoredDraftHtml(result.serverDraft.bodyHtml),
+              bodyText: result.serverDraft.bodyText,
+              attachments: result.serverDraft.attachments,
+              revision: result.serverDraft.revision,
+              updatedAt: result.serverDraft.updatedAt,
+            };
+            revisionRef.current = result.revision;
+            conflictDraftRef.current = sanitizedServer;
+            setConflictDraft(sanitizedServer);
+            setDraftVisualState({
+              kind: "conflict",
+              serverDraft: result.serverDraft,
+            });
+            setStatusAnnouncement(
+              "This draft was updated on another device. Choose which version to keep."
+            );
+            return;
+          }
+
+          const isFirstAdoption = !draftIdRef.current;
+          draftIdRef.current = result.draftId;
+          revisionRef.current = result.revision;
+          setActiveDraftId(result.draftId);
+          conflictDraftRef.current = null;
+          setConflictDraft(null);
+
+          if (result.droppedStorageIds.length > 0) {
+            const droppedSet = new Set(result.droppedStorageIds);
+            setAttachments((prev) =>
+              prev.map((a) =>
+                a.storageId && droppedSet.has(a.storageId)
+                  ? {
+                      ...a,
+                      status: "missing",
+                      error:
+                        "This attachment expired or is missing. Remove it and re-attach.",
+                    }
+                  : a
+              )
+            );
+          }
+
+          // Check whether fields changed again while RPC was in flight
+          const postFields = latestFieldsRef.current;
+          const postReadyIds = attachmentsRef.current
+            .filter(
+              (a): a is ComposeAttachmentItem & { storageId: string } =>
+                a.status === "ready" && Boolean(a.storageId)
+            )
+            .map((a) => a.storageId);
+          const postSig = buildDraftContentSignature({
+            mailboxId: postFields.mailboxId,
+            to: postFields.to,
+            cc: postFields.cc,
+            subject: postFields.subject,
+            bodyHtml: normalizeDraftBodyHtml(bodyHtmlRef.current),
+            bodyText: bodyTextRef.current,
+            attachmentStorageIds: postReadyIds,
+          });
+
+          lastSavedSigRef.current = sig;
+          const stillDirty = postSig !== sig;
+          dirtyRef.current = stillDirty;
+          if (!stillDirty) {
+            // Clear dirty local backup once server has acknowledged latest content
+            writeLocalMirrorNow(false);
+            setDraftVisualState({ kind: "saved", savedAt: result.updatedAt });
+            setStatusAnnouncement("Draft saved.");
+          } else {
+            pendingResaveRef.current = true;
+          }
+
+          if (isFirstAdoption) {
+            onDraftAdopted?.(result.draftId);
+          }
+        } catch (err: unknown) {
+          if (sessionCancelledRef.current) return;
+          dirtyRef.current = true;
+          writeLocalMirrorNow(true);
+          if (isLikelyNetworkError(err)) {
+            setDraftVisualState({ kind: "offline", savedAt: Date.now() });
+            setStatusAnnouncement("Offline — draft saved locally.");
+          } else {
+            const msg = formatConvexError(
+              err,
+              "Could not save draft right now."
+            );
+            setDraftVisualState({ kind: "error", message: msg });
+            setStatusAnnouncement(`Draft save failed: ${msg}`);
+          }
+        } finally {
+          saveInFlightRef.current = null;
+          if (
+            pendingResaveRef.current &&
+            !sessionCancelledRef.current &&
+            !sendingRef.current &&
+            !discardingRef.current
+          ) {
+            pendingResaveRef.current = false;
+            void executeServerSave();
+          }
+        }
+      })();
+
+      saveInFlightRef.current = run;
+      await run;
+    },
+    [
+      clearAllLocalSlots,
+      initialDraftMode,
+      initialInReplyTo,
+      initialReferences,
+      initialSourceMessageId,
+      onDraftAdopted,
+      onSaveDraft,
+      writeLocalMirrorNow,
+    ]
+  );
+
+  const scheduleDebouncedAutosave = useCallback(
+    (delayMs: number = DRAFT_AUTOSAVE_DEBOUNCE_MS) => {
+      if (
+        !onSaveDraft ||
+        sessionCancelledRef.current ||
+        sendingRef.current ||
+        discardingRef.current
+      ) {
+        return;
+      }
+
+      hasUserEditedRef.current = true;
+      dirtyRef.current = true;
+      scheduleLocalMirror();
+
+      if (conflictDraftRef.current) {
+        // Pause debounced server autosaves while revision conflict is unresolved
+        return;
+      }
+
+      if (debounceTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+
+      if (!isOnline) {
+        setDraftVisualState({ kind: "offline", savedAt: Date.now() });
+        return;
+      }
+
+      setDraftVisualState((prev) =>
+        prev.kind === "saving" ? prev : { kind: "saving" }
+      );
+
+      if (delayMs <= 0) {
+        void executeServerSave();
+        return;
+      }
+
+      if (typeof window !== "undefined") {
+        debounceTimerRef.current = window.setTimeout(() => {
+          debounceTimerRef.current = null;
+          void executeServerSave();
+        }, delayMs);
+      }
+    },
+    [
+      conflictDraft,
+      executeServerSave,
+      isOnline,
+      onSaveDraft,
+      scheduleLocalMirror,
+    ]
+  );
+
+  // Listen for browser online/offline transitions and flush dirty drafts on reconnect
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOffline = () => {
+      setIsOnline(false);
+      if (dirtyRef.current || hasUserEditedRef.current) {
+        writeLocalMirrorNow(true);
+        setDraftVisualState({ kind: "offline", savedAt: Date.now() });
+        setStatusAnnouncement("Offline — draft saved locally.");
+      }
+    };
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (
+        dirtyRef.current &&
+        !conflictDraftRef.current &&
+        !sessionCancelledRef.current &&
+        !sendingRef.current &&
+        !discardingRef.current
+      ) {
+        void executeServerSave();
+      }
+    };
+    const handleVisibilityOrPageHide = () => {
+      if (
+        document.visibilityState === "hidden" &&
+        (dirtyRef.current || hasUserEditedRef.current) &&
+        !sessionCancelledRef.current
+      ) {
+        writeLocalMirrorNow(dirtyRef.current);
+      }
+    };
+    const handlePageHide = () => {
+      if (
+        (dirtyRef.current || hasUserEditedRef.current) &&
+        !sessionCancelledRef.current
+      ) {
+        writeLocalMirrorNow(dirtyRef.current);
+      }
+    };
+
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+    document.addEventListener("visibilitychange", handleVisibilityOrPageHide);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+      document.removeEventListener(
+        "visibilitychange",
+        handleVisibilityOrPageHide
+      );
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, [executeServerSave, writeLocalMirrorNow]);
+
+  // Subtle 30s refresh for "Saved Xm ago" relative timestamp (strictly outside aria-live)
+  useEffect(() => {
+    if (draftVisualState.kind !== "saved" || typeof window === "undefined") {
+      return;
+    }
+    const id = window.setInterval(() => setRelativeTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [draftVisualState.kind]);
+
+  // Flush restored dirty offline draft immediately on mount once online
+  useEffect(() => {
+    if (initialAutoFlush && !initialConflictDraft && isOnline && onSaveDraft) {
+      void executeServerSave();
+    }
+    // Run once on mount for reconciled local offline backup
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const prevInitialMailboxIdRef = useRef(initialMailboxId);
 
-  // Sync sidebar mailbox switches into From <select> ONLY when initialMailboxId changes
-  // and no attachments are bound to the current mailbox
+  // Sync sidebar mailbox switches into From <select> ONLY when no attachments and no saved draft
   useEffect(() => {
-    if (isLocked || hasAnyAttachments) return;
+    if (isLocked || hasAnyAttachments || activeDraftId) return;
     if (initialMailboxId === prevInitialMailboxIdRef.current) return;
     prevInitialMailboxIdRef.current = initialMailboxId;
     if (
@@ -228,12 +1075,21 @@ export function ComposeEditor({
     ) {
       setMailboxId(initialMailboxId);
     }
-  }, [initialMailboxId, isLocked, hasAnyAttachments, mailboxes]);
+  }, [initialMailboxId, isLocked, hasAnyAttachments, activeDraftId, mailboxes]);
 
-  // Abort any in-flight uploads on unmount
+  // Abort any in-flight uploads and clear timers on unmount (never deletes saved draft blobs)
   useEffect(() => {
     const controllers = uploadControllersRef.current;
     return () => {
+      if (debounceTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+      if (
+        localMirrorTimerRef.current !== null &&
+        typeof window !== "undefined"
+      ) {
+        window.clearTimeout(localMirrorTimerRef.current);
+      }
       for (const ctrl of controllers.values()) {
         ctrl.abort();
       }
@@ -255,8 +1111,17 @@ export function ComposeEditor({
         placeholder: "Write your message...",
       }),
     ],
-    content: initialBodyHtml,
+    content: safeInitialBodyHtml,
     editable: !isLocked,
+    onCreate: ({ editor: ed }) => {
+      bodyHtmlRef.current = normalizeDraftBodyHtml(ed.getHTML());
+      bodyTextRef.current = ed.getText();
+    },
+    onUpdate: ({ editor: ed }) => {
+      bodyHtmlRef.current = normalizeDraftBodyHtml(ed.getHTML());
+      bodyTextRef.current = ed.getText();
+      scheduleDebouncedAutosave();
+    },
     editorProps: {
       attributes: {
         role: "textbox",
@@ -273,6 +1138,7 @@ export function ComposeEditor({
 
   const startFileUpload = useCallback(
     (item: ComposeAttachmentItem, targetMailboxId: string) => {
+      if (!item.file) return;
       const controller = new AbortController();
       uploadControllersRef.current.set(item.clientId, controller);
       setStatusAnnouncement(`Uploading ${item.filename}.`);
@@ -287,22 +1153,24 @@ export function ComposeEditor({
             });
             return;
           }
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.clientId === item.clientId
-                ? {
-                    ...a,
-                    filename: uploaded.filename,
-                    contentType: uploaded.contentType,
-                    size: uploaded.size,
-                    storageId: uploaded.storageId,
-                    status: "ready",
-                    error: undefined,
-                  }
-                : a
-            )
+          const nextAttachments = attachmentsRef.current.map((a) =>
+            a.clientId === item.clientId
+              ? {
+                  ...a,
+                  filename: uploaded.filename,
+                  contentType: uploaded.contentType,
+                  size: uploaded.size,
+                  storageId: uploaded.storageId,
+                  status: "ready" as const,
+                  error: undefined,
+                }
+              : a
           );
+          attachmentsRef.current = nextAttachments;
+          setAttachments(nextAttachments);
           setStatusAnnouncement(`Uploaded ${uploaded.filename}.`);
+          // Immediately promote ready upload to draft on server (0ms debounce)
+          scheduleDebouncedAutosave(0);
         })
         .catch((err: unknown) => {
           uploadControllersRef.current.delete(item.clientId);
@@ -326,7 +1194,7 @@ export function ComposeEditor({
           setStatusAnnouncement(`Upload failed for ${item.filename}: ${message}`);
         });
     },
-    [onDeletePendingAttachment, onUploadAttachment]
+    [onDeletePendingAttachment, onUploadAttachment, scheduleDebouncedAutosave]
   );
 
   const handleAttachmentChange = useCallback(
@@ -388,7 +1256,7 @@ export function ComposeEditor({
       const target = attachmentsRef.current.find(
         (a) => a.clientId === clientId
       );
-      if (!target || target.status !== "error") return;
+      if (!target || target.status !== "error" || !target.file) return;
       setAttachments((prev) =>
         prev.map((a) =>
           a.clientId === clientId
@@ -413,21 +1281,68 @@ export function ComposeEditor({
       const target = attachmentsRef.current.find(
         (a) => a.clientId === clientId
       );
-      setAttachments((prev) => prev.filter((a) => a.clientId !== clientId));
+      const nextAttachments = attachmentsRef.current.filter(
+        (a) => a.clientId !== clientId
+      );
+      attachmentsRef.current = nextAttachments;
+      setAttachments(nextAttachments);
       setValidationError(null);
       if (target) {
         setStatusAnnouncement(`Removed attachment ${target.filename}.`);
-        if (target.storageId) {
-          void onDeletePendingAttachment(target.storageId).catch(() => {
-            // Best-effort cleanup; expired pending rows are also reclaimed by hourly cron
-          });
+        if (target.storageId && target.status !== "missing") {
+          const storageIdToDelete = target.storageId;
+          const runDeleteAndSync = async () => {
+            // Serialize with any in-flight autosave so revisionRef never races on draftRevision bump
+            if (saveInFlightRef.current) {
+              await saveInFlightRef.current.catch(() => {});
+            }
+            const op = (async () => {
+              try {
+                const res = await onDeletePendingAttachment(storageIdToDelete);
+                if (res && typeof res.draftRevision === "number") {
+                  revisionRef.current = Math.max(
+                    revisionRef.current,
+                    res.draftRevision
+                  );
+                }
+              } catch {
+                // Best-effort cleanup; expired pending rows are also reclaimed by hourly cron
+              }
+            })();
+            saveInFlightRef.current = op;
+            try {
+              await op;
+            } finally {
+              if (saveInFlightRef.current === op) {
+                saveInFlightRef.current = null;
+              }
+            }
+            if (
+              !sessionCancelledRef.current &&
+              draftIdRef.current &&
+              (dirtyRef.current || pendingResaveRef.current)
+            ) {
+              pendingResaveRef.current = false;
+              scheduleDebouncedAutosave(0);
+            } else {
+              writeLocalMirrorNow(dirtyRef.current);
+            }
+          };
+          void runDeleteAndSync();
+        } else if (draftIdRef.current) {
+          scheduleDebouncedAutosave();
         }
       }
     },
-    [isLocked, onDeletePendingAttachment]
+    [
+      isLocked,
+      onDeletePendingAttachment,
+      scheduleDebouncedAutosave,
+      writeLocalMirrorNow,
+    ]
   );
 
-  const cleanupAllPendingAttachments = useCallback(() => {
+  const cleanupUnsavedPendingUploads = useCallback(() => {
     for (const item of attachmentsRef.current) {
       removedIdsRef.current.add(item.clientId);
       const ctrl = uploadControllersRef.current.get(item.clientId);
@@ -435,7 +1350,7 @@ export function ComposeEditor({
         ctrl.abort();
         uploadControllersRef.current.delete(item.clientId);
       }
-      if (item.storageId) {
+      if (item.storageId && item.status !== "missing") {
         void onDeletePendingAttachment(item.storageId).catch(() => {
           // Best-effort cleanup
         });
@@ -443,8 +1358,72 @@ export function ComposeEditor({
     }
   }, [onDeletePendingAttachment]);
 
+  const handleKeepMyVersion = useCallback(() => {
+    conflictDraftRef.current = null;
+    setConflictDraft(null);
+    void executeServerSave({ forceOverwrite: true });
+    requestAnimationFrame(() => subjectInputRef.current?.focus());
+  }, [executeServerSave]);
+
+  const handleLoadLatest = useCallback(() => {
+    const latest = conflictDraftRef.current;
+    if (!latest) return;
+    conflictDraftRef.current = null;
+    setConflictDraft(null);
+    const safeHtml = sanitizeRestoredDraftHtml(latest.bodyHtml);
+    const nextAttachments: ComposeAttachmentItem[] = latest.attachments.map(
+      (att) => ({
+        clientId: nextAttachmentClientId(),
+        filename: att.filename,
+        size: att.size,
+        contentType: att.contentType,
+        storageId: att.storageId,
+        status: att.missing ? "missing" : "ready",
+        error: att.missing
+          ? "This attachment expired or is missing. Remove it and re-attach."
+          : undefined,
+      })
+    );
+    // Sync refs synchronously BEFORE writeLocalMirrorNow so rejected local edits are never re-persisted
+    latestFieldsRef.current = {
+      ...latestFieldsRef.current,
+      to: latest.to,
+      cc: latest.cc,
+      subject: latest.subject,
+    };
+    bodyHtmlRef.current = safeHtml;
+    bodyTextRef.current = latest.bodyText;
+    attachmentsRef.current = nextAttachments;
+
+    setTo(latest.to);
+    setCc(latest.cc);
+    setShowCc(Boolean(latest.cc.trim()));
+    setSubject(latest.subject);
+    editor?.commands.setContent(safeHtml, false);
+    setAttachments(nextAttachments);
+    revisionRef.current = latest.revision;
+    dirtyRef.current = false;
+    lastSavedSigRef.current = buildDraftContentSignature({
+      mailboxId: latestFieldsRef.current.mailboxId,
+      to: latest.to,
+      cc: latest.cc,
+      subject: latest.subject,
+      bodyHtml: safeHtml,
+      bodyText: latest.bodyText,
+      attachmentStorageIds: latest.attachments
+        .filter((a) => !a.missing)
+        .map((a) => a.storageId),
+    });
+    writeLocalMirrorNow(false);
+    setDraftVisualState({ kind: "saved", savedAt: latest.updatedAt });
+    setStatusAnnouncement("Loaded latest draft from server.");
+    requestAnimationFrame(() => subjectInputRef.current?.focus());
+  }, [editor, writeLocalMirrorNow]);
+
   const handleSend = useCallback(async () => {
-    if (sendingRef.current || isRedirecting || deliveredRecovery) return;
+    if (sendingRef.current || discardingRef.current || isRedirecting || deliveredRecovery) {
+      return;
+    }
 
     if (!effectiveMailboxId || !selectedMailbox) {
       setValidationError("Select a writable mailbox to send from.");
@@ -467,7 +1446,7 @@ export function ComposeEditor({
 
     if (hasFailedAttachments) {
       setValidationError(
-        "Retry or remove failed attachments before sending your message."
+        "Retry or remove failed or missing attachments before sending your message."
       );
       return;
     }
@@ -510,11 +1489,45 @@ export function ComposeEditor({
       return;
     }
 
+    // Cancel pending debounced autosave and await any in-flight save (bounded <= 1.5s)
+    // so `draftId` and attachment statuses are completely settled before enqueueing.
+    if (debounceTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    pendingResaveRef.current = false;
+
     sendingRef.current = true;
     setIsSending(true);
     setValidationError(null);
+
     try {
-      await onSend({
+      if (saveInFlightRef.current) {
+        await Promise.race([
+          saveInFlightRef.current.catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+
+      // Compute payload-scoped idempotencyKey (reused on retry of unchanged send, rotated on edit)
+      const sendSig = buildDraftContentSignature({
+        mailboxId: effectiveMailboxId,
+        to: check.value.to.join(","),
+        cc: check.value.cc.join(","),
+        bcc: check.value.bcc.join(","),
+        subject: check.value.subject,
+        bodyHtml: check.value.bodyHtml,
+        bodyText: check.value.bodyText,
+        attachmentStorageIds: readyAttachments.map((a) => a.storageId),
+      });
+      if (!idempotencyRef.current || idempotencyRef.current.sig !== sendSig) {
+        idempotencyRef.current = {
+          sig: sendSig,
+          key: generateSendIdempotencyKey(),
+        };
+      }
+
+      const succeeded = await onSend({
         mailboxId: effectiveMailboxId,
         domainId: selectedMailbox.domain._id,
         mailboxRole: selectedMailbox.role,
@@ -525,7 +1538,18 @@ export function ComposeEditor({
         bodyText: check.value.bodyText,
         bodyHtml: check.value.bodyHtml,
         attachments: readyAttachments,
+        idempotencyKey: idempotencyRef.current.key,
+        draftId: draftIdRef.current ?? undefined,
+        composeKey: composeKeyRef.current,
+        inReplyTo: initialInReplyTo,
+        references: initialReferences,
       });
+
+      if (succeeded !== false) {
+        sessionCancelledRef.current = true;
+        dirtyRef.current = false;
+        clearAllLocalSlots(effectiveMailboxId);
+      }
     } finally {
       sendingRef.current = false;
       setIsSending(false);
@@ -544,6 +1568,9 @@ export function ComposeEditor({
     bcc,
     subject,
     attachments,
+    initialInReplyTo,
+    initialReferences,
+    clearAllLocalSlots,
     onSend,
   ]);
 
@@ -578,6 +1605,7 @@ export function ComposeEditor({
   ]);
 
   const hasUnsavedContent =
+    Boolean(activeDraftId) ||
     Boolean(to.trim()) ||
     Boolean(cc.trim()) ||
     Boolean(bcc.trim()) ||
@@ -585,24 +1613,118 @@ export function ComposeEditor({
     Boolean(editor?.getText().trim()) ||
     attachments.length > 0;
 
+  const handleCloseKeepDraft = useCallback(async () => {
+    if (isSending || isDiscarding || isRedirecting) return;
+    if (deliveredRecovery) {
+      onDismissRecovery?.();
+      return;
+    }
+    if (debounceTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (dirtyRef.current && isOnline && onSaveDraft && !conflictDraft) {
+      await executeServerSave();
+    } else if (dirtyRef.current) {
+      writeLocalMirrorNow(true);
+    }
+    if (onClose) {
+      onClose(Boolean(draftIdRef.current));
+    } else {
+      onDiscard();
+    }
+  }, [
+    conflictDraft,
+    deliveredRecovery,
+    executeServerSave,
+    isDiscarding,
+    isOnline,
+    isRedirecting,
+    isSending,
+    onClose,
+    onDiscard,
+    onDismissRecovery,
+    onSaveDraft,
+    writeLocalMirrorNow,
+  ]);
+
   const handleRequestDiscard = useCallback(() => {
-    if (isSending || isRedirecting) return;
+    if (isSending || isDiscarding || isRedirecting) return;
     if (deliveredRecovery) {
       onDismissRecovery?.();
       return;
     }
     if (hasUnsavedContent) {
+      setDiscardError(null);
       setDiscardDialogOpen(true);
     } else {
+      sessionCancelledRef.current = true;
+      clearAllLocalSlots();
       onDiscard();
     }
   }, [
     isSending,
+    isDiscarding,
     isRedirecting,
     deliveredRecovery,
     onDismissRecovery,
     hasUnsavedContent,
+    clearAllLocalSlots,
     onDiscard,
+  ]);
+
+  const handleConfirmDiscard = useCallback(async () => {
+    if (discardingRef.current) return;
+    discardingRef.current = true;
+    setIsDiscarding(true);
+    setDiscardError(null);
+
+    // Stop any pending debounce immediately
+    if (debounceTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    pendingResaveRef.current = false;
+
+    try {
+      if (saveInFlightRef.current) {
+        await Promise.race([
+          saveInFlightRef.current.catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+
+      if (onDiscardDraft && effectiveMailboxId) {
+        await onDiscardDraft({
+          draftId: draftIdRef.current ?? undefined,
+          mailboxId: effectiveMailboxId,
+          composeKey: composeKeyRef.current,
+        });
+      }
+
+      sessionCancelledRef.current = true;
+      dirtyRef.current = false;
+      cleanupUnsavedPendingUploads();
+      clearAllLocalSlots(effectiveMailboxId);
+      setDiscardDialogOpen(false);
+      onDiscard();
+    } catch (err: unknown) {
+      setDiscardError(
+        formatConvexError(
+          err,
+          "Could not discard this draft right now. Please try again."
+        )
+      );
+    } finally {
+      discardingRef.current = false;
+      setIsDiscarding(false);
+    }
+  }, [
+    cleanupUnsavedPendingUploads,
+    clearAllLocalSlots,
+    effectiveMailboxId,
+    onDiscard,
+    onDiscardDraft,
   ]);
 
   const handleApplyLink = (e: React.FormEvent) => {
@@ -640,6 +1762,12 @@ export function ComposeEditor({
       {/* Header */}
       <div className="flex items-center gap-2 px-4 py-3 border-b shrink-0">
         <h1 className="font-semibold text-base">{modeTitle}</h1>
+        <DraftStatusIndicator
+          state={draftVisualState}
+          onRetrySave={() => void executeServerSave()}
+          disabled={isLocked}
+          nowMs={relativeTick}
+        />
         <div className="flex-1" />
         <Tooltip>
           <TooltipTrigger asChild>
@@ -647,18 +1775,27 @@ export function ComposeEditor({
               type="button"
               variant="ghost"
               size="icon"
-              disabled={isSending || isRedirecting}
-              aria-label="Discard draft"
-              onClick={handleRequestDiscard}
+              disabled={isSending || isDiscarding || isRedirecting}
+              aria-label="Close and keep draft"
+              onClick={() => void handleCloseKeepDraft()}
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Discard</TooltipContent>
+          <TooltipContent>Close &amp; keep draft</TooltipContent>
         </Tooltip>
       </div>
 
-      {/* Frozen Recovery Banner (if /api/send delivered 200 but recordSentMessage failed) */}
+      {/* Multi-device conflict banner */}
+      {conflictDraft && !deliveredRecovery && (
+        <DraftConflictBanner
+          onKeepMine={handleKeepMyVersion}
+          onLoadLatest={handleLoadLatest}
+          disabled={isLocked}
+        />
+      )}
+
+      {/* Frozen Recovery Banner (if legacy direct /api/send delivered 200 but recordSentMessage failed) */}
       {deliveredRecovery && (
         <div
           role="alert"
@@ -821,9 +1958,10 @@ export function ComposeEditor({
           <select
             id="compose-from"
             value={effectiveMailboxId}
-            disabled={isLocked || mailboxes.length <= 1 || hasAnyAttachments}
+            disabled={isFromLocked}
             aria-describedby={
-              hasAnyAttachments && mailboxes.length > 1
+              (hasAnyAttachments || Boolean(activeDraftId)) &&
+              mailboxes.length > 1
                 ? "compose-from-locked-hint"
                 : undefined
             }
@@ -852,14 +1990,17 @@ export function ComposeEditor({
               {getMailboxEmailAddress(selectedMailbox)}
             </span>
           )}
-          {hasAnyAttachments && mailboxes.length > 1 && (
-            <span
-              id="compose-from-locked-hint"
-              className="text-xs text-muted-foreground"
-            >
-              (Remove attachments to switch sender mailbox)
-            </span>
-          )}
+          {(hasAnyAttachments || Boolean(activeDraftId)) &&
+            mailboxes.length > 1 && (
+              <span
+                id="compose-from-locked-hint"
+                className="text-xs text-muted-foreground"
+              >
+                {activeDraftId
+                  ? "(Sender mailbox is locked once draft is saved)"
+                  : "(Remove attachments to switch sender mailbox)"}
+              </span>
+            )}
         </div>
 
         {/* To */}
@@ -881,6 +2022,7 @@ export function ComposeEditor({
             onChange={(e) => {
               setTo(e.target.value);
               if (validationError) setValidationError(null);
+              scheduleDebouncedAutosave();
             }}
             className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
           />
@@ -927,6 +2069,7 @@ export function ComposeEditor({
               onChange={(e) => {
                 setCc(e.target.value);
                 if (validationError) setValidationError(null);
+                scheduleDebouncedAutosave();
               }}
               className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
             />
@@ -934,27 +2077,36 @@ export function ComposeEditor({
         )}
 
         {showBcc && (
-          <div className="flex items-center px-4 py-2 gap-2 border-t focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
-            <label
-              htmlFor="compose-bcc"
-              className="text-sm text-muted-foreground w-14 shrink-0"
+          <div className="border-t px-4 py-2 space-y-1 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="compose-bcc"
+                className="text-sm text-muted-foreground w-14 shrink-0"
+              >
+                Bcc
+              </label>
+              <Input
+                id="compose-bcc"
+                type="text"
+                inputMode="email"
+                autoComplete="off"
+                placeholder="bcc@example.com"
+                value={bcc}
+                disabled={isLocked}
+                aria-describedby="compose-bcc-draft-hint"
+                onChange={(e) => {
+                  setBcc(e.target.value);
+                  if (validationError) setValidationError(null);
+                }}
+                className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
+              />
+            </div>
+            <p
+              id="compose-bcc-draft-hint"
+              className="pl-16 text-[11px] text-muted-foreground"
             >
-              Bcc
-            </label>
-            <Input
-              id="compose-bcc"
-              type="text"
-              inputMode="email"
-              autoComplete="off"
-              placeholder="bcc@example.com"
-              value={bcc}
-              disabled={isLocked}
-              onChange={(e) => {
-                setBcc(e.target.value);
-                if (validationError) setValidationError(null);
-              }}
-              className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
-            />
+              For recipient privacy, Bcc addresses are not saved in drafts.
+            </p>
           </div>
         )}
 
@@ -966,6 +2118,7 @@ export function ComposeEditor({
             Subject
           </label>
           <Input
+            ref={subjectInputRef}
             id="compose-subject"
             type="text"
             placeholder="Subject"
@@ -974,6 +2127,7 @@ export function ComposeEditor({
             onChange={(e) => {
               setSubject(e.target.value);
               if (validationError) setValidationError(null);
+              scheduleDebouncedAutosave();
             }}
             className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
           />
@@ -1201,15 +2355,16 @@ export function ComposeEditor({
         <EditorContent editor={editor} />
       </div>
 
-      {/* Uploaded / Uploading Attachments list */}
+      {/* Uploaded / Restored / Missing Attachments list */}
       {attachments.length > 0 && (
         <div className="border-t p-3 shrink-0 space-y-2">
           <div className="flex flex-wrap gap-2">
             {attachments.map((item) => (
               <div
                 key={item.clientId}
+                data-testid={`compose-attachment-${item.status}`}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm border ${
-                  item.status === "error"
+                  item.status === "error" || item.status === "missing"
                     ? "bg-destructive/10 border-destructive/40 text-destructive"
                     : "bg-muted border-border"
                 }`}
@@ -1234,9 +2389,11 @@ export function ComposeEditor({
                 <span className="text-xs text-muted-foreground shrink-0">
                   {item.status === "uploading"
                     ? "Uploading…"
-                    : `(${formatFileSize(item.size)})`}
+                    : item.status === "missing"
+                      ? "Missing — re-attach"
+                      : `(${formatFileSize(item.size)})`}
                 </span>
-                {item.status === "error" && (
+                {item.status === "error" && item.file && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -1262,10 +2419,15 @@ export function ComposeEditor({
               </div>
             ))}
           </div>
-          {attachments.some((a) => a.status === "error" && a.error) && (
+          {attachments.some(
+            (a) => (a.status === "error" || a.status === "missing") && a.error
+          ) && (
             <div role="alert" className="text-xs text-destructive space-y-0.5">
               {attachments
-                .filter((a) => a.status === "error" && a.error)
+                .filter(
+                  (a) =>
+                    (a.status === "error" || a.status === "missing") && a.error
+                )
                 .map((a) => (
                   <p key={a.clientId}>
                     {a.filename}: {a.error}
@@ -1315,7 +2477,7 @@ export function ComposeEditor({
         <Button
           type="button"
           variant="outline"
-          disabled={isSending || isRedirecting}
+          disabled={isSending || isDiscarding || isRedirecting}
           onClick={handleRequestDiscard}
         >
           <Trash className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -1327,33 +2489,63 @@ export function ComposeEditor({
         </span>
       </div>
 
-      {/* Discard Confirmation Dialog */}
-      <Dialog open={discardDialogOpen} onOpenChange={setDiscardDialogOpen}>
-        <DialogContent>
+      {/* Hardened Async Discard Confirmation Dialog */}
+      <Dialog
+        open={discardDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && !isDiscarding) {
+            setDiscardDialogOpen(false);
+            setDiscardError(null);
+          }
+        }}
+      >
+        <DialogContent disableClose={isDiscarding}>
           <DialogHeader>
             <DialogTitle>Discard this draft?</DialogTitle>
             <DialogDescription>
-              Your unsent message and uploaded attachments will be removed.
+              Your saved draft and any uploaded attachments will be permanently
+              removed.
             </DialogDescription>
           </DialogHeader>
+
+          {discardError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {discardError}
+            </div>
+          )}
+
           <DialogFooter className="gap-2">
             <Button
               type="button"
               variant="outline"
-              onClick={() => setDiscardDialogOpen(false)}
+              disabled={isDiscarding}
+              onClick={() => {
+                setDiscardDialogOpen(false);
+                setDiscardError(null);
+              }}
             >
               Keep editing
             </Button>
             <Button
               type="button"
               variant="destructive"
-              onClick={() => {
-                setDiscardDialogOpen(false);
-                cleanupAllPendingAttachments();
-                onDiscard();
-              }}
+              disabled={isDiscarding}
+              onClick={() => void handleConfirmDiscard()}
             >
-              Discard Draft
+              {isDiscarding ? (
+                <>
+                  <Loader2
+                    className="mr-2 h-4 w-4 animate-spin"
+                    aria-hidden="true"
+                  />
+                  Discarding…
+                </>
+              ) : (
+                "Discard Draft"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

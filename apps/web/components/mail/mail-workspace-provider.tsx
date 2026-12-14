@@ -18,6 +18,7 @@ import React, {
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useConvexAuth, useQuery } from "convex/react";
+import { useUser } from "@clerk/nextjs";
 import {
   AlertCircle,
   Inbox,
@@ -27,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useClerkEnabled } from "@/components/clerk-provider";
 import { useConvexEnabled } from "@/components/convex-provider";
 import {
   DashboardErrorBoundary,
@@ -38,6 +40,7 @@ import {
   type AccessibleMailboxItem,
   type UnreadCountsResult,
 } from "@/lib/convex-api";
+import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
 import {
   buildMailRouteHref,
   resolveSelectedMailboxId,
@@ -46,6 +49,7 @@ import {
 const KNOWN_MAIL_ROUTES = new Set([
   "/mail",
   "/mail/inbox",
+  "/mail/drafts",
   "/mail/sent",
   "/mail/starred",
   "/mail/archive",
@@ -55,10 +59,42 @@ const KNOWN_MAIL_ROUTES = new Set([
   "/mail/compose",
 ]);
 
+/**
+ * Pure helper computing the target URL when switching mailboxes in Web Mail.
+ * Strips compose-specific draft/reply/forward params so switching mailboxes on `/mail/compose`
+ * never leaves a mismatched `?mailboxId=mb2&draftId=d1`.
+ */
+export function buildSwitchMailboxHref(
+  pathname: string,
+  currentSearchParams: string,
+  nextMailboxId: string
+): { method: "push" | "replace"; href: string } {
+  if (!KNOWN_MAIL_ROUTES.has(pathname)) {
+    return {
+      method: "push",
+      href: buildMailRouteHref("/mail/inbox", nextMailboxId),
+    };
+  }
+
+  const nextParams = new URLSearchParams(currentSearchParams);
+  nextParams.set("mailboxId", nextMailboxId);
+  if (pathname === "/mail/compose") {
+    nextParams.delete("draftId");
+    nextParams.delete("replyTo");
+    nextParams.delete("replyAll");
+    nextParams.delete("forward");
+  }
+  return {
+    method: "replace",
+    href: `${pathname}?${nextParams.toString()}`,
+  };
+}
+
 export interface MailWorkspaceContextValue {
   convexEnabled: boolean;
   isAuthLoading: boolean;
   isAuthenticated: boolean;
+  currentUserId: string | null;
   mailboxesLoading: boolean;
   allMailboxes: AccessibleMailboxItem[];
   webmailMailboxes: AccessibleMailboxItem[];
@@ -82,12 +118,16 @@ const DEFAULT_UNREAD: UnreadCountsResult = {
   capped: false,
   inboxCapped: false,
   spamCapped: false,
+  draftCount: 0,
+  outboundPending: 0,
+  outboundFailed: 0,
 };
 
 const defaultMailWorkspaceValue: MailWorkspaceContextValue = {
   convexEnabled: false,
   isAuthLoading: false,
   isAuthenticated: false,
+  currentUserId: null,
   mailboxesLoading: false,
   allMailboxes: [],
   webmailMailboxes: [],
@@ -233,11 +273,37 @@ export function MailFallbackNoticeBanner() {
   );
 }
 
-function MailWorkspaceLiveInner({ children }: { children: React.ReactNode }) {
+function ClerkUserIdBridge({
+  children,
+}: {
+  children: (userId: string | null) => React.ReactNode;
+}) {
+  const { user, isLoaded } = useUser();
+  const userId = isLoaded ? (user?.id ?? null) : null;
+  return <>{children(userId)}</>;
+}
+
+function MailWorkspaceLiveInner({
+  currentUserId,
+  children,
+}: {
+  currentUserId: string | null;
+  children: React.ReactNode;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+
+  // Scrub local offline draft backups globally on sign-out or account switch
+  useEffect(() => {
+    if (isAuthLoading) return;
+    if (!isAuthenticated) {
+      scrubLocalDraftBackups();
+    } else if (currentUserId) {
+      scrubLocalDraftBackups({ keepUserId: currentUserId });
+    }
+  }, [isAuthLoading, isAuthenticated, currentUserId]);
 
   const rawMailboxes = useQuery(
     queriesListAccessibleMailboxesRef,
@@ -333,15 +399,16 @@ function MailWorkspaceLiveInner({ children }: { children: React.ReactNode }) {
       setRememberedMailboxId(nextMailboxId);
       setMobileNavOpen(false);
 
-      // Switching mailbox while reading a specific message returns to the new mailbox's inbox
-      if (!KNOWN_MAIL_ROUTES.has(pathname)) {
-        router.push(buildMailRouteHref("/mail/inbox", nextMailboxId));
-        return;
+      const target = buildSwitchMailboxHref(
+        pathname,
+        searchParams.toString(),
+        nextMailboxId
+      );
+      if (target.method === "push") {
+        router.push(target.href);
+      } else {
+        router.replace(target.href, { scroll: false });
       }
-
-      const nextParams = new URLSearchParams(searchParams.toString());
-      nextParams.set("mailboxId", nextMailboxId);
-      router.replace(`${pathname}?${nextParams.toString()}`, { scroll: false });
     },
     [pathname, router, searchParams]
   );
@@ -356,6 +423,7 @@ function MailWorkspaceLiveInner({ children }: { children: React.ReactNode }) {
       convexEnabled: true,
       isAuthLoading,
       isAuthenticated,
+      currentUserId,
       mailboxesLoading:
         isAuthLoading || (isAuthenticated && rawMailboxes === undefined),
       allMailboxes: rawMailboxes ?? [],
@@ -376,6 +444,7 @@ function MailWorkspaceLiveInner({ children }: { children: React.ReactNode }) {
     [
       isAuthLoading,
       isAuthenticated,
+      currentUserId,
       rawMailboxes,
       webmailMailboxes,
       writableMailboxes,
@@ -402,6 +471,7 @@ export function MailWorkspaceProvider({
   children: React.ReactNode;
 }) {
   const convexEnabled = useConvexEnabled();
+  const clerkEnabled = useClerkEnabled();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const fallbackValue = useMemo<MailWorkspaceContextValue>(
@@ -442,7 +512,19 @@ export function MailWorkspaceProvider({
           </MailWorkspaceContext.Provider>
         }
       >
-        <MailWorkspaceLiveInner>{children}</MailWorkspaceLiveInner>
+        {clerkEnabled ? (
+          <ClerkUserIdBridge>
+            {(userId) => (
+              <MailWorkspaceLiveInner currentUserId={userId}>
+                {children}
+              </MailWorkspaceLiveInner>
+            )}
+          </ClerkUserIdBridge>
+        ) : (
+          <MailWorkspaceLiveInner currentUserId={null}>
+            {children}
+          </MailWorkspaceLiveInner>
+        )}
       </Suspense>
     </DashboardErrorBoundary>
   );

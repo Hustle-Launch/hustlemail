@@ -13,6 +13,7 @@ import { usePathname } from "next/navigation";
 import { useClerk, useUser } from "@clerk/nextjs";
 import {
   Inbox,
+  FileText,
   Send,
   Star,
   Archive,
@@ -27,6 +28,8 @@ import {
   LayoutDashboard,
   Mail,
   X,
+  AlertTriangle,
+  Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClerkEnabled } from "@/components/clerk-provider";
@@ -42,19 +45,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
 import { buildMailRouteHref, getMailboxEmailAddress } from "@/lib/mail";
 
 const navigation: {
   name: string;
   href: string;
   icon: React.ComponentType<{ className?: string }>;
-  unreadKey?: "inbox" | "spam";
+  badgeKey?: "inbox" | "drafts" | "sent" | "spam";
 }[] = [
-  { name: "Inbox", href: "/mail/inbox", icon: Inbox, unreadKey: "inbox" },
-  { name: "Sent", href: "/mail/sent", icon: Send },
+  { name: "Inbox", href: "/mail/inbox", icon: Inbox, badgeKey: "inbox" },
+  { name: "Drafts", href: "/mail/drafts", icon: FileText, badgeKey: "drafts" },
+  { name: "Sent", href: "/mail/sent", icon: Send, badgeKey: "sent" },
   { name: "Starred", href: "/mail/starred", icon: Star },
   { name: "Archive", href: "/mail/archive", icon: Archive },
-  { name: "Spam", href: "/mail/spam", icon: ShieldAlert, unreadKey: "spam" },
+  { name: "Spam", href: "/mail/spam", icon: ShieldAlert, badgeKey: "spam" },
   { name: "Trash", href: "/mail/trash", icon: Trash },
 ];
 
@@ -154,6 +159,7 @@ function ClerkSidebarUserMenu() {
       email={email}
       imageUrl={user?.imageUrl}
       onSignOut={() => {
+        scrubLocalDraftBackups();
         void signOut({ redirectUrl: "/" });
       }}
     />
@@ -205,6 +211,10 @@ export function Sidebar({
         ? `${unreadCounts.spam}+`
         : String(unreadCounts.spam)
       : null;
+
+  const draftCount = Math.max(0, unreadCounts.draftCount ?? 0);
+  const outboundFailed = Math.max(0, unreadCounts.outboundFailed ?? 0);
+  const outboundPending = Math.max(0, unreadCounts.outboundPending ?? 0);
 
   const switcherId = `${idPrefix}-mailbox-selector`;
   const composeHintId = `${idPrefix}-compose-disabled-hint`;
@@ -334,12 +344,6 @@ export function Sidebar({
         <nav aria-label="Mail folders" className="p-2 space-y-1">
           {navigation.map((item) => {
             const isActive = pathname === item.href;
-            const badgeText =
-              item.unreadKey === "inbox"
-                ? inboxUnreadLabel
-                : item.unreadKey === "spam"
-                  ? spamUnreadLabel
-                  : null;
             return (
               <Link
                 key={item.name}
@@ -355,19 +359,53 @@ export function Sidebar({
               >
                 <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span className="flex-1 truncate">{item.name}</span>
-                {badgeText && (
+                {item.badgeKey === "inbox" && inboxUnreadLabel && (
                   <span
-                    aria-label={`${badgeText} unread`}
-                    className={cn(
-                      "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold",
-                      item.unreadKey === "spam"
-                        ? "bg-muted text-muted-foreground"
-                        : "bg-primary text-primary-foreground"
-                    )}
+                    aria-label={`${inboxUnreadLabel} unread`}
+                    className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground"
                   >
-                    {badgeText}
+                    {inboxUnreadLabel}
                   </span>
                 )}
+                {item.badgeKey === "spam" && spamUnreadLabel && (
+                  <span
+                    aria-label={`${spamUnreadLabel} unread`}
+                    className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground"
+                  >
+                    {spamUnreadLabel}
+                  </span>
+                )}
+                {item.badgeKey === "drafts" && draftCount > 0 && (
+                  <span
+                    data-testid="sidebar-drafts-badge"
+                    aria-label={`${draftCount} ${draftCount === 1 ? "draft" : "drafts"}`}
+                    className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground"
+                  >
+                    {draftCount}
+                  </span>
+                )}
+                {item.badgeKey === "sent" && outboundFailed > 0 && (
+                  <span
+                    data-testid="sidebar-sent-failed-badge"
+                    aria-label={`${outboundFailed} failed outbound ${outboundFailed === 1 ? "message" : "messages"}`}
+                    className="inline-flex h-5 items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-1.5 text-[11px] font-semibold text-red-200"
+                  >
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{outboundFailed}</span>
+                  </span>
+                )}
+                {item.badgeKey === "sent" &&
+                  outboundFailed === 0 &&
+                  outboundPending > 0 && (
+                    <span
+                      data-testid="sidebar-sent-queued-badge"
+                      aria-label={`${outboundPending} queued outbound ${outboundPending === 1 ? "message" : "messages"}`}
+                      className="inline-flex h-5 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 text-[11px] font-semibold text-amber-200"
+                    >
+                      <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{outboundPending}</span>
+                    </span>
+                  )}
               </Link>
             );
           })}

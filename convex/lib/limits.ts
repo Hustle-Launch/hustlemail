@@ -28,6 +28,16 @@ export const MAX_RECIPIENT_REASON_BYTES = 300;
 export const MAX_BUFFERED_DELIVERY_EVENTS = 64;
 export const MAX_SUPPRESSIONS_PAGE = 100;
 
+/** Bounded draft & outbound retry queue caps (keeps worst-case BytesRead safely under 16 MiB). */
+export const MAX_DRAFTS_PER_USER_MAILBOX = 20;
+export const MAX_DRAFT_ATTACHMENTS_PER_MAILBOX = 50;
+export const MAX_DRAFT_FIELD_CHARS = 4096;
+export const MAX_DRAFT_COMPOSE_KEY_CHARS = 160;
+export const MAX_ACTIVE_OUTBOUND_PER_MAILBOX = 30;
+export const MAX_OUTBOUND_LIST_PER_STATUS = 10;
+export const MAX_OUTBOUND_QUEUE_LIST = 25;
+export const MAX_OUTBOUND_BATCH_SIZE = 10;
+
 export const MAX_TRACKED_SENDER_DOMAINS = 50;
 export const WEEKLY_STATS_DAYS = 7;
 

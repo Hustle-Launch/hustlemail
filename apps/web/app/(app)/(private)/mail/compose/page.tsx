@@ -1,17 +1,24 @@
 /**
- * Live Compose page wired to auth-scoped Convex mailboxes/messages (`queries:getMessage`,
- * `attachments:generateUploadUrl`, `attachments:registerPendingAttachment`,
- * `attachments:deletePendingAttachment`, `mutations:recordSentMessage`) and `POST /api/send`.
- * - Uploads attachments directly to Convex File Storage (bypassing Vercel 4.5 MB ceiling),
- *   sending only verified `{ storageId }` references to `POST /api/send`.
- * - Preserves `storageId` in `FrozenSentRecord` so "Retry Save to Sent" matches the HMAC receipt.
- * - Maps HTTP 422 suppressed-recipient errors with owner-only `/dashboard/security` CTAs.
+ * Live Compose page wired to:
+ * - Private per-user server draft autosave (`drafts:save`, `drafts:get`, `drafts:discard`)
+ *   with zero-remount `?draftId=` adoption and offline `localStorage` reconciliation.
+ * - Direct Convex File Storage uploads (`attachments:generateUploadUrl`,
+ *   `attachments:registerPendingAttachment`, `attachments:deletePendingAttachment`).
+ * - Resilient queued outbound sending (`POST /api/send` with `deliveryMode: "queued"`,
+ *   stable `idempotencyKey`, and atomic server-side draft cleanup) redirecting to `/mail/sent`.
  * @module app/(private)/mail/compose/page
  */
 
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
@@ -32,16 +39,26 @@ import {
   type ComposeErrorBanner,
   type ComposeSubmitPayload,
   type DeliveredRecoveryState,
+  type SaveDraftCallbackArgs,
   type UploadedComposeAttachment,
 } from "@/components/mail/compose-editor";
 import {
   attachmentsDeletePendingRef,
   attachmentsGenerateUploadUrlRef,
   attachmentsRegisterPendingRef,
+  draftsDiscardRef,
+  draftsGetRef,
+  draftsSaveRef,
   mutationsRecordSentMessageRef,
   queriesGetMessageRef,
+  type DraftComposeMode,
 } from "@/lib/convex-api";
 import { formatConvexError } from "@/lib/domains";
+import {
+  buildDraftSlotKey,
+  loadLocalDraftBackup,
+  reconcileDraftState,
+} from "@/lib/draft-autosave";
 import {
   buildForwardHtml,
   buildForwardSubject,
@@ -55,8 +72,6 @@ import {
   sanitizeAttachmentMimeType,
   sanitizeOutboundHeaderMessageId,
 } from "@/lib/mail";
-
-type ComposeMode = "new" | "reply" | "replyAll" | "forward";
 
 interface FrozenSentRecord {
   mailboxId: string;
@@ -77,12 +92,27 @@ interface FrozenSentRecord {
   errorMessage: string;
 }
 
+function getModeTitle(mode: DraftComposeMode): string {
+  switch (mode) {
+    case "replyAll":
+      return "Reply All";
+    case "reply":
+      return "Reply";
+    case "forward":
+      return "Forward";
+    case "new":
+    default:
+      return "New Message";
+  }
+}
+
 function ComposeLiveInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const {
     isAuthLoading,
     isAuthenticated,
+    currentUserId,
     mailboxesLoading,
     webmailMailboxes,
     writableMailboxes,
@@ -90,11 +120,12 @@ function ComposeLiveInner() {
     onlyAliases,
   } = useMailWorkspace();
 
+  const urlDraftId = searchParams.get("draftId")?.trim() || null;
   const replyToId = searchParams.get("replyTo")?.trim() || null;
   const replyAllId = searchParams.get("replyAll")?.trim() || null;
   const forwardId = searchParams.get("forward")?.trim() || null;
 
-  const mode: ComposeMode = replyAllId
+  const urlMode: DraftComposeMode = replyAllId
     ? "replyAll"
     : replyToId
       ? "reply"
@@ -103,9 +134,41 @@ function ComposeLiveInner() {
         : "new";
   const sourceMessageId = replyAllId ?? replyToId ?? forwardId;
 
+  // Track draftId adopted by THIS live ComposeEditor session so router.replace(?draftId=...)
+  // NEVER triggers a loading skeleton flash or remounts TipTap mid-typing!
+  // `seenInUrl` prevents reactive Convex counter updates (which re-render before async
+  // router.replace commits searchParams) from wiping the pending adoption!
+  const adoptedDraftIdRef = useRef<{ id: string; seenInUrl: boolean } | null>(
+    null
+  );
+  const adopted = adoptedDraftIdRef.current;
+  if (adopted) {
+    if (urlDraftId === adopted.id) {
+      if (!adopted.seenInUrl) {
+        adoptedDraftIdRef.current = { id: adopted.id, seenInUrl: true };
+      }
+    } else if (urlDraftId && urlDraftId !== adopted.id) {
+      // Navigated externally to a different draft
+      adoptedDraftIdRef.current = null;
+    } else if (!urlDraftId && adopted.seenInUrl) {
+      // URL previously had the adopted draftId and user navigated back to a blank compose URL
+      adoptedDraftIdRef.current = null;
+    }
+  }
+  const isAdoptedSelfNav = Boolean(
+    urlDraftId && adoptedDraftIdRef.current?.id === urlDraftId
+  );
+
+  const serverDraft = useQuery(
+    draftsGetRef,
+    isAuthenticated && urlDraftId && !isAdoptedSelfNav
+      ? { draftId: urlDraftId }
+      : "skip"
+  );
+
   const originalMessage = useQuery(
     queriesGetMessageRef,
-    isAuthenticated && sourceMessageId
+    isAuthenticated && sourceMessageId && !urlDraftId
       ? { messageId: sourceMessageId, includeThread: false }
       : "skip"
   );
@@ -113,6 +176,8 @@ function ComposeLiveInner() {
   const generateUploadUrl = useMutation(attachmentsGenerateUploadUrlRef);
   const registerPendingAttachment = useMutation(attachmentsRegisterPendingRef);
   const deletePendingAttachment = useMutation(attachmentsDeletePendingRef);
+  const saveDraftMutation = useMutation(draftsSaveRef);
+  const discardDraftMutation = useMutation(draftsDiscardRef);
   const recordSentMessage = useMutation(mutationsRecordSentMessageRef);
 
   const [submitError, setSubmitError] = useState<ComposeErrorBanner | null>(
@@ -126,7 +191,12 @@ function ComposeLiveInner() {
   const retryingSaveRef = useRef(false);
   const redirectingRef = useRef(false);
 
-  // Clear stale error/recovery state whenever compose mode or source message changes
+  // Stable editor session key: changes ONLY on external navigation to a different draft/source/reset,
+  // NEVER when first-save adopts `?draftId=`!
+  const effectiveExternalDraftKey = isAdoptedSelfNav ? "session" : (urlDraftId ?? "session");
+  const editorSessionKey = `${effectiveExternalDraftKey}:${urlMode}:${sourceMessageId ?? "new"}:${resetCounter}`;
+
+  // Clear transient error/recovery state when switching external compose sessions
   useEffect(() => {
     setSubmitError(null);
     setFrozenSent(null);
@@ -134,9 +204,15 @@ function ComposeLiveInner() {
     sendingRef.current = false;
     retryingSaveRef.current = false;
     redirectingRef.current = false;
-  }, [mode, sourceMessageId]);
+  }, [editorSessionKey]);
 
   const defaultMailboxId = useMemo(() => {
+    if (
+      serverDraft &&
+      writableMailboxes.some((mb) => mb._id === serverDraft.mailboxId)
+    ) {
+      return serverDraft.mailboxId;
+    }
     if (
       originalMessage &&
       writableMailboxes.some((mb) => mb._id === originalMessage.mailboxId)
@@ -150,48 +226,162 @@ function ComposeLiveInner() {
       return selectedMailboxId;
     }
     return writableMailboxes[0]?._id ?? "";
-  }, [originalMessage, writableMailboxes, selectedMailboxId]);
+  }, [serverDraft, originalMessage, writableMailboxes, selectedMailboxId]);
 
   const defaultMailboxAddress = useMemo(() => {
     const mb = writableMailboxes.find((item) => item._id === defaultMailboxId);
     return mb ? getMailboxEmailAddress(mb) : null;
   }, [writableMailboxes, defaultMailboxId]);
 
-  const initialComposeFields = useMemo(() => {
-    if (!originalMessage || mode === "new") {
+  // Reconcile server draft + localStorage offline backup (supports both `?draftId=` reload
+  // and pre-1000ms / offline brand-new compose reload!).
+  const reconciledCompose = useMemo(() => {
+    const slotKey = buildDraftSlotKey({
+      draftId: urlDraftId,
+      mode: urlMode,
+      sourceMessageId,
+    });
+    const localBackup =
+      currentUserId && defaultMailboxId
+        ? loadLocalDraftBackup(currentUserId, defaultMailboxId, slotKey)
+        : null;
+
+    const reconciled = reconcileDraftState(
+      urlDraftId && !isAdoptedSelfNav ? (serverDraft ?? null) : null,
+      localBackup
+    );
+
+    if (reconciled.action === "use_server" || reconciled.action === "use_local_flush") {
+      const d = reconciled.draft;
+      return {
+        modeTitle: getModeTitle(d.mode),
+        draftMode: d.mode,
+        sourceMessageId: d.sourceMessageId,
+        inReplyTo: d.inReplyTo,
+        references: d.references,
+        composeKey: d.composeKey,
+        draftId: d.draftId ?? null,
+        revision: d.revision,
+        initialTo: d.to,
+        initialCc: d.cc,
+        initialSubject: d.subject,
+        initialBodyHtml: d.bodyHtml,
+        initialBodyText: d.bodyText,
+        initialAttachments: d.attachments,
+        autoFlush: reconciled.action === "use_local_flush",
+        conflictDraft: null,
+      };
+    }
+
+    if (reconciled.action === "conflict") {
+      const loc = reconciled.localDraft;
+      return {
+        modeTitle: getModeTitle(loc.mode),
+        draftMode: loc.mode,
+        sourceMessageId: loc.sourceMessageId,
+        inReplyTo: loc.inReplyTo,
+        references: loc.references,
+        composeKey: loc.composeKey,
+        draftId: reconciled.serverDraft.draftId ?? loc.draftId ?? null,
+        revision: reconciled.serverDraft.revision,
+        initialTo: loc.to,
+        initialCc: loc.cc,
+        initialSubject: loc.subject,
+        initialBodyHtml: loc.bodyHtml,
+        initialBodyText: loc.bodyText,
+        initialAttachments: loc.attachments,
+        autoFlush: false,
+        conflictDraft: reconciled.serverDraft,
+      };
+    }
+
+    // No restored draft — initialize from Reply / Reply All / Forward or blank New Message
+    if (!originalMessage || urlMode === "new") {
       return {
         modeTitle: "New Message",
+        draftMode: "new" as DraftComposeMode,
+        sourceMessageId: undefined,
+        inReplyTo: undefined,
+        references: undefined,
+        composeKey: undefined,
+        draftId: null,
+        revision: 0,
         initialTo: "",
         initialCc: "",
         initialSubject: "",
         initialBodyHtml: "",
+        initialBodyText: "",
+        initialAttachments: [],
+        autoFlush: false,
+        conflictDraft: null,
       };
     }
 
-    if (mode === "forward") {
+    const inReplyToHeader =
+      (urlMode === "reply" || urlMode === "replyAll") &&
+      originalMessage.mailboxId === defaultMailboxId
+        ? sanitizeOutboundHeaderMessageId(originalMessage.messageId)
+        : undefined;
+    const referencesHeader = inReplyToHeader
+      ? buildOutboundReferences(originalMessage.references, inReplyToHeader)
+      : undefined;
+
+    if (urlMode === "forward") {
       return {
         modeTitle: "Forward",
+        draftMode: "forward" as DraftComposeMode,
+        sourceMessageId: originalMessage._id,
+        inReplyTo: undefined,
+        references: undefined,
+        composeKey: undefined,
+        draftId: null,
+        revision: 0,
         initialTo: "",
         initialCc: "",
         initialSubject: buildForwardSubject(originalMessage.subject),
         initialBodyHtml: buildForwardHtml(originalMessage),
+        initialBodyText: undefined,
+        initialAttachments: [],
+        autoFlush: false,
+        conflictDraft: null,
       };
     }
 
     const recipients = buildReplyRecipients(
       originalMessage,
-      mode === "replyAll" ? "replyAll" : "reply",
+      urlMode === "replyAll" ? "replyAll" : "reply",
       defaultMailboxAddress
     );
 
     return {
-      modeTitle: mode === "replyAll" ? "Reply All" : "Reply",
+      modeTitle: urlMode === "replyAll" ? "Reply All" : "Reply",
+      draftMode: urlMode,
+      sourceMessageId: originalMessage._id,
+      inReplyTo: inReplyToHeader,
+      references: referencesHeader,
+      composeKey: undefined,
+      draftId: null,
+      revision: 0,
       initialTo: recipients.to.join(", "),
       initialCc: recipients.cc.join(", "),
       initialSubject: buildReplySubject(originalMessage.subject),
       initialBodyHtml: buildQuotedReplyHtml(originalMessage),
+      initialBodyText: undefined,
+      initialAttachments: [],
+      autoFlush: false,
+      conflictDraft: null,
     };
-  }, [originalMessage, mode, defaultMailboxAddress]);
+  }, [
+    currentUserId,
+    defaultMailboxAddress,
+    defaultMailboxId,
+    isAdoptedSelfNav,
+    originalMessage,
+    serverDraft,
+    sourceMessageId,
+    urlDraftId,
+    urlMode,
+  ]);
 
   const handleUploadAttachment = useCallback(
     async (
@@ -256,33 +446,74 @@ function ComposeLiveInner() {
 
   const handleDeletePendingAttachment = useCallback(
     async (storageId: string) => {
-      await deletePendingAttachment({ storageId });
+      return await deletePendingAttachment({ storageId });
     },
     [deletePendingAttachment]
   );
 
+  const handleSaveDraft = useCallback(
+    async (args: SaveDraftCallbackArgs) => {
+      return await saveDraftMutation(args);
+    },
+    [saveDraftMutation]
+  );
+
+  const handleDraftAdopted = useCallback(
+    (newDraftId: string) => {
+      adoptedDraftIdRef.current = { id: newDraftId, seenInUrl: false };
+      const nextParams = new URLSearchParams(searchParams.toString());
+      nextParams.set("draftId", newDraftId);
+      if (defaultMailboxId && !nextParams.get("mailboxId")) {
+        nextParams.set("mailboxId", defaultMailboxId);
+      }
+      router.replace(`/mail/compose?${nextParams.toString()}`, {
+        scroll: false,
+      });
+    },
+    [defaultMailboxId, router, searchParams]
+  );
+
+  const handleDiscardDraft = useCallback(
+    async (args: {
+      draftId?: string;
+      mailboxId: string;
+      composeKey: string;
+    }) => {
+      adoptedDraftIdRef.current = null;
+      await discardDraftMutation({
+        draftId: args.draftId,
+        mailboxId: args.mailboxId,
+        composeKey: args.composeKey,
+      });
+    },
+    [discardDraftMutation]
+  );
+
   const handleSend = useCallback(
-    async (data: ComposeSubmitPayload) => {
+    async (data: ComposeSubmitPayload): Promise<boolean> => {
       if (
         sendingRef.current ||
         redirectingRef.current ||
         isRedirectingAfterSend
       ) {
-        return;
+        return false;
       }
       sendingRef.current = true;
       setSubmitError(null);
 
       try {
         const inReplyTo =
-          (mode === "reply" || mode === "replyAll") &&
+          data.inReplyTo ??
+          ((urlMode === "reply" || urlMode === "replyAll") &&
           originalMessage &&
           originalMessage.mailboxId === data.mailboxId
             ? sanitizeOutboundHeaderMessageId(originalMessage.messageId)
-            : undefined;
-        const references = inReplyTo
-          ? buildOutboundReferences(originalMessage?.references, inReplyTo)
-          : undefined;
+            : undefined);
+        const references =
+          data.references ??
+          (inReplyTo
+            ? buildOutboundReferences(originalMessage?.references, inReplyTo)
+            : undefined);
 
         const storageRefs = data.attachments.map((att) => ({
           storageId: att.storageId,
@@ -300,6 +531,10 @@ function ComposeLiveInner() {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+              deliveryMode: "queued",
+              idempotencyKey: data.idempotencyKey,
+              draftId: data.draftId,
+              composeKey: data.composeKey,
               mailboxId: data.mailboxId,
               to: data.to,
               cc: data.cc.length > 0 ? data.cc : undefined,
@@ -317,11 +552,13 @@ function ComposeLiveInner() {
             message:
               "Network error while contacting the outbound email relay. Your draft is intact—please try again.",
           });
-          return;
+          return false;
         }
 
         type SendApiResponseBody = {
           success?: boolean;
+          queued?: boolean;
+          queueId?: string | null;
           id?: string | null;
           deliveryReceipt?: string | null;
           attachments?: Array<{
@@ -351,9 +588,18 @@ function ComposeLiveInner() {
               domainId: data.domainId,
             })
           );
-          return;
+          return false;
         }
 
+        // Durable queued path (HTTP 202): server atomically enqueued + deleted draft
+        if (res.status === 202 || parsedBody?.queued) {
+          redirectingRef.current = true;
+          setIsRedirectingAfterSend(true);
+          router.push(buildMailRouteHref("/mail/sent", data.mailboxId));
+          return true;
+        }
+
+        // Legacy direct fallback (HTTP 200 with deliveryReceipt)
         const providerMessageId =
           typeof parsedBody?.id === "string" ? parsedBody.id.trim() : "";
         const deliveryReceipt =
@@ -379,10 +625,9 @@ function ComposeLiveInner() {
             errorMessage:
               "Relay confirmed delivery without a verifiable save receipt.",
           });
-          return;
+          return false;
         }
 
-        // Persist sent message in Convex Sent folder using the server-minted receipt
         try {
           await recordSentMessage({
             mailboxId: data.mailboxId,
@@ -400,6 +645,7 @@ function ComposeLiveInner() {
           redirectingRef.current = true;
           setIsRedirectingAfterSend(true);
           router.push(buildMailRouteHref("/mail/sent", data.mailboxId));
+          return true;
         } catch (err: unknown) {
           setFrozenSent({
             mailboxId: data.mailboxId,
@@ -417,12 +663,19 @@ function ComposeLiveInner() {
               "Temporary backend error while recording Sent message."
             ),
           });
+          return false;
         }
       } finally {
         sendingRef.current = false;
       }
     },
-    [isRedirectingAfterSend, mode, originalMessage, recordSentMessage, router]
+    [
+      isRedirectingAfterSend,
+      originalMessage,
+      recordSentMessage,
+      router,
+      urlMode,
+    ]
   );
 
   const handleRetrySaveToSent = useCallback(async () => {
@@ -488,23 +741,48 @@ function ComposeLiveInner() {
 
   const handleDismissRecovery = useCallback(() => {
     if (redirectingRef.current || isRedirectingAfterSend) return;
+    adoptedDraftIdRef.current = null;
     setFrozenSent(null);
     setSubmitError(null);
     setResetCounter((c) => c + 1);
     router.replace(buildMailRouteHref("/mail/compose", selectedMailboxId));
   }, [isRedirectingAfterSend, router, selectedMailboxId]);
 
+  const handleCloseKeepDraft = useCallback(
+    (hasSavedDraft: boolean) => {
+      if (redirectingRef.current || isRedirectingAfterSend) return;
+      router.push(
+        buildMailRouteHref(
+          hasSavedDraft ? "/mail/drafts" : "/mail/inbox",
+          selectedMailboxId
+        )
+      );
+    },
+    [isRedirectingAfterSend, router, selectedMailboxId]
+  );
+
   const handleDiscard = useCallback(() => {
     if (redirectingRef.current || isRedirectingAfterSend) return;
+    adoptedDraftIdRef.current = null;
     router.push(buildMailRouteHref("/mail/inbox", selectedMailboxId));
   }, [isRedirectingAfterSend, router, selectedMailboxId]);
+
+  const isLoadingExternalDraft =
+    isAuthenticated &&
+    Boolean(urlDraftId) &&
+    !isAdoptedSelfNav &&
+    serverDraft === undefined;
+  const isLoadingSourceMessage =
+    isAuthenticated &&
+    Boolean(sourceMessageId) &&
+    !urlDraftId &&
+    originalMessage === undefined;
 
   if (
     isAuthLoading ||
     mailboxesLoading ||
-    (isAuthenticated &&
-      Boolean(sourceMessageId) &&
-      originalMessage === undefined)
+    isLoadingExternalDraft ||
+    isLoadingSourceMessage
   ) {
     return (
       <div className="flex flex-col h-full">
@@ -565,7 +843,9 @@ function ComposeLiveInner() {
   }
 
   const missingSourceNotice =
-    Boolean(sourceMessageId) && originalMessage === null;
+    Boolean(sourceMessageId) && !urlDraftId && originalMessage === null;
+  const missingDraftNotice =
+    Boolean(urlDraftId) && !isAdoptedSelfNav && serverDraft === null;
 
   const deliveredRecovery: DeliveredRecoveryState | null = frozenSent
     ? {
@@ -577,7 +857,23 @@ function ComposeLiveInner() {
 
   return (
     <div className="flex flex-col h-full">
-      {missingSourceNotice && (
+      {missingDraftNotice && (
+        <div
+          role="status"
+          className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3.5 py-2.5 text-sm text-amber-200 shrink-0"
+        >
+          <AlertCircle
+            className="mt-0.5 h-4 w-4 shrink-0"
+            aria-hidden="true"
+          />
+          <span>
+            That saved draft was already sent or discarded. Starting a blank
+            message instead.
+          </span>
+        </div>
+      )}
+
+      {missingSourceNotice && !missingDraftNotice && (
         <div
           role="status"
           className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3.5 py-2.5 text-sm text-amber-200 shrink-0"
@@ -595,20 +891,36 @@ function ComposeLiveInner() {
 
       <div className="flex-1 min-h-0">
         <ComposeEditor
-          key={`${mode}:${sourceMessageId ?? "new"}:${resetCounter}`}
-          modeTitle={initialComposeFields.modeTitle}
+          key={editorSessionKey}
+          modeTitle={reconciledCompose.modeTitle}
           mailboxes={writableMailboxes}
           initialMailboxId={defaultMailboxId}
-          initialTo={initialComposeFields.initialTo}
-          initialCc={initialComposeFields.initialCc}
-          initialSubject={initialComposeFields.initialSubject}
-          initialBodyHtml={initialComposeFields.initialBodyHtml}
+          initialTo={reconciledCompose.initialTo}
+          initialCc={reconciledCompose.initialCc}
+          initialSubject={reconciledCompose.initialSubject}
+          initialBodyHtml={reconciledCompose.initialBodyHtml}
+          initialBodyText={reconciledCompose.initialBodyText}
+          initialAttachments={reconciledCompose.initialAttachments}
+          initialDraftId={reconciledCompose.draftId}
+          initialDraftRevision={reconciledCompose.revision}
+          initialComposeKey={reconciledCompose.composeKey}
+          initialDraftMode={reconciledCompose.draftMode}
+          initialSourceMessageId={reconciledCompose.sourceMessageId}
+          initialInReplyTo={reconciledCompose.inReplyTo}
+          initialReferences={reconciledCompose.references}
+          initialAutoFlush={reconciledCompose.autoFlush}
+          initialConflictDraft={reconciledCompose.conflictDraft}
+          currentUserId={currentUserId}
           submitError={submitError}
           deliveredRecovery={deliveredRecovery}
           isRetryingSave={isRetryingSave}
           isRedirecting={isRedirectingAfterSend}
           onUploadAttachment={handleUploadAttachment}
           onDeletePendingAttachment={handleDeletePendingAttachment}
+          onSaveDraft={handleSaveDraft}
+          onDraftAdopted={handleDraftAdopted}
+          onDiscardDraft={handleDiscardDraft}
+          onClose={handleCloseKeepDraft}
           onRetrySaveToSent={handleRetrySaveToSent}
           onDismissRecovery={handleDismissRecovery}
           onSend={handleSend}

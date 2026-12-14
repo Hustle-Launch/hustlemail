@@ -6,8 +6,11 @@
 
 export const SENT_RECEIPT_VERSION = "v1";
 export const SENT_RECEIPT_TTL_MS = 10 * 60 * 1000;
+export const OUTBOUND_TOKEN_TTL_MS = 5 * 60 * 1000;
 export const SENT_RECEIPT_CLOCK_SKEW_MS = 60 * 1000;
 const RECEIPT_DOMAIN_LABEL = "hustlemail:sent-receipt:v1";
+const OUTBOUND_ENQUEUE_DOMAIN_LABEL = "hustlemail:outbound-enqueue:v1";
+const OUTBOUND_RETRY_DOMAIN_LABEL = "hustlemail:outbound-retry:v1";
 
 const encoder = new TextEncoder();
 
@@ -139,7 +142,10 @@ async function buildCanonicalReceiptBody(
   });
 }
 
-async function deriveReceiptSubkey(rawSecret: string): Promise<CryptoKey> {
+async function deriveDomainSubkey(
+  rawSecret: string,
+  domainLabel: string
+): Promise<CryptoKey> {
   const masterKey = await crypto.subtle.importKey(
     "raw",
     encoder.encode(rawSecret),
@@ -150,7 +156,7 @@ async function deriveReceiptSubkey(rawSecret: string): Promise<CryptoKey> {
   const subkeyMaterial = await crypto.subtle.sign(
     "HMAC",
     masterKey,
-    encoder.encode(RECEIPT_DOMAIN_LABEL)
+    encoder.encode(domainLabel)
   );
   return await crypto.subtle.importKey(
     "raw",
@@ -159,6 +165,10 @@ async function deriveReceiptSubkey(rawSecret: string): Promise<CryptoKey> {
     false,
     ["sign"]
   );
+}
+
+async function deriveReceiptSubkey(rawSecret: string): Promise<CryptoKey> {
+  return await deriveDomainSubkey(rawSecret, RECEIPT_DOMAIN_LABEL);
 }
 
 export function resolveSentReceiptSecret(
@@ -248,4 +258,270 @@ export async function verifySentDeliveryReceipt(params: {
   }
 
   return { ok: true };
+}
+
+export interface OutboundEnqueueTokenPayloadInput {
+  userId: string;
+  mailboxId: string;
+  idempotencyKey: string;
+  fromAddress: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  bodyText?: string;
+  bodyHtml?: string;
+  inReplyTo?: string | null;
+  references?: string[];
+  attachmentStorageIds?: string[];
+  draftId?: string | null;
+  composeKey?: string | null;
+}
+
+function canonicalizeOrderedIds(list: string[] | undefined): string[] {
+  if (!list || list.length === 0) return [];
+  const out: string[] = [];
+  for (const item of list) {
+    const clean = typeof item === "string" ? item.trim() : "";
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
+export async function computeOutboundPayloadHash(
+  input: Pick<
+    OutboundEnqueueTokenPayloadInput,
+    | "mailboxId"
+    | "fromAddress"
+    | "to"
+    | "cc"
+    | "bcc"
+    | "subject"
+    | "bodyText"
+    | "bodyHtml"
+    | "inReplyTo"
+    | "references"
+    | "attachmentStorageIds"
+  >
+): Promise<string> {
+  const [bodyTextHash, bodyHtmlHash] = await Promise.all([
+    sha256Hex(input.bodyText ?? ""),
+    sha256Hex(input.bodyHtml ?? ""),
+  ]);
+  const cleanInReplyTo =
+    typeof input.inReplyTo === "string" && input.inReplyTo.trim().length > 0
+      ? input.inReplyTo.trim()
+      : null;
+
+  const canonical = JSON.stringify({
+    mailboxId: input.mailboxId.trim(),
+    fromAddress: input.fromAddress.trim(),
+    to: canonicalizeRecipientList(input.to),
+    cc: canonicalizeRecipientList(input.cc),
+    bcc: canonicalizeRecipientList(input.bcc),
+    subject: input.subject.trim(),
+    bodyTextHash,
+    bodyHtmlHash,
+    inReplyTo: cleanInReplyTo,
+    references: canonicalizeOrderedIds(input.references),
+    attachmentStorageIds: canonicalizeOrderedIds(input.attachmentStorageIds),
+  });
+  return await sha256Hex(canonical);
+}
+
+async function buildCanonicalOutboundEnqueueBody(
+  input: OutboundEnqueueTokenPayloadInput
+): Promise<string> {
+  const payloadHash = await computeOutboundPayloadHash(input);
+  const cleanDraftId =
+    typeof input.draftId === "string" && input.draftId.trim().length > 0
+      ? input.draftId.trim()
+      : null;
+  const cleanComposeKey =
+    typeof input.composeKey === "string" && input.composeKey.trim().length > 0
+      ? input.composeKey.trim()
+      : null;
+
+  return JSON.stringify({
+    userId: input.userId.trim(),
+    mailboxId: input.mailboxId.trim(),
+    idempotencyKey: input.idempotencyKey.trim(),
+    fromAddress: input.fromAddress.trim(),
+    payloadHash,
+    draftId: cleanDraftId,
+    composeKey: cleanComposeKey,
+  });
+}
+
+async function signDomainToken(params: {
+  secret: string;
+  domainLabel: string;
+  canonicalBody: string;
+  nowMs?: number;
+  ttlMs: number;
+  maxTtlMs: number;
+}): Promise<string> {
+  const cleanSecret = params.secret.trim();
+  if (!cleanSecret) {
+    throw new Error("Outbound authorization signing secret is not configured");
+  }
+  const now = params.nowMs ?? Date.now();
+  const safeTtl = Math.max(1000, Math.min(params.ttlMs, params.maxTtlMs));
+  const expMs = Math.floor(now + safeTtl);
+
+  const signingInput = `${SENT_RECEIPT_VERSION}.${expMs}.${params.canonicalBody}`;
+  const subkey = await deriveDomainSubkey(cleanSecret, params.domainLabel);
+  const mac = await crypto.subtle.sign("HMAC", subkey, encoder.encode(signingInput));
+  const sig = encodeBase64(new Uint8Array(mac));
+  return `${SENT_RECEIPT_VERSION}.${expMs}.${sig}`;
+}
+
+async function verifyDomainToken(params: {
+  secret: string | null | undefined;
+  domainLabel: string;
+  token: string;
+  canonicalBody: string;
+  maxTtlMs: number;
+  nowMs?: number;
+  labelName: string;
+}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const cleanSecret =
+    typeof params.secret === "string" ? params.secret.trim() : "";
+  if (!cleanSecret) {
+    return { ok: false, reason: `${params.labelName} verification unavailable` };
+  }
+
+  const raw = typeof params.token === "string" ? params.token.trim() : "";
+  if (!raw || raw.length > 512) {
+    return { ok: false, reason: `Invalid ${params.labelName.toLowerCase()}` };
+  }
+
+  const parts = raw.split(".");
+  if (parts.length !== 3) {
+    return { ok: false, reason: `Malformed ${params.labelName.toLowerCase()}` };
+  }
+  const [version, expStr, providedSig] = parts;
+  if (
+    version !== SENT_RECEIPT_VERSION ||
+    !/^\d{10,16}$/.test(expStr) ||
+    !providedSig ||
+    providedSig.length > 128
+  ) {
+    return { ok: false, reason: `Malformed ${params.labelName.toLowerCase()}` };
+  }
+
+  const expMs = Number.parseInt(expStr, 10);
+  const now = params.nowMs ?? Date.now();
+  if (!Number.isSafeInteger(expMs)) {
+    return { ok: false, reason: `Invalid ${params.labelName.toLowerCase()} expiry` };
+  }
+  if (expMs < now) {
+    return { ok: false, reason: `${params.labelName} expired` };
+  }
+  if (expMs > now + params.maxTtlMs + SENT_RECEIPT_CLOCK_SKEW_MS) {
+    return { ok: false, reason: `${params.labelName} expiry out of bounds` };
+  }
+
+  const signingInput = `${SENT_RECEIPT_VERSION}.${expMs}.${params.canonicalBody}`;
+  const subkey = await deriveDomainSubkey(cleanSecret, params.domainLabel);
+  const mac = await crypto.subtle.sign("HMAC", subkey, encoder.encode(signingInput));
+  const expectedSig = encodeBase64(new Uint8Array(mac));
+
+  if (!constantTimeEqualStrings(providedSig, expectedSig)) {
+    return { ok: false, reason: `${params.labelName} signature mismatch` };
+  }
+
+  return { ok: true };
+}
+
+export async function signOutboundEnqueueToken(params: {
+  secret: string;
+  payload: OutboundEnqueueTokenPayloadInput;
+  nowMs?: number;
+  ttlMs?: number;
+}): Promise<string> {
+  const canonicalBody = await buildCanonicalOutboundEnqueueBody(params.payload);
+  return await signDomainToken({
+    secret: params.secret,
+    domainLabel: OUTBOUND_ENQUEUE_DOMAIN_LABEL,
+    canonicalBody,
+    nowMs: params.nowMs,
+    ttlMs: params.ttlMs ?? OUTBOUND_TOKEN_TTL_MS,
+    maxTtlMs: OUTBOUND_TOKEN_TTL_MS,
+  });
+}
+
+export async function verifyOutboundEnqueueToken(params: {
+  secret: string | null | undefined;
+  token: string;
+  payload: OutboundEnqueueTokenPayloadInput;
+  nowMs?: number;
+}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const canonicalBody = await buildCanonicalOutboundEnqueueBody(params.payload);
+  return await verifyDomainToken({
+    secret: params.secret,
+    domainLabel: OUTBOUND_ENQUEUE_DOMAIN_LABEL,
+    token: params.token,
+    canonicalBody,
+    maxTtlMs: OUTBOUND_TOKEN_TTL_MS,
+    nowMs: params.nowMs,
+    labelName: "Outbound enqueue token",
+  });
+}
+
+export interface OutboundRetryTokenPayloadInput {
+  userId: string;
+  queueId: string;
+  expectedManualRetryCount: number;
+}
+
+function buildCanonicalOutboundRetryBody(
+  input: OutboundRetryTokenPayloadInput
+): string {
+  const count =
+    typeof input.expectedManualRetryCount === "number" &&
+    Number.isFinite(input.expectedManualRetryCount) &&
+    input.expectedManualRetryCount >= 0
+      ? Math.floor(input.expectedManualRetryCount)
+      : 0;
+  return JSON.stringify({
+    userId: input.userId.trim(),
+    queueId: input.queueId.trim(),
+    expectedManualRetryCount: count,
+  });
+}
+
+export async function signOutboundRetryToken(params: {
+  secret: string;
+  payload: OutboundRetryTokenPayloadInput;
+  nowMs?: number;
+  ttlMs?: number;
+}): Promise<string> {
+  const canonicalBody = buildCanonicalOutboundRetryBody(params.payload);
+  return await signDomainToken({
+    secret: params.secret,
+    domainLabel: OUTBOUND_RETRY_DOMAIN_LABEL,
+    canonicalBody,
+    nowMs: params.nowMs,
+    ttlMs: params.ttlMs ?? OUTBOUND_TOKEN_TTL_MS,
+    maxTtlMs: OUTBOUND_TOKEN_TTL_MS,
+  });
+}
+
+export async function verifyOutboundRetryToken(params: {
+  secret: string | null | undefined;
+  token: string;
+  payload: OutboundRetryTokenPayloadInput;
+  nowMs?: number;
+}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const canonicalBody = buildCanonicalOutboundRetryBody(params.payload);
+  return await verifyDomainToken({
+    secret: params.secret,
+    domainLabel: OUTBOUND_RETRY_DOMAIN_LABEL,
+    token: params.token,
+    canonicalBody,
+    maxTtlMs: OUTBOUND_TOKEN_TTL_MS,
+    nowMs: params.nowMs,
+    labelName: "Outbound retry token",
+  });
 }

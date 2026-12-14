@@ -22,6 +22,7 @@ import {
   filterMessageSummaries,
   formatMailSendApiError,
   getDeliveryStatusMeta,
+  getOutboundQueueStatusMeta,
   isSafeHttpUrl,
   isSafeMailHref,
   parseComposeRecipients,
@@ -36,6 +37,18 @@ import {
   validateAttachmentFiles,
   validateComposeDraft,
 } from "./lib/mail";
+import {
+  buildDraftContentSignature,
+  buildDraftSlotKey,
+  clearLocalDraftBackup,
+  isDraftEffectivelyEmpty,
+  listLocalDraftBackupsForMailbox,
+  loadLocalDraftBackup,
+  normalizeDraftBodyHtml,
+  reconcileDraftState,
+  saveLocalDraftBackup,
+  scrubLocalDraftBackups,
+} from "./lib/draft-autosave";
 import { toSafeAttachmentDownloadPath } from "./lib/attachments";
 import { formatConvexError } from "./lib/domains";
 import { ConvexEnabledContext } from "./components/convex-provider";
@@ -43,8 +56,19 @@ import { ClerkEnabledContext } from "./components/clerk-provider";
 import { TooltipProvider } from "./components/ui/tooltip";
 import {
   MailWorkspaceContext,
+  buildSwitchMailboxHref,
   createMailWorkspaceLoadingFallbackValue,
 } from "./components/mail/mail-workspace-provider";
+import {
+  ComposeEditor,
+  DraftConflictBanner,
+  DraftStatusIndicator,
+} from "./components/mail/compose-editor";
+import {
+  OutboundQueuePanel,
+  formatRetryCountdown,
+} from "./components/mail/outbound-queue-panel";
+import { Sidebar } from "./components/mail/sidebar";
 import { MessageList } from "./components/mail/message-list";
 import {
   MessageView,
@@ -52,6 +76,7 @@ import {
 } from "./components/mail/message-view";
 import { SuppressedRecipientsSection } from "./components/dashboard/suppressed-recipients-section";
 import InboxPage from "./app/(app)/(private)/mail/inbox/page";
+import DraftsPage from "./app/(app)/(private)/mail/drafts/page";
 import SentPage from "./app/(app)/(private)/mail/sent/page";
 import StarredPage from "./app/(app)/(private)/mail/starred/page";
 import ArchivePage from "./app/(app)/(private)/mail/archive/page";
@@ -637,7 +662,7 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
     expect(html).toContain("Old truncated snippet");
   });
 
-  test("all 9 /mail/* pages and /dashboard/analytics + /dashboard/security render accessible fallbacks with zero mock strings when ConvexProvider is unmounted", () => {
+  test("all 10 /mail/* pages and /dashboard/analytics + /dashboard/security render accessible fallbacks with zero mock strings when ConvexProvider is unmounted", () => {
     const renderRoute = (Component) =>
       renderToStaticMarkup(
         React.createElement(
@@ -653,6 +678,7 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
 
     const routes = [
       [InboxPage, "mail-inbox-backend-unavailable"],
+      [DraftsPage, "mail-drafts-backend-unavailable"],
       [SentPage, "mail-sent-backend-unavailable"],
       [StarredPage, "mail-starred-backend-unavailable"],
       [ArchivePage, "mail-archive-backend-unavailable"],
@@ -1024,5 +1050,623 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
     expect(populatedHtml).toContain('aria-label="Unsuppress spam@partner.test"');
     expect(populatedHtml).toContain('role="alert"');
     expect(populatedHtml).toContain("Temporary removal failure");
+  });
+
+  test("Draft auto-save localStorage mirror (reload/offline survival, no BCC, XSS sanitization, conflict reconciliation, sign-out scrub) & buildSwitchMailboxHref", () => {
+    // In-memory Storage double
+    const makeMemoryStorage = () => {
+      const store = new Map();
+      return {
+        get length() {
+          return store.size;
+        },
+        key(index) {
+          return Array.from(store.keys())[index] ?? null;
+        },
+        getItem(k) {
+          return store.has(k) ? store.get(k) : null;
+        },
+        setItem(k, v) {
+          store.set(k, String(v));
+        },
+        removeItem(k) {
+          store.delete(k);
+        },
+      };
+    };
+
+    const storage = makeMemoryStorage();
+    const slotKey = buildDraftSlotKey({ mode: "reply", sourceMessageId: "msg_42" });
+    expect(slotKey).toBe("reply:msg_42");
+
+    // Empty TipTap HTML normalized cleanly
+    expect(normalizeDraftBodyHtml("<p></p>")).toBe("");
+    expect(normalizeDraftBodyHtml("<p><br></p>")).toBe("");
+    expect(
+      isDraftEffectivelyEmpty({
+        to: "  ",
+        cc: "",
+        subject: "",
+        bodyText: " ",
+        bodyHtml: "<p><br></p>",
+        attachments: [],
+      })
+    ).toBe(true);
+
+    // Save local backup (simulating edit right before reload or forced offline period)
+    const backupInput = {
+      version: 1,
+      userId: "user_a",
+      mailboxId: "mb_1",
+      slotKey,
+      composeKey: "reply:msg_42",
+      mode: "reply",
+      sourceMessageId: "msg_42",
+      to: "alice@partner.test",
+      cc: "bob@partner.test",
+      bcc: "NEVER_PERSIST_BCC@secret.test", // extra field MUST be stripped!
+      subject: "Re: Offline survival",
+      bodyHtml: '<p>Saved offline</p><script>alert("xss")</script>',
+      bodyText: "Saved offline",
+      attachments: [
+        {
+          storageId: "st_1",
+          filename: "brief.pdf",
+          contentType: "application/pdf",
+          size: 2048,
+        },
+      ],
+      baseRevision: 2,
+      dirty: true,
+      updatedAt: 5000,
+    };
+    expect(saveLocalDraftBackup(backupInput, storage)).toBe(true);
+
+    // Verify BCC is strictly absent from raw serialized JSON
+    const rawKey = storage.key(0);
+    expect(storage.getItem(rawKey)).not.toContain("NEVER_PERSIST_BCC");
+    expect(storage.getItem(rawKey)).not.toContain('"bcc"');
+
+    // Survives reload & restores cleanly
+    const loaded = loadLocalDraftBackup("user_a", "mb_1", slotKey, storage);
+    expect(loaded).not.toBeNull();
+    expect(loaded.subject).toBe("Re: Offline survival");
+    expect(loaded.dirty).toBe(true);
+    expect(listLocalDraftBackupsForMailbox("user_a", "mb_1", storage)).toHaveLength(1);
+    expect(listLocalDraftBackupsForMailbox("user_b", "mb_1", storage)).toHaveLength(0);
+
+    // Reconciliation:
+    // 1. Offline dirty local edits on matching revision -> flush_local (sanitizes HTML!)
+    const serverV2 = {
+      _id: "draft_1",
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      composeKey: "reply:msg_42",
+      mode: "reply",
+      to: "alice@partner.test",
+      cc: "",
+      subject: "Re: Earlier",
+      bodyHtml: "<p>Earlier</p>",
+      bodyText: "Earlier",
+      snippet: "Earlier",
+      attachments: [],
+      revision: 2,
+      createdAt: 1000,
+      updatedAt: 3000,
+    };
+    const recFlush = reconcileDraftState(serverV2, loaded);
+    expect(recFlush.action).toBe("use_local_flush");
+    expect(recFlush.draft.bodyHtml).not.toContain("<script>");
+    expect(recFlush.draft.bodyHtml).toContain("<p>Saved offline</p>");
+
+    // 2. Server advanced on another device while local had dirty offline edits -> conflict!
+    const serverV3 = {
+      ...serverV2,
+      subject: "Re: Edited on laptop",
+      bodyHtml: "<p>Laptop edit</p>",
+      bodyText: "Laptop edit",
+      revision: 3,
+      updatedAt: 6000,
+    };
+    const recConflict = reconcileDraftState(serverV3, loaded);
+    expect(recConflict.action).toBe("conflict");
+    expect(recConflict.serverDraft.subject).toBe("Re: Edited on laptop");
+    expect(recConflict.localDraft.subject).toBe("Re: Offline survival");
+
+    // 3. Clean local backup with newer server -> use_server
+    const recServer = reconcileDraftState(serverV3, { ...loaded, dirty: false });
+    expect(recServer.action).toBe("use_server");
+    expect(recServer.draft.revision).toBe(3);
+
+    // 4. Sign-out / account-switch global scrub wipes all draft keys
+    expect(scrubLocalDraftBackups({}, storage)).toBe(1);
+    expect(loadLocalDraftBackup("user_a", "mb_1", slotKey, storage)).toBeNull();
+    clearLocalDraftBackup("user_a", "mb_1", slotKey, storage);
+
+    // buildDraftContentSignature stability + sensitivity to attachmentStorageIds & bcc
+    const sig1 = buildDraftContentSignature({
+      mailboxId: "mb_1",
+      to: "a@b.com",
+      cc: "",
+      subject: "Hi",
+      bodyText: "Body",
+      bodyHtml: "<p>Body</p>",
+      attachmentStorageIds: ["st_1"],
+    });
+    const sig2 = buildDraftContentSignature({
+      mailboxId: "mb_1",
+      to: "a@b.com",
+      cc: "",
+      subject: "Hi",
+      bodyText: "Body",
+      bodyHtml: "<p>Body</p>",
+      attachmentStorageIds: ["st_1"],
+    });
+    const sigDiffAtt = buildDraftContentSignature({
+      mailboxId: "mb_1",
+      to: "a@b.com",
+      cc: "",
+      subject: "Hi",
+      bodyText: "Body",
+      bodyHtml: "<p>Body</p>",
+      attachmentStorageIds: ["st_2"],
+    });
+    const sigDiffBcc = buildDraftContentSignature({
+      mailboxId: "mb_1",
+      to: "a@b.com",
+      cc: "",
+      bcc: "secret@b.com",
+      subject: "Hi",
+      bodyText: "Body",
+      bodyHtml: "<p>Body</p>",
+      attachmentStorageIds: ["st_1"],
+    });
+    expect(sig1).toBe(sig2);
+    expect(sig1).not.toBe(sigDiffAtt);
+    expect(sig1).not.toBe(sigDiffBcc);
+
+    // buildSwitchMailboxHref strips compose params on /mail/compose
+    expect(
+      buildSwitchMailboxHref("/mail/compose", "mailboxId=mb_1&draftId=d_9&replyTo=m_1", "mb_2")
+    ).toEqual({ method: "replace", href: "/mail/compose?mailboxId=mb_2" });
+    expect(buildSwitchMailboxHref("/mail/drafts", "mailboxId=mb_1", "mb_2")).toEqual({
+      method: "replace",
+      href: "/mail/drafts?mailboxId=mb_2",
+    });
+    expect(buildSwitchMailboxHref("/mail/unknown", "mailboxId=mb_1", "mb_2")).toEqual({
+      method: "push",
+      href: "/mail/inbox?mailboxId=mb_2",
+    });
+  });
+
+  test("SSR UI & Accessibility: DraftStatusIndicator, DraftConflictBanner, OutboundQueuePanel, Sidebar Drafts/Sent badges, and 409/429 error mapping", () => {
+    // 1. DraftStatusIndicator states (saving, saved with relative timestamp, offline, error, conflict)
+    const now = Date.UTC(2026, 11, 14, 15, 0, 0);
+    const savingHtml = renderToStaticMarkup(
+      React.createElement(DraftStatusIndicator, { state: { kind: "saving" } })
+    );
+    expect(savingHtml).toContain("Saving");
+    expect(savingHtml).toContain('data-draft-state="saving"');
+
+    const savedHtml = renderToStaticMarkup(
+      React.createElement(DraftStatusIndicator, {
+        state: { kind: "saved", savedAt: now - 120_000 },
+        nowMs: now,
+      })
+    );
+    expect(savedHtml).toContain('data-draft-state="saved"');
+    expect(savedHtml).toContain("2m ago");
+
+    const offlineHtml = renderToStaticMarkup(
+      React.createElement(DraftStatusIndicator, {
+        state: { kind: "offline", savedAt: now - 5_000 },
+        nowMs: now,
+      })
+    );
+    expect(offlineHtml).toContain("Offline");
+    expect(offlineHtml).toContain("saved locally");
+
+    const conflictStatusHtml = renderToStaticMarkup(
+      React.createElement(DraftStatusIndicator, {
+        state: {
+          kind: "conflict",
+          serverDraft: {
+            _id: "d_1",
+            domainId: "dom_1",
+            mailboxId: "mb_1",
+            composeKey: "k_1",
+            mode: "new",
+            to: "",
+            cc: "",
+            subject: "Conflict",
+            bodyHtml: "<p>v2</p>",
+            bodyText: "v2",
+            snippet: "v2",
+            attachments: [],
+            revision: 2,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+      })
+    );
+    expect(conflictStatusHtml).toContain('data-draft-state="conflict"');
+
+    const errorHtml = renderToStaticMarkup(
+      React.createElement(DraftStatusIndicator, {
+        state: { kind: "error", message: "Temporary network error", retryable: true },
+        onRetrySave: () => {},
+      })
+    );
+    expect(errorHtml).toContain("Save failed");
+    expect(errorHtml).toContain("Retry");
+
+    // 2. DraftConflictBanner
+    const conflictHtml = renderToStaticMarkup(
+      React.createElement(DraftConflictBanner, {
+        onKeepMine: () => {},
+        onLoadLatest: () => {},
+      })
+    );
+    expect(conflictHtml).toContain('role="alert"');
+    expect(conflictHtml).toContain("Keep my version");
+    expect(conflictHtml).toContain("Load latest");
+
+    // 3. OutboundQueuePanel renders queued/sending/retrying/failed, countdown outside aria-live, unique per-row aria-labels, readonly gating & 24h uncertain copy
+    expect(formatRetryCountdown(now + 45_000, now)).toBe("Next retry in 45s");
+    expect(formatRetryCountdown(now + 125_000, now)).toBe("Next retry in 2m 5s");
+    expect(getOutboundQueueStatusMeta("queued").label).toBe("Queued");
+    expect(getOutboundQueueStatusMeta("sending").label).toBe("Sending");
+    expect(getOutboundQueueStatusMeta("retrying").label).toBe("Retrying");
+    expect(getOutboundQueueStatusMeta("failed").label).toBe("Failed");
+
+    const queueItems = [
+      {
+        _id: "oq_0",
+        domainId: "dom_1",
+        mailboxId: "mb_1",
+        to: ["queued@partner.test"],
+        cc: [],
+        bccCount: 0,
+        subject: "Queued memo",
+        attachmentCount: 0,
+        status: "queued",
+        attemptCount: 0,
+        maxAttempts: 5,
+        deliveryUncertain: false,
+        isUncertainExpired: false,
+        manualRetryCount: 0,
+        createdAt: now - 2_000,
+        updatedAt: now - 2_000,
+        isSender: true,
+        canRetry: false,
+        canCancel: false,
+      },
+      {
+        _id: "oq_0b",
+        domainId: "dom_1",
+        mailboxId: "mb_1",
+        to: ["sending@partner.test"],
+        cc: [],
+        bccCount: 0,
+        subject: "Sending notice",
+        attachmentCount: 0,
+        status: "sending",
+        attemptCount: 1,
+        maxAttempts: 5,
+        deliveryUncertain: false,
+        isUncertainExpired: false,
+        manualRetryCount: 0,
+        createdAt: now - 5_000,
+        updatedAt: now - 1_000,
+        isSender: true,
+        canRetry: false,
+        canCancel: false,
+      },
+      {
+        _id: "oq_1",
+        domainId: "dom_1",
+        mailboxId: "mb_1",
+        to: ["alice@partner.test"],
+        cc: [],
+        bccCount: 1,
+        subject: "Retrying proposal",
+        attachmentCount: 1,
+        status: "retrying",
+        attemptCount: 2,
+        maxAttempts: 5,
+        nextAttemptAt: now + 45_000,
+        error: "Email provider is temporarily unavailable. Retrying automatically.",
+        deliveryUncertain: true,
+        isUncertainExpired: false,
+        manualRetryCount: 0,
+        createdAt: now - 30_000,
+        updatedAt: now - 5_000,
+        isSender: true,
+        canRetry: true,
+        canCancel: false,
+      },
+      {
+        _id: "oq_2",
+        domainId: "dom_1",
+        mailboxId: "mb_1",
+        to: ["bob@partner.test"],
+        cc: [],
+        bccCount: 0,
+        subject: "Failed invoice",
+        attachmentCount: 0,
+        status: "failed",
+        attemptCount: 5,
+        maxAttempts: 5,
+        error: "Delivery failed after retries.",
+        deliveryUncertain: false,
+        isUncertainExpired: false,
+        manualRetryCount: 0,
+        createdAt: now - 120_000,
+        updatedAt: now - 10_000,
+        isSender: true,
+        canRetry: true,
+        canCancel: true,
+      },
+      {
+        _id: "oq_3",
+        domainId: "dom_1",
+        mailboxId: "mb_1",
+        to: ["carol@partner.test"],
+        cc: [],
+        bccCount: 0,
+        subject: "Uncertain old send",
+        attachmentCount: 0,
+        status: "failed",
+        attemptCount: 5,
+        maxAttempts: 5,
+        deliveryUncertain: true,
+        isUncertainExpired: true,
+        manualRetryCount: 0,
+        createdAt: now - 25 * 3600 * 1000,
+        updatedAt: now - 24 * 3600 * 1000,
+        isSender: true,
+        canRetry: false,
+        canCancel: true,
+      },
+      {
+        _id: "oq_4",
+        domainId: "dom_1",
+        mailboxId: "mb_1",
+        to: ["dave@partner.test"],
+        cc: [],
+        bccCount: 0,
+        subject: "Teammate failed send",
+        attachmentCount: 0,
+        status: "failed",
+        attemptCount: 3,
+        maxAttempts: 5,
+        deliveryUncertain: false,
+        isUncertainExpired: false,
+        manualRetryCount: 0,
+        createdAt: now - 60_000,
+        updatedAt: now - 10_000,
+        isSender: false,
+        canRetry: false,
+        canCancel: false,
+      },
+    ];
+
+    const panelHtml = renderToStaticMarkup(
+      React.createElement(OutboundQueuePanel, {
+        items: queueItems,
+        canMutate: true,
+        onRetry: async () => {},
+        onDismiss: async () => {},
+      })
+    );
+    expect(panelHtml).toContain("Outbound Delivery Queue");
+    expect(panelHtml).toContain("Queued");
+    expect(panelHtml).toContain("Sending");
+    expect(panelHtml).toContain("Retrying");
+    expect(panelHtml).toContain("Failed");
+    expect(panelHtml).toContain("Retry now");
+    expect(panelHtml).toContain("Attempt 2 of 5");
+    expect(panelHtml).not.toContain("NaN");
+    expect(panelHtml).not.toContain("aria-live");
+    expect(panelHtml).toContain("+1 BCC");
+    expect(panelHtml).toContain('aria-label="Retry sending Failed invoice"');
+    expect(panelHtml).toContain('aria-label="Dismiss failed message Failed invoice"');
+    expect(panelHtml).toContain("Delivery status is uncertain after 24 hours");
+    expect(panelHtml).toContain("Only the original sender can retry this message on a shared mailbox.");
+    expect(panelHtml).toContain('aria-hidden="true"');
+
+    // Readonly users see status list WITHOUT Retry or Dismiss buttons
+    const roPanelHtml = renderToStaticMarkup(
+      React.createElement(OutboundQueuePanel, {
+        items: queueItems,
+        canMutate: false,
+        onRetry: async () => {},
+        onDismiss: async () => {},
+      })
+    );
+    expect(roPanelHtml).not.toContain('aria-label="Retry sending Failed invoice"');
+    expect(roPanelHtml).not.toContain('aria-label="Dismiss failed message Failed invoice"');
+
+    // 4. Sidebar displays Drafts link + O(1) draftCount badge + Sent outboundFailed/outboundPending badges from real MailWorkspaceContext
+    const activeMb = {
+      _id: "mb_1",
+      domainId: "dom_1",
+      name: "support",
+      type: "shared",
+      createdAt: 1000,
+      role: "owner",
+      domain: { _id: "dom_1", name: "acme.test", status: "active" },
+    };
+    const sidebarHtml = renderToStaticMarkup(
+      React.createElement(
+        ClerkEnabledContext.Provider,
+        { value: false },
+        React.createElement(
+          MailWorkspaceContext.Provider,
+          {
+            value: {
+              ...createMailWorkspaceLoadingFallbackValue(),
+              isAuthLoading: false,
+              isAuthenticated: true,
+              mailboxesLoading: false,
+              selectedMailboxId: "mb_1",
+              selectedMailbox: activeMb,
+              accessibleMailboxes: [activeMb],
+              webmailMailboxes: [activeMb],
+              writableMailboxes: [activeMb],
+              unreadCounts: {
+                inbox: 2,
+                spam: 0,
+                capped: false,
+                draftCount: 3,
+                outboundPending: 1,
+                outboundFailed: 2,
+              },
+            },
+          },
+          React.createElement(Sidebar)
+        )
+      )
+    );
+    expect(sidebarHtml).toContain("/mail/drafts?mailboxId=mb_1");
+    expect(sidebarHtml).toContain('aria-label="3 drafts"');
+    expect(sidebarHtml).toContain('aria-label="2 failed outbound messages"');
+
+    // When failed=0 and pending>0, Sidebar shows the in-progress badge on Sent
+    const sidebarPendingHtml = renderToStaticMarkup(
+      React.createElement(
+        ClerkEnabledContext.Provider,
+        { value: false },
+        React.createElement(
+          MailWorkspaceContext.Provider,
+          {
+            value: {
+              ...createMailWorkspaceLoadingFallbackValue(),
+              isAuthLoading: false,
+              isAuthenticated: true,
+              mailboxesLoading: false,
+              selectedMailboxId: "mb_1",
+              selectedMailbox: activeMb,
+              accessibleMailboxes: [activeMb],
+              webmailMailboxes: [activeMb],
+              writableMailboxes: [activeMb],
+              unreadCounts: {
+                inbox: 0,
+                spam: 0,
+                capped: false,
+                draftCount: 0,
+                outboundPending: 2,
+                outboundFailed: 0,
+              },
+            },
+          },
+          React.createElement(Sidebar)
+        )
+      )
+    );
+    expect(sidebarPendingHtml).toContain('data-testid="sidebar-sent-queued-badge"');
+    expect(sidebarPendingHtml).toContain('aria-label="2 queued outbound messages"');
+
+    // 4b. ComposeEditor SSR: restored missing attachment renders "Missing — re-attach" with NO Retry button and disables Send,
+    //     From locked hint uses aria-describedby="compose-from-locked-hint" prioritizing saved draft, Close vs Discard labels
+    const rsaPubForCompose = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+    const verifiedDomainForCompose = {
+      _id: "dom_1",
+      name: "acme.test",
+      status: "active",
+      dkimSelector: "hm202612abcd1234",
+      dkimPublicKey: rsaPubForCompose,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+    };
+    const secondMb = {
+      ...activeMb,
+      _id: "mb_2",
+      name: "sales",
+      domain: verifiedDomainForCompose,
+    };
+    const sendReadyMb = {
+      ...activeMb,
+      domain: verifiedDomainForCompose,
+    };
+    const composeHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(ComposeEditor, {
+          mailboxes: [sendReadyMb, secondMb],
+          initialMailboxId: "mb_1",
+          initialTo: "alice@partner.test",
+          initialSubject: "Saved draft",
+          initialBodyHtml: "<p>Hello</p>",
+          initialBodyText: "Hello",
+          initialDraftId: "draft_saved_1",
+          initialDraftRevision: 2,
+          initialAttachments: [
+            {
+              storageId: "st_missing_1",
+              filename: "expired.pdf",
+              contentType: "application/pdf",
+              size: 1024,
+              missing: true,
+            },
+          ],
+          onUploadAttachment: async () => ({
+            storageId: "st_new",
+            filename: "a.pdf",
+            contentType: "application/pdf",
+            size: 10,
+          }),
+          onDeletePendingAttachment: async () => ({ success: true }),
+          onSaveDraft: async () => ({
+            status: "saved",
+            draftId: "draft_saved_1",
+            revision: 3,
+            updatedAt: now,
+            droppedStorageIds: [],
+          }),
+          onSend: async () => true,
+          onDiscard: () => {},
+          onClose: () => {},
+        })
+      )
+    );
+    expect(composeHtml).not.toContain("compose-domain-inactive-banner");
+    expect(composeHtml).toContain('data-testid="compose-attachment-missing"');
+    expect(composeHtml).toContain("Missing — re-attach");
+    expect(composeHtml).not.toContain('aria-label="Retry upload expired.pdf"');
+    expect(composeHtml).toContain('aria-describedby="compose-from-locked-hint"');
+    expect(composeHtml).toContain("Sender mailbox is locked once draft is saved");
+    expect(composeHtml).toContain("Close and keep draft");
+    expect(composeHtml).toContain("Discard");
+    expect(composeHtml).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Send<\/button>/);
+
+    // 5. New error allowlist mappings & 409/429 send errors
+    expect(formatMailSendApiError(409, null).message).toContain(
+      "already changed"
+    );
+    expect(formatMailSendApiError(429, null).message).toContain(
+      "Too many queued sends"
+    );
+    expect(
+      formatConvexError(new Error("Draft limit reached (maximum 20 drafts per mailbox)."))
+    ).toContain("maximum of 20 drafts");
+    expect(
+      formatConvexError(new Error("Outbound queue is full (maximum 30 queued messages per mailbox)."))
+    ).toContain("Outbound send queue is full");
+    expect(
+      formatConvexError(
+        new Error(
+          "Delivery status is uncertain after 24 hours. Check Sent or confirm with the recipient before sending a new message."
+        )
+      )
+    ).toContain("uncertain after 24 hours");
   });
 });

@@ -16,6 +16,8 @@ import {
 } from "./limits";
 import { deleteStorageBlobIfUnreferenced } from "./attachments";
 import {
+  applyOutboundCounterDelta,
+  applyUserDraftCounterDelta,
   incrementMailboxCounterForMessage,
   recordDailyMessageStat,
 } from "./stats";
@@ -75,6 +77,17 @@ export async function purgeDomainDataBatch(
     for (const item of outbound) await ctx.db.delete(item._id);
     await ctx.scheduler.runAfter(0, nextRef, args);
     return { done: false, stage: "outboundQueue", deleted: outbound.length };
+  }
+
+  // Stage 2a: Drain drafts via by_domain (<= 15 per invocation since rows store bodyHtml/bodyText)
+  const drafts = await ctx.db
+    .query("drafts")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+  if (drafts.length > 0) {
+    for (const draft of drafts) await ctx.db.delete(draft._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "drafts", deleted: drafts.length };
   }
 
   // Stage 2b: Drain storedAttachments via by_domain (<= 20 per invocation, refcounted blob deletion)
@@ -163,6 +176,21 @@ export async function purgeDomainDataBatch(
     for (const c of counters) await ctx.db.delete(c._id);
     await ctx.scheduler.runAfter(0, nextRef, args);
     return { done: false, stage: "mailboxCounters", deleted: counters.length };
+  }
+
+  // Stage 6a: Drain userDraftCounters
+  const draftCounters = await ctx.db
+    .query("userDraftCounters")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (draftCounters.length > 0) {
+    for (const c of draftCounters) await ctx.db.delete(c._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "userDraftCounters",
+      deleted: draftCounters.length,
+    };
   }
 
   // Stage 6b: Drain mailboxInvitations via by_domain
@@ -269,6 +297,17 @@ export async function purgeMailboxDataBatch(
     return { done: false, stage: "outboundQueue", deleted: outbound.length };
   }
 
+  // Stage 2a: Drain drafts ALWAYS via by_mailbox (<= 15 per invocation)
+  const drafts = await ctx.db
+    .query("drafts")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+  if (drafts.length > 0) {
+    for (const draft of drafts) await ctx.db.delete(draft._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "drafts", deleted: drafts.length };
+  }
+
   // Stage 2b: Drain pending storedAttachments ALWAYS (even when deleteMessages === false)
   const pendingAtts = await ctx.db
     .query("storedAttachments")
@@ -290,6 +329,54 @@ export async function purgeMailboxDataBatch(
       done: false,
       stage: "storedAttachments_pending",
       deleted: pendingAtts.length,
+    };
+  }
+
+  // Stage 2b2: Drain draft storedAttachments ALWAYS (even when deleteMessages === false)
+  const draftAtts = await ctx.db
+    .query("storedAttachments")
+    .withIndex("by_mailbox_status", (q) =>
+      q.eq("mailboxId", args.mailboxId).eq("status", "draft")
+    )
+    .take(STORAGE_DELETE_BATCH_SIZE);
+  if (draftAtts.length > 0) {
+    const sids = new Set<Id<"_storage">>();
+    for (const row of draftAtts) {
+      sids.add(row.storageId);
+      await ctx.db.delete(row._id);
+    }
+    for (const sid of sids) {
+      await deleteStorageBlobIfUnreferenced(ctx, sid);
+    }
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "storedAttachments_draft",
+      deleted: draftAtts.length,
+    };
+  }
+
+  // Stage 2b3: Drain queued storedAttachments ALWAYS (even when deleteMessages === false)
+  const queuedAtts = await ctx.db
+    .query("storedAttachments")
+    .withIndex("by_mailbox_status", (q) =>
+      q.eq("mailboxId", args.mailboxId).eq("status", "queued")
+    )
+    .take(STORAGE_DELETE_BATCH_SIZE);
+  if (queuedAtts.length > 0) {
+    const sids = new Set<Id<"_storage">>();
+    for (const row of queuedAtts) {
+      sids.add(row.storageId);
+      await ctx.db.delete(row._id);
+    }
+    for (const sid of sids) {
+      await deleteStorageBlobIfUnreferenced(ctx, sid);
+    }
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "storedAttachments_queued",
+      deleted: queuedAtts.length,
     };
   }
 
@@ -341,6 +428,21 @@ export async function purgeMailboxDataBatch(
     return { done: false, stage: "mailboxCounters", deleted: counters.length };
   }
 
+  // Stage 4a: Drain userDraftCounters
+  const draftCounters = await ctx.db
+    .query("userDraftCounters")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", args.mailboxId))
+    .take(DELETE_BATCH_SIZE);
+  if (draftCounters.length > 0) {
+    for (const c of draftCounters) await ctx.db.delete(c._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "userDraftCounters",
+      deleted: draftCounters.length,
+    };
+  }
+
   // Stage 4b: Drain mailboxInvitations
   const invitations = await ctx.db
     .query("mailboxInvitations")
@@ -375,9 +477,72 @@ export async function purgeMailboxDataBatch(
 
 export async function purgeUserAccessBatch(
   ctx: MutationCtx,
-  args: { userId: Id<"users"> },
-  nextRef: FunctionReference<"mutation", "internal", { userId: Id<"users"> }>
+  args: { userId: Id<"users">; clerkId?: string },
+  nextRef: FunctionReference<
+    "mutation",
+    "internal",
+    { userId: Id<"users">; clerkId?: string }
+  >
 ): Promise<{ done: boolean; deleted: number }> {
+  // Stage 1: Drain deleted user's private drafts + draft attachments (dual budget)
+  if (args.clerkId) {
+    const userDrafts = await ctx.db
+      .query("drafts")
+      .withIndex("by_owner_updated", (q) => q.eq("ownerClerkId", args.clerkId!))
+      .take(MESSAGE_DELETE_BATCH_SIZE);
+
+    if (userDrafts.length > 0) {
+      let storageBudget = STORAGE_DELETE_BATCH_SIZE;
+      let deleted = 0;
+
+      for (const draft of userDrafts) {
+        if (storageBudget <= 0) break;
+        const attRows = await ctx.db
+          .query("storedAttachments")
+          .withIndex("by_draft", (q) => q.eq("draftId", draft._id))
+          .take(storageBudget + 1);
+
+        const hasMoreAtts = attRows.length > storageBudget;
+        const toProcess = hasMoreAtts
+          ? attRows.slice(0, storageBudget)
+          : attRows;
+
+        const sids = new Set<Id<"_storage">>();
+        for (const row of toProcess) {
+          if (row.status === "draft") {
+            sids.add(row.storageId);
+            await ctx.db.delete(row._id);
+            deleted++;
+          }
+        }
+        for (const sid of sids) {
+          await deleteStorageBlobIfUnreferenced(ctx, sid);
+          storageBudget--;
+        }
+
+        if (!hasMoreAtts) {
+          await ctx.db.delete(draft._id);
+          deleted++;
+        } else {
+          break;
+        }
+      }
+
+      await ctx.scheduler.runAfter(0, nextRef, args);
+      return { done: false, deleted };
+    }
+
+    const userCounters = await ctx.db
+      .query("userDraftCounters")
+      .withIndex("by_owner", (q) => q.eq("ownerClerkId", args.clerkId!))
+      .take(DELETE_BATCH_SIZE);
+    if (userCounters.length > 0) {
+      for (const c of userCounters) await ctx.db.delete(c._id);
+      await ctx.scheduler.runAfter(0, nextRef, args);
+      return { done: false, deleted: userCounters.length };
+    }
+  }
+
   const accessRows = await ctx.db
     .query("mailboxAccess")
     .withIndex("by_user", (q) => q.eq("userId", args.userId))
@@ -540,11 +705,15 @@ export async function backfillStatsStep(
 export const MAX_CRON_CHAIN_DEPTH = 10;
 export const UNAPPLIED_DELIVERY_EVENT_TTL_MS = 24 * 60 * 60 * 1000;
 export const APPLIED_DELIVERY_EVENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const STALE_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const TERMINAL_SENT_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const TERMINAL_CANCELLED_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const TERMINAL_FAILED_QUEUE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
  * Bounded hourly cleanup draining expired `status === "pending"` `storedAttachments`
- * via `by_status_expires` (<= 20 per invocation to stay safely inside Convex's 1s mutation
- * budget), self-scheduling up to `MAX_CRON_CHAIN_DEPTH` when full.
+ * via `by_status_expires` with a positive lower bound (<= 20 per invocation to stay safely
+ * inside Convex's 1s mutation budget), self-scheduling up to `MAX_CRON_CHAIN_DEPTH` when full.
  */
 export async function purgeExpiredPendingAttachmentsBatch(
   ctx: MutationCtx,
@@ -556,7 +725,7 @@ export async function purgeExpiredPendingAttachmentsBatch(
   const expired = await ctx.db
     .query("storedAttachments")
     .withIndex("by_status_expires", (q) =>
-      q.eq("status", "pending").lt("expiresAt", nowMs)
+      q.eq("status", "pending").gt("expiresAt", 0).lt("expiresAt", nowMs)
     )
     .take(STORAGE_DELETE_BATCH_SIZE);
 
@@ -637,6 +806,217 @@ export async function pruneOldDeliveryEventsBatch(
       return { done: false, stage: "applied", deleted: staleApplied.length };
     }
     return { done: !hasMore, stage: "applied", deleted: staleApplied.length };
+  }
+
+  return { done: true, stage: "complete", deleted: 0 };
+}
+
+/**
+ * Dual-budget bounded hourly retention cleanup (`maxDocs = 15`, `maxStorageDeletes = 20`)
+ * pruning:
+ * 1. Abandoned `drafts` older than 30 days (`by_updated_at`) + their `"draft"` blobs + O(1) `userDraftCounters`.
+ * 2. Terminal `outboundQueue` rows via `by_status_updated` (with positive lower bound):
+ *    - `sent` > 7 days
+ *    - `cancelled` > 7 days
+ *    - `failed` > 14 days (drains `"queued"` blobs + decrements `mailboxCounters.outboundFailed`).
+ */
+export async function pruneStaleDraftsAndQueueBatch(
+  ctx: MutationCtx,
+  args: { depth?: number },
+  nextRef: FunctionReference<"mutation", "internal", { depth?: number }>,
+  nowMs: number = Date.now()
+): Promise<{ done: boolean; stage: string; deleted: number }> {
+  const depth = Math.max(0, Math.floor(args.depth ?? 0));
+  const canChain = depth + 1 < MAX_CRON_CHAIN_DEPTH;
+
+  // Stage 1: Stale drafts (>30d) with dual doc + storage-delete budget
+  const draftCutoff = nowMs - STALE_DRAFT_TTL_MS;
+  const staleDrafts = await ctx.db
+    .query("drafts")
+    .withIndex("by_updated_at", (q) => q.lt("updatedAt", draftCutoff))
+    .order("asc")
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+
+  if (staleDrafts.length > 0) {
+    let storageRemaining = STORAGE_DELETE_BATCH_SIZE;
+    let deleted = 0;
+    let exhaustedBudget = false;
+
+    for (const draft of staleDrafts) {
+      if (storageRemaining <= 0) {
+        exhaustedBudget = true;
+        break;
+      }
+      const boundAtts = await ctx.db
+        .query("storedAttachments")
+        .withIndex("by_draft", (q) => q.eq("draftId", draft._id))
+        .take(storageRemaining + 1);
+
+      const hasMoreAtts = boundAtts.length > storageRemaining;
+      const toProcess = hasMoreAtts
+        ? boundAtts.slice(0, storageRemaining)
+        : boundAtts;
+
+      const sids = new Set<Id<"_storage">>();
+      for (const row of toProcess) {
+        if (row.status === "draft") {
+          sids.add(row.storageId);
+          await ctx.db.delete(row._id);
+        }
+      }
+      for (const sid of sids) {
+        await deleteStorageBlobIfUnreferenced(ctx, sid);
+        storageRemaining--;
+      }
+
+      if (!hasMoreAtts) {
+        await ctx.db.delete(draft._id);
+        await applyUserDraftCounterDelta(
+          ctx,
+          draft.ownerClerkId,
+          draft.mailboxId,
+          draft.domainId,
+          -1,
+          nowMs
+        );
+        deleted++;
+      } else {
+        exhaustedBudget = true;
+        break;
+      }
+    }
+
+    const hasMore =
+      exhaustedBudget || staleDrafts.length === MESSAGE_DELETE_BATCH_SIZE;
+    if (canChain) {
+      await ctx.scheduler.runAfter(0, nextRef, { depth: depth + 1 });
+      return { done: false, stage: "drafts", deleted };
+    }
+    return { done: !hasMore, stage: "drafts", deleted };
+  }
+
+  // Stage 2: Terminal `sent` & `cancelled` outboundQueue rows (>7d; no blobs or active counters)
+  const sentCutoff = nowMs - TERMINAL_SENT_QUEUE_TTL_MS;
+  const staleSent = await ctx.db
+    .query("outboundQueue")
+    .withIndex("by_status_updated", (q) =>
+      q.eq("status", "sent").gte("updatedAt", 1).lt("updatedAt", sentCutoff)
+    )
+    .order("asc")
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+
+  if (staleSent.length > 0) {
+    for (const row of staleSent) {
+      await ctx.db.delete(row._id);
+    }
+    if (canChain) {
+      await ctx.scheduler.runAfter(0, nextRef, { depth: depth + 1 });
+      return { done: false, stage: "outbound_sent", deleted: staleSent.length };
+    }
+    return {
+      done: staleSent.length < MESSAGE_DELETE_BATCH_SIZE,
+      stage: "outbound_sent",
+      deleted: staleSent.length,
+    };
+  }
+
+  const cancelledCutoff = nowMs - TERMINAL_CANCELLED_QUEUE_TTL_MS;
+  const staleCancelled = await ctx.db
+    .query("outboundQueue")
+    .withIndex("by_status_updated", (q) =>
+      q
+        .eq("status", "cancelled")
+        .gte("updatedAt", 1)
+        .lt("updatedAt", cancelledCutoff)
+    )
+    .order("asc")
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+
+  if (staleCancelled.length > 0) {
+    for (const row of staleCancelled) {
+      await ctx.db.delete(row._id);
+    }
+    if (canChain) {
+      await ctx.scheduler.runAfter(0, nextRef, { depth: depth + 1 });
+      return {
+        done: false,
+        stage: "outbound_cancelled",
+        deleted: staleCancelled.length,
+      };
+    }
+    return {
+      done: staleCancelled.length < MESSAGE_DELETE_BATCH_SIZE,
+      stage: "outbound_cancelled",
+      deleted: staleCancelled.length,
+    };
+  }
+
+  // Stage 3: Abandoned `failed` outboundQueue rows (>14d) with dual doc + storage-delete budget
+  const failedCutoff = nowMs - TERMINAL_FAILED_QUEUE_TTL_MS;
+  const staleFailed = await ctx.db
+    .query("outboundQueue")
+    .withIndex("by_status_updated", (q) =>
+      q.eq("status", "failed").gte("updatedAt", 1).lt("updatedAt", failedCutoff)
+    )
+    .order("asc")
+    .take(MESSAGE_DELETE_BATCH_SIZE);
+
+  if (staleFailed.length > 0) {
+    let storageRemaining = STORAGE_DELETE_BATCH_SIZE;
+    let deleted = 0;
+    let exhaustedBudget = false;
+
+    for (const item of staleFailed) {
+      if (storageRemaining <= 0) {
+        exhaustedBudget = true;
+        break;
+      }
+      const boundAtts = await ctx.db
+        .query("storedAttachments")
+        .withIndex("by_outbound", (q) => q.eq("outboundId", item._id))
+        .take(storageRemaining + 1);
+
+      const hasMoreAtts = boundAtts.length > storageRemaining;
+      const toProcess = hasMoreAtts
+        ? boundAtts.slice(0, storageRemaining)
+        : boundAtts;
+
+      const sids = new Set<Id<"_storage">>();
+      for (const row of toProcess) {
+        if (row.status === "queued") {
+          sids.add(row.storageId);
+          await ctx.db.delete(row._id);
+        }
+      }
+      for (const sid of sids) {
+        await deleteStorageBlobIfUnreferenced(ctx, sid);
+        storageRemaining--;
+      }
+
+      if (!hasMoreAtts) {
+        await ctx.db.delete(item._id);
+        await applyOutboundCounterDelta(
+          ctx,
+          item.mailboxId,
+          item.domainId,
+          "failed",
+          null,
+          nowMs
+        );
+        deleted++;
+      } else {
+        exhaustedBudget = true;
+        break;
+      }
+    }
+
+    const hasMore =
+      exhaustedBudget || staleFailed.length === MESSAGE_DELETE_BATCH_SIZE;
+    if (hasMore && canChain) {
+      await ctx.scheduler.runAfter(0, nextRef, { depth: depth + 1 });
+      return { done: false, stage: "outbound_failed", deleted };
+    }
+    return { done: !hasMore, stage: "outbound_failed", deleted };
   }
 
   return { done: true, stage: "complete", deleted: 0 };

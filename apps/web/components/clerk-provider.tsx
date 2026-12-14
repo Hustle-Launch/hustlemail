@@ -6,9 +6,10 @@
 
 "use client";
 
-import { createContext, useContext } from "react";
-import { ClerkProvider } from "@clerk/nextjs";
+import { createContext, useContext, useEffect } from "react";
+import { ClerkProvider, useAuth, useClerk } from "@clerk/nextjs";
 import { dark } from "@clerk/themes";
+import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
 
 /** Indicates whether ClerkProvider is mounted in the current React tree. */
 export const ClerkEnabledContext = createContext<boolean>(false);
@@ -66,6 +67,44 @@ export const clerkDarkAppearance = {
 };
 
 /**
+ * App-wide shared-device draft scrubber mounted inside ClerkProvider (covers /dashboard/*,
+ * /mail/*, /sign-in, /sign-up with zero convex/* imports) so signing out via Clerk's
+ * <UserButton /> on /dashboard/* or switching accounts immediately wipes plaintext drafts.
+ */
+function DraftLocalStorageScrubber() {
+  const { isLoaded, userId } = useAuth();
+  const clerk = useClerk();
+
+  useEffect(() => {
+    if (!isLoaded) return;
+    if (!userId) {
+      scrubLocalDraftBackups();
+    } else {
+      scrubLocalDraftBackups({ keepUserId: userId });
+    }
+  }, [isLoaded, userId]);
+
+  useEffect(() => {
+    if (!clerk || typeof clerk.addListener !== "function") return;
+    const unsubscribe = clerk.addListener((resources) => {
+      const nextUserId = resources.user?.id ?? null;
+      if (!nextUserId) {
+        scrubLocalDraftBackups();
+      } else {
+        scrubLocalDraftBackups({ keepUserId: nextUserId });
+      }
+    });
+    return () => {
+      if (typeof unsubscribe === "function") {
+        unsubscribe();
+      }
+    };
+  }, [clerk]);
+
+  return null;
+}
+
+/**
  * Persistent Clerk provider mounted once in app/(app)/layout.tsx.
  * Gracefully degrades with ClerkEnabledContext=false when publishableKey is unset (e.g. CI builds).
  */
@@ -89,6 +128,7 @@ export function ClerkAppProvider({ children }: { children: React.ReactNode }) {
       appearance={clerkDarkAppearance}
     >
       <ClerkEnabledContext.Provider value={true}>
+        <DraftLocalStorageScrubber />
         {children}
       </ClerkEnabledContext.Provider>
     </ClerkProvider>

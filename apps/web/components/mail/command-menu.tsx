@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { useClerk } from "@clerk/nextjs";
 import {
   Inbox,
+  FileText,
   Send,
   Star,
   Archive,
@@ -36,6 +37,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { useCommandMenu } from "@/hooks/use-command-menu";
+import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
 import { buildMailRouteHref } from "@/lib/mail";
 
 function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
@@ -108,6 +110,18 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
           >
             <Inbox className="mr-2 h-4 w-4" aria-hidden="true" />
             Go to Inbox
+          </CommandItem>
+          <CommandItem
+            onSelect={() =>
+              runCommand(() =>
+                router.push(
+                  buildMailRouteHref("/mail/drafts", selectedMailboxId)
+                )
+              )
+            }
+          >
+            <FileText className="mr-2 h-4 w-4" aria-hidden="true" />
+            Go to Drafts
           </CommandItem>
           <CommandItem
             onSelect={() =>
@@ -208,6 +222,7 @@ function ClerkCommandMenu() {
   return (
     <CommandMenuDialog
       onSignOut={() => {
+        scrubLocalDraftBackups();
         void signOut({ redirectUrl: "/" });
       }}
     />

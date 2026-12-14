@@ -477,9 +477,133 @@ export async function readDomainAnalytics(
   };
 }
 
+export type OutboundQueueStatus =
+  | "pending"
+  | "queued"
+  | "sending"
+  | "retrying"
+  | "sent"
+  | "failed"
+  | "cancelled";
+
+export function isActiveOutboundStatus(
+  status: OutboundQueueStatus | null | undefined
+): boolean {
+  return (
+    status === "pending" ||
+    status === "queued" ||
+    status === "sending" ||
+    status === "retrying"
+  );
+}
+
 /**
- * Reads single-mailbox unread counts from O(1) mailboxCounters with bounded
- * index fallback only if counter row does not exist yet.
+ * Shared clamped O(1) delta helper for `mailboxCounters.outboundPending` and `outboundFailed`.
+ * Bootstraps `mailboxCounters` cleanly if absent so Sidebar badges never drift or go negative.
+ */
+export async function applyOutboundCounterDelta(
+  ctx: MutationCtx,
+  mailboxId: Id<"mailboxes">,
+  domainId: Id<"domains">,
+  prevStatus: OutboundQueueStatus | null,
+  nextStatus: OutboundQueueStatus | null,
+  nowMs: number = Date.now()
+): Promise<void> {
+  const prevPending = isActiveOutboundStatus(prevStatus) ? 1 : 0;
+  const nextPending = isActiveOutboundStatus(nextStatus) ? 1 : 0;
+  const prevFailed = prevStatus === "failed" ? 1 : 0;
+  const nextFailed = nextStatus === "failed" ? 1 : 0;
+
+  const deltaPending = nextPending - prevPending;
+  const deltaFailed = nextFailed - prevFailed;
+  if (deltaPending === 0 && deltaFailed === 0) return;
+
+  const existing = await ctx.db
+    .query("mailboxCounters")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", mailboxId))
+    .first();
+
+  if (existing) {
+    await ctx.db.patch(existing._id, {
+      outboundPending: Math.max(0, (existing.outboundPending ?? 0) + deltaPending),
+      outboundFailed: Math.max(0, (existing.outboundFailed ?? 0) + deltaFailed),
+      updatedAt: nowMs,
+    });
+    return;
+  }
+
+  // Bootstrap unread counters once if counter doc did not exist yet
+  const scanned = await scanBoundedUnreadCounts(ctx, mailboxId);
+  await ctx.db.insert("mailboxCounters", {
+    mailboxId,
+    domainId,
+    unreadInbox: Math.max(0, scanned.inbox),
+    unreadSpam: Math.max(0, scanned.spam),
+    outboundPending: Math.max(0, deltaPending),
+    outboundFailed: Math.max(0, deltaFailed),
+    updatedAt: nowMs,
+  });
+}
+
+/**
+ * Shared clamped O(1) delta helper for `userDraftCounters` (called ONLY on draft create/delete,
+ * NEVER on debounced draft autosave updates).
+ */
+export async function applyUserDraftCounterDelta(
+  ctx: MutationCtx,
+  ownerClerkId: string,
+  mailboxId: Id<"mailboxes">,
+  domainId: Id<"domains">,
+  delta: number,
+  nowMs: number = Date.now()
+): Promise<void> {
+  if (delta === 0) return;
+  const existing = await ctx.db
+    .query("userDraftCounters")
+    .withIndex("by_owner_mailbox", (q) =>
+      q.eq("ownerClerkId", ownerClerkId).eq("mailboxId", mailboxId)
+    )
+    .first();
+
+  if (existing) {
+    await ctx.db.patch(existing._id, {
+      count: Math.max(0, existing.count + delta),
+      updatedAt: nowMs,
+    });
+    return;
+  }
+
+  if (delta > 0) {
+    await ctx.db.insert("userDraftCounters", {
+      ownerClerkId,
+      mailboxId,
+      domainId,
+      count: delta,
+      updatedAt: nowMs,
+    });
+  }
+}
+
+/**
+ * Reads O(1) per-user draft count for a mailbox.
+ */
+export async function readUserDraftCount(
+  ctx: QueryCtx,
+  ownerClerkId: string,
+  mailboxId: Id<"mailboxes">
+): Promise<number> {
+  const row = await ctx.db
+    .query("userDraftCounters")
+    .withIndex("by_owner_mailbox", (q) =>
+      q.eq("ownerClerkId", ownerClerkId).eq("mailboxId", mailboxId)
+    )
+    .first();
+  return Math.max(0, row?.count ?? 0);
+}
+
+/**
+ * Reads single-mailbox unread counts and O(1) outbound queue counters from `mailboxCounters`
+ * with bounded index fallback only if counter row does not exist yet.
  */
 export async function readSingleMailboxUnreadCounts(
   ctx: QueryCtx,
@@ -490,6 +614,8 @@ export async function readSingleMailboxUnreadCounts(
   capped: boolean;
   inboxCapped: boolean;
   spamCapped: boolean;
+  outboundPending: number;
+  outboundFailed: number;
 }> {
   const counter = await ctx.db
     .query("mailboxCounters")
@@ -503,8 +629,15 @@ export async function readSingleMailboxUnreadCounts(
       capped: false,
       inboxCapped: false,
       spamCapped: false,
+      outboundPending: Math.max(0, counter.outboundPending ?? 0),
+      outboundFailed: Math.max(0, counter.outboundFailed ?? 0),
     };
   }
 
-  return await scanBoundedUnreadCounts(ctx, mailboxId);
+  const scanned = await scanBoundedUnreadCounts(ctx, mailboxId);
+  return {
+    ...scanned,
+    outboundPending: 0,
+    outboundFailed: 0,
+  };
 }

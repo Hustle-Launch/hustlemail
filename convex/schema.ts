@@ -355,17 +355,72 @@ export default defineSchema({
       filterFields: ["mailboxId", "isArchived", "isSpam", "isTrashed"],
     }),
 
-  /** Lightweight O(1) unread counters per mailbox. */
+  /** Lightweight O(1) unread & outbound queue counters per mailbox. */
   mailboxCounters: defineTable({
     mailboxId: v.id("mailboxes"),
     domainId: v.id("domains"),
     unreadInbox: v.number(),
     unreadSpam: v.number(),
+    outboundPending: v.optional(v.number()),
+    outboundFailed: v.optional(v.number()),
     updatedAt: v.number(),
     backfillPending: v.optional(v.boolean()),
   })
     .index("by_mailbox", ["mailboxId"])
     .index("by_domain", ["domainId"]),
+
+  /** Lightweight O(1) per-user draft count per mailbox (patched ONLY on draft create/delete). */
+  userDraftCounters: defineTable({
+    ownerClerkId: v.string(),
+    mailboxId: v.id("mailboxes"),
+    domainId: v.id("domains"),
+    count: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_owner_mailbox", ["ownerClerkId", "mailboxId"])
+    .index("by_owner", ["ownerClerkId"])
+    .index("by_domain", ["domainId"])
+    .index("by_mailbox", ["mailboxId"]),
+
+  /** Private per-user auto-saved compose drafts (BCC is never persisted). */
+  drafts: defineTable({
+    domainId: v.id("domains"),
+    mailboxId: v.id("mailboxes"),
+    ownerClerkId: v.string(),
+    composeKey: v.string(),
+    mode: v.union(
+      v.literal("new"),
+      v.literal("reply"),
+      v.literal("replyAll"),
+      v.literal("forward")
+    ),
+    sourceMessageId: v.optional(v.id("messages")),
+    inReplyTo: v.optional(v.string()),
+    references: v.optional(v.array(v.string())),
+    to: v.string(),
+    cc: v.string(),
+    subject: v.string(),
+    bodyHtml: v.string(),
+    bodyText: v.string(),
+    snippet: v.string(),
+    attachments: v.array(
+      v.object({
+        storageId: v.id("_storage"),
+        filename: v.string(),
+        contentType: v.string(),
+        size: v.number(),
+      })
+    ),
+    revision: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_owner_mailbox_updated", ["ownerClerkId", "mailboxId", "updatedAt"])
+    .index("by_owner_updated", ["ownerClerkId", "updatedAt"])
+    .index("by_owner_mailbox_key", ["ownerClerkId", "mailboxId", "composeKey"])
+    .index("by_domain", ["domainId", "updatedAt"])
+    .index("by_mailbox", ["mailboxId", "updatedAt"])
+    .index("by_updated_at", ["updatedAt"]),
 
   /** Lightweight UTC daily rollups at domain grain (<= 7 docs per weekly query). */
   domainDailyStats: defineTable({
@@ -407,11 +462,19 @@ export default defineSchema({
     evaluatedAt: v.number(),
   }).index("by_message", ["messageId"]),
 
-  /** Outbound email queue for sending. */
+  /** Outbound email queue with bounded exponential-backoff retry & idempotency. */
   outboundQueue: defineTable({
     domainId: v.id("domains"),
     mailboxId: v.id("mailboxes"),
     userId: v.id("users"),
+    createdByClerkId: v.optional(v.string()),
+    idempotencyKey: v.optional(v.string()),
+    composeKey: v.optional(v.string()),
+    payloadHash: v.optional(v.string()),
+    fromAddress: v.optional(v.string()),
+    replyToAddress: v.optional(v.string()),
+    inReplyTo: v.optional(v.string()),
+    references: v.optional(v.array(v.string())),
     to: v.array(v.string()),
     cc: v.optional(v.array(v.string())),
     bcc: v.optional(v.array(v.string())),
@@ -423,23 +486,47 @@ export default defineSchema({
         filename: v.string(),
         contentType: v.string(),
         storageId: v.id("_storage"),
+        size: v.optional(v.number()),
       })
     ),
     status: v.union(
       v.literal("pending"),
+      v.literal("queued"),
       v.literal("sending"),
+      v.literal("retrying"),
       v.literal("sent"),
-      v.literal("failed")
+      v.literal("failed"),
+      v.literal("cancelled")
     ),
+    attemptCount: v.optional(v.number()),
+    maxAttempts: v.optional(v.number()),
+    totalAttempts: v.optional(v.number()),
+    manualRetryCount: v.optional(v.number()),
+    firstAttemptAt: v.optional(v.number()),
+    deliveryUncertain: v.optional(v.boolean()),
+    nextAttemptAt: v.optional(v.number()),
+    lastAttemptAt: v.optional(v.number()),
+    lastErrorCode: v.optional(v.string()),
+    lastErrorRetryable: v.optional(v.boolean()),
+    lockToken: v.optional(v.string()),
+    lockExpiresAt: v.optional(v.number()),
     resendId: v.optional(v.string()),
+    sentMessageId: v.optional(v.id("messages")),
     error: v.optional(v.string()),
     scheduledFor: v.optional(v.number()),
     createdAt: v.number(),
+    updatedAt: v.optional(v.number()),
     sentAt: v.optional(v.number()),
   })
     .index("by_status", ["status", "createdAt"])
     .index("by_domain", ["domainId", "createdAt"])
-    .index("by_mailbox", ["mailboxId", "createdAt"]),
+    .index("by_mailbox", ["mailboxId", "createdAt"])
+    .index("by_mailbox_idempotency_key", ["mailboxId", "idempotencyKey"])
+    .index("by_mailbox_compose_key", ["mailboxId", "composeKey"])
+    .index("by_mailbox_status", ["mailboxId", "status", "updatedAt"])
+    .index("by_status_next_attempt", ["status", "nextAttemptAt"])
+    .index("by_status_lock_expires", ["status", "lockExpiresAt"])
+    .index("by_status_updated", ["status", "updatedAt"]),
 
   /** Activity log for audit trails. */
   activityLog: defineTable({
@@ -500,18 +587,27 @@ export default defineSchema({
     domainId: v.id("domains"),
     mailboxId: v.id("mailboxes"),
     messageId: v.optional(v.id("messages")),
+    draftId: v.optional(v.id("drafts")),
+    outboundId: v.optional(v.id("outboundQueue")),
     storageId: v.id("_storage"),
     uploadedByClerkId: v.optional(v.string()),
     direction: v.union(v.literal("inbound"), v.literal("outbound")),
     filename: v.string(),
     contentType: v.string(),
     size: v.number(),
-    status: v.union(v.literal("pending"), v.literal("attached")),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("draft"),
+      v.literal("queued"),
+      v.literal("attached")
+    ),
     createdAt: v.number(),
     expiresAt: v.optional(v.number()),
   })
     .index("by_storage_id", ["storageId"])
     .index("by_message", ["messageId"])
+    .index("by_draft", ["draftId"])
+    .index("by_outbound", ["outboundId"])
     .index("by_domain", ["domainId", "createdAt"])
     .index("by_mailbox_status", ["mailboxId", "status", "createdAt"])
     .index("by_status_expires", ["status", "expiresAt"]),

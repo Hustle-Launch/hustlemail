@@ -17,6 +17,7 @@ import type {
   MailAddress,
   MessageFullItem,
   MessageSummaryItem,
+  OutboundQueueStatus,
 } from "@/lib/convex-api";
 import {
   MAX_ATTACHMENT_FILENAME_CHARS,
@@ -1353,6 +1354,76 @@ export function getDeliveryStatusMeta(
   }
 }
 
+export interface OutboundQueueStatusMeta {
+  status: OutboundQueueStatus;
+  label: string;
+  shortLabel: string;
+  badgeClassName: string;
+  description: string;
+}
+
+/**
+ * Returns accessible AA dark-surface badge styling & copy for outbound retry queue states.
+ */
+export function getOutboundQueueStatusMeta(
+  status: OutboundQueueStatus
+): OutboundQueueStatusMeta {
+  switch (status) {
+    case "sending":
+      return {
+        status: "sending",
+        label: "Sending",
+        shortLabel: "Sending…",
+        badgeClassName: "bg-blue-500/15 text-blue-200 border-blue-500/40",
+        description: "Submitting to the outbound email provider.",
+      };
+    case "retrying":
+      return {
+        status: "retrying",
+        label: "Retrying",
+        shortLabel: "Retrying",
+        badgeClassName: "bg-amber-500/15 text-amber-200 border-amber-500/40",
+        description:
+          "Temporary provider failure. Retrying automatically with backoff.",
+      };
+    case "failed":
+      return {
+        status: "failed",
+        label: "Failed",
+        shortLabel: "Failed",
+        badgeClassName: "bg-red-500/15 text-red-200 border-red-500/40",
+        description: "Delivery could not be completed. Review error or retry.",
+      };
+    case "sent":
+      return {
+        status: "sent",
+        label: "Sent",
+        shortLabel: "Sent",
+        badgeClassName:
+          "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+        description: "Accepted by the outbound email provider.",
+      };
+    case "cancelled":
+      return {
+        status: "cancelled",
+        label: "Dismissed",
+        shortLabel: "Dismissed",
+        badgeClassName: "bg-muted/60 text-muted-foreground border-border",
+        description: "Failed delivery dismissed.",
+      };
+    case "queued":
+    case "pending":
+    default:
+      return {
+        status: "queued",
+        label: "Queued",
+        shortLabel: "Queued",
+        badgeClassName: "bg-indigo-500/15 text-indigo-200 border-indigo-500/40",
+        description: "Queued for outbound delivery.",
+      };
+  }
+}
+
 export interface FormattedSendApiError {
   message: string;
   upgradeUrl?: string;
@@ -1436,6 +1507,20 @@ export function formatMailSendApiError(
     return {
       message:
         "Message and attachments are too large for delivery. Keep files under 5 MB each and 10 MB total.",
+    };
+  }
+  if (status === 409) {
+    return {
+      message:
+        serverError ||
+        "This message send state has already changed. Refresh Sent to verify before trying again.",
+    };
+  }
+  if (status === 429) {
+    return {
+      message:
+        serverError ||
+        "Too many queued sends right now. Wait a moment and try again.",
     };
   }
   if (status === 400) {

@@ -30,11 +30,14 @@ import {
   normalizeConvexSiteUrl,
 } from "@/lib/convex-url";
 import {
+  outboundEnqueueRef,
   queriesGetWritableMailboxForSendRef,
+  type EnqueueOutboundResult,
   type WritableMailboxForSendResult,
 } from "@/lib/convex-api";
 import {
   resolveSentReceiptSecret,
+  signOutboundEnqueueToken,
   signSentDeliveryReceipt,
 } from "@/lib/sent-receipt";
 
@@ -44,6 +47,8 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const HEADER_MESSAGE_ID_RE = /^[\x21-\x7e]{1,998}$/;
 const PROVIDER_MSG_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 const STORAGE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9._:-]{8,128}$/;
+const COMPOSE_KEY_RE = /^[a-zA-Z0-9._:-]{1,160}$/;
 const RESEND_TAG_VAL_RE = /^[a-zA-Z0-9_-]{1,256}$/;
 const BASE64_BODY_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -122,11 +127,32 @@ export interface SendHandlerDeps {
   >;
   sendEmail?: (
     apiKey: string,
-    payload: SendPayload
+    payload: SendPayload,
+    options?: { idempotencyKey?: string }
   ) => Promise<{
     data?: { id?: string } | null;
     error?: { message?: string } | null;
   }>;
+  enqueueOutbound?: (args: {
+    token: string | null;
+    payload: {
+      mailboxId: string;
+      idempotencyKey: string;
+      fromAddress: string;
+      to: string[];
+      cc?: string[];
+      bcc?: string[];
+      subject: string;
+      bodyText?: string;
+      bodyHtml?: string;
+      inReplyTo?: string;
+      references?: string[];
+      attachmentStorageIds?: string[];
+      draftId?: string;
+      composeKey?: string;
+      enqueueToken: string;
+    };
+  }) => Promise<EnqueueOutboundResult>;
 }
 
 function normalizeEmailList(input: unknown): string[] | null {
@@ -179,8 +205,18 @@ function isClerkTestMode(env: Record<string, string | undefined>): boolean {
   return pk.startsWith("pk_test_") || sk.startsWith("sk_test_");
 }
 
-async function defaultSendEmail(apiKey: string, payload: SendPayload) {
+async function defaultSendEmail(
+  apiKey: string,
+  payload: SendPayload,
+  options?: { idempotencyKey?: string }
+) {
   const resend = new Resend(apiKey);
+  if (options?.idempotencyKey) {
+    return await resend.emails.send(
+      payload as Parameters<Resend["emails"]["send"]>[0],
+      { idempotencyKey: options.idempotencyKey }
+    );
+  }
   return await resend.emails.send(
     payload as Parameters<Resend["emails"]["send"]>[0]
   );
@@ -627,6 +663,89 @@ export async function handleSendPost(
     );
   }
 
+  let deliveryMode: "direct" | "queued" = "direct";
+  if (body.deliveryMode !== undefined && body.deliveryMode !== null) {
+    if (body.deliveryMode !== "direct" && body.deliveryMode !== "queued") {
+      return NextResponse.json(
+        { error: "Invalid deliveryMode" },
+        { status: 400, headers: PRIVATE_HEADERS }
+      );
+    }
+    deliveryMode = body.deliveryMode;
+  }
+
+  let cleanIdempotencyKey: string | undefined;
+  if (
+    body.idempotencyKey !== undefined &&
+    body.idempotencyKey !== null &&
+    body.idempotencyKey !== ""
+  ) {
+    if (
+      typeof body.idempotencyKey !== "string" ||
+      !IDEMPOTENCY_KEY_RE.test(body.idempotencyKey.trim())
+    ) {
+      return NextResponse.json(
+        { error: "Invalid idempotencyKey" },
+        { status: 400, headers: PRIVATE_HEADERS }
+      );
+    }
+    cleanIdempotencyKey = body.idempotencyKey.trim();
+  }
+
+  let cleanDraftId: string | undefined;
+  if (
+    body.draftId !== undefined &&
+    body.draftId !== null &&
+    body.draftId !== ""
+  ) {
+    if (
+      typeof body.draftId !== "string" ||
+      !STORAGE_ID_RE.test(body.draftId.trim())
+    ) {
+      return NextResponse.json(
+        { error: "Invalid draftId" },
+        { status: 400, headers: PRIVATE_HEADERS }
+      );
+    }
+    cleanDraftId = body.draftId.trim();
+  }
+
+  let cleanComposeKey: string | undefined;
+  if (
+    body.composeKey !== undefined &&
+    body.composeKey !== null &&
+    body.composeKey !== ""
+  ) {
+    if (
+      typeof body.composeKey !== "string" ||
+      !COMPOSE_KEY_RE.test(body.composeKey.trim())
+    ) {
+      return NextResponse.json(
+        { error: "Invalid composeKey" },
+        { status: 400, headers: PRIVATE_HEADERS }
+      );
+    }
+    cleanComposeKey = body.composeKey.trim();
+  }
+
+  if (deliveryMode === "queued") {
+    if (!cleanIdempotencyKey) {
+      return NextResponse.json(
+        { error: "A valid idempotencyKey is required for queued sending" },
+        { status: 400, headers: PRIVATE_HEADERS }
+      );
+    }
+    if (attachmentItems.some((item) => item.kind === "inline")) {
+      return NextResponse.json(
+        {
+          error:
+            "Queued email sending requires uploaded storage attachments (inline base64 is not supported)",
+        },
+        { status: 400, headers: PRIVATE_HEADERS }
+      );
+    }
+  }
+
   // 4. Server-side Convex mailbox RBAC + workspace suppression check in a SINGLE Convex query
   let token: string | null = null;
   if (getToken) {
@@ -776,6 +895,162 @@ export async function handleSendPost(
     );
   }
 
+  const senderDomain =
+    env.HUSTLEMAIL_DOMAIN?.trim() ||
+    env.hustlemail_DOMAIN?.trim() ||
+    "mail.hustlelaunch.com";
+  const fromAddress = `HustleMail <noreply@${senderDomain}>`;
+
+  // 6b. Queued delivery mode: mint short-lived (5m) server-to-server HMAC enqueue token
+  //     and atomically enqueue into Convex outboundQueue (returns 202; NEVER exposes token).
+  if (deliveryMode === "queued" && cleanIdempotencyKey) {
+    const storageIds = attachmentItems
+      .filter((item): item is PendingStorageRefItem => item.kind === "storage")
+      .map((item) => item.storageId);
+
+    const enqueueToken = await signOutboundEnqueueToken({
+      secret: receiptSecret,
+      nowMs: deps.nowMs ? deps.nowMs() : undefined,
+      payload: {
+        userId,
+        mailboxId,
+        idempotencyKey: cleanIdempotencyKey,
+        fromAddress,
+        to,
+        cc,
+        bcc,
+        subject,
+        bodyText: text,
+        bodyHtml: html,
+        inReplyTo: cleanInReplyTo ?? null,
+        references: cleanReferences,
+        attachmentStorageIds: storageIds,
+        draftId: cleanDraftId ?? null,
+        composeKey: cleanComposeKey ?? null,
+      },
+    });
+
+    const enqueueFn =
+      deps.enqueueOutbound ??
+      (async ({
+        token: convexToken,
+        payload,
+      }: {
+        token: string | null;
+        payload: {
+          mailboxId: string;
+          idempotencyKey: string;
+          fromAddress: string;
+          to: string[];
+          cc?: string[];
+          bcc?: string[];
+          subject: string;
+          bodyText?: string;
+          bodyHtml?: string;
+          inReplyTo?: string;
+          references?: string[];
+          attachmentStorageIds?: string[];
+          draftId?: string;
+          composeKey?: string;
+          enqueueToken: string;
+        };
+      }): Promise<EnqueueOutboundResult> => {
+        const convexUrl = normalizeConvexDeploymentUrl(
+          env.NEXT_PUBLIC_CONVEX_URL
+        );
+        if (!convexUrl || !convexToken) {
+          throw new Error("Queue service unavailable");
+        }
+        const client = new ConvexHttpClient(convexUrl);
+        client.setAuth(convexToken);
+        return await client.mutation(outboundEnqueueRef, payload);
+      });
+
+    try {
+      const queued = await enqueueFn({
+        token,
+        payload: {
+          mailboxId,
+          idempotencyKey: cleanIdempotencyKey,
+          fromAddress,
+          to,
+          cc: cc.length > 0 ? cc : undefined,
+          bcc: bcc.length > 0 ? bcc : undefined,
+          subject,
+          bodyText: text,
+          bodyHtml: html,
+          inReplyTo: cleanInReplyTo,
+          references: cleanReferences,
+          attachmentStorageIds: storageIds.length > 0 ? storageIds : undefined,
+          draftId: cleanDraftId,
+          composeKey: cleanComposeKey,
+          enqueueToken,
+        },
+      });
+
+      return NextResponse.json(
+        {
+          success: true,
+          queued: true,
+          queueId: queued.queueId,
+          status: queued.status,
+          idempotencyKey: queued.idempotencyKey,
+          deduplicated: queued.deduplicated,
+        },
+        { status: 202, headers: PRIVATE_HEADERS }
+      );
+    } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : "";
+      if (/Conflict: Idempotency key already used/i.test(rawMsg)) {
+        return NextResponse.json(
+          {
+            error:
+              "Idempotency key was already used for a different message payload",
+          },
+          { status: 409, headers: PRIVATE_HEADERS }
+        );
+      }
+      if (/Outbound queue is full/i.test(rawMsg)) {
+        return NextResponse.json(
+          {
+            error:
+              "Outbound send queue is full for this mailbox. Wait for pending messages to complete.",
+          },
+          { status: 429, headers: PRIVATE_HEADERS }
+        );
+      }
+      if (/Cannot send to suppressed recipient/i.test(rawMsg)) {
+        return NextResponse.json(
+          { error: "Cannot send to one or more suppressed recipients" },
+          { status: 422, headers: PRIVATE_HEADERS }
+        );
+      }
+      if (
+        /missing or expired|Invalid or already-attached file reference/i.test(
+          rawMsg
+        )
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "One or more uploaded attachments are missing or expired. Please re-attach and try again.",
+          },
+          { status: 404, headers: PRIVATE_HEADERS }
+        );
+      }
+      if (/Queue service unavailable/i.test(rawMsg)) {
+        return NextResponse.json(
+          { error: "Outbound queue service unavailable" },
+          { status: 503, headers: PRIVATE_HEADERS }
+        );
+      }
+      return NextResponse.json(
+        { error: "Could not queue outbound email right now. Please try again." },
+        { status: 502, headers: PRIVATE_HEADERS }
+      );
+    }
+  }
+
   // 7. Hydrate Convex File Storage pending attachments with bounded concurrency (2)
   const storageItems = attachmentItems.filter(
     (item): item is PendingStorageRefItem => item.kind === "storage"
@@ -911,12 +1186,6 @@ export async function handleSendPost(
 
   // 8. Lock `from` to server-configured sender domain, attach HustleMail Resend tags,
   // forward validated threading headers, send via Resend, and mint HMAC deliveryReceipt.
-  const senderDomain =
-    env.HUSTLEMAIL_DOMAIN?.trim() ||
-    env.hustlemail_DOMAIN?.trim() ||
-    "mail.hustlelaunch.com";
-  const fromAddress = `HustleMail <noreply@${senderDomain}>`;
-
   const outboundHeaders: Record<string, string> = {};
   if (cleanInReplyTo) {
     outboundHeaders["In-Reply-To"] = cleanInReplyTo;
@@ -939,20 +1208,29 @@ export async function handleSendPost(
 
   try {
     const sendEmailFn = deps.sendEmail ?? defaultSendEmail;
-    const { data, error } = await sendEmailFn(resendApiKey, {
-      from: fromAddress,
-      to,
-      cc: cc.length > 0 ? cc : undefined,
-      bcc: bcc.length > 0 ? bcc : undefined,
-      subject,
-      text,
-      html,
-      replyTo,
-      headers:
-        Object.keys(outboundHeaders).length > 0 ? outboundHeaders : undefined,
-      tags: outboundTags,
-      attachments: parsedAttachments,
-    });
+    const directIdempotencyHeader = cleanIdempotencyKey
+      ? `hustlemail:${mailboxId}:${cleanIdempotencyKey}`.slice(0, 256)
+      : undefined;
+    const { data, error } = await sendEmailFn(
+      resendApiKey,
+      {
+        from: fromAddress,
+        to,
+        cc: cc.length > 0 ? cc : undefined,
+        bcc: bcc.length > 0 ? bcc : undefined,
+        subject,
+        text,
+        html,
+        replyTo,
+        headers:
+          Object.keys(outboundHeaders).length > 0 ? outboundHeaders : undefined,
+        tags: outboundTags,
+        attachments: parsedAttachments,
+      },
+      directIdempotencyHeader
+        ? { idempotencyKey: directIdempotencyHeader }
+        : undefined
+    );
 
     if (error) {
       return NextResponse.json(

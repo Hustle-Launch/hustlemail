@@ -35,6 +35,7 @@ import {
 import {
   readDomainAnalytics,
   readMailboxWeeklyTotal,
+  readUserDraftCount,
 } from "./stats";
 import { enrichOwnedDomains } from "./domains";
 import { isDomainDkimVerified } from "./dkim_shared";
@@ -491,14 +492,31 @@ export async function getUnreadCountsHandler(
     capped: false,
     inboxCapped: false,
     spamCapped: false,
+    draftCount: 0,
+    outboundPending: 0,
+    outboundFailed: 0,
   };
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) return empty;
 
-  const allowed = await hasMailboxAccess(ctx, identity.subject, args.mailboxId);
-  if (!allowed) return empty;
+  const access = await resolveMailboxAccess(
+    ctx,
+    identity.subject,
+    args.mailboxId
+  );
+  if (!access.allowed || !access.role || !access.mailbox) return empty;
 
-  return await countMailboxUnread(ctx, args.mailboxId);
+  const [counts, draftCount] = await Promise.all([
+    countMailboxUnread(ctx, args.mailboxId),
+    access.role !== "readonly" && access.mailbox.type !== "alias"
+      ? readUserDraftCount(ctx, identity.subject, args.mailboxId)
+      : Promise.resolve(0),
+  ]);
+
+  return {
+    ...counts,
+    draftCount,
+  };
 }
 
 export async function searchMessagesHandler(

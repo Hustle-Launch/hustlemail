@@ -51,6 +51,7 @@ import {
   useMailWorkspace,
 } from "@/components/mail/mail-workspace-provider";
 import { MessageList } from "@/components/mail/message-list";
+import { OutboundQueuePanel } from "@/components/mail/outbound-queue-panel";
 import {
   mutationsArchiveMessageRef,
   mutationsDeleteMessageRef,
@@ -60,12 +61,19 @@ import {
   mutationsToggleStarRef,
   mutationsTrashMessageRef,
   mutationsUnarchiveMessageRef,
+  outboundCancelFailedRef,
+  outboundListByMailboxRef,
   queriesListMessagesRef,
   type MailFolder,
   type MessageSummaryItem,
 } from "@/lib/convex-api";
 import { formatConvexError } from "@/lib/domains";
-import { buildMailRouteHref, getMailboxEmailAddress } from "@/lib/mail";
+import {
+  buildMailRouteHref,
+  formatMailSendApiError,
+  getMailboxEmailAddress,
+  type FormattedSendApiError,
+} from "@/lib/mail";
 
 type InboxClientFilter = "all" | "unread" | "starred" | "attachments";
 
@@ -149,8 +157,14 @@ function MailFolderLiveInner({
   );
   const [limit, setLimit] = useState(50);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [queueActionError, setQueueActionError] =
+    useState<FormattedSendApiError | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const busyIdsRef = useRef<Set<string>>(new Set());
+  const prevQueueMapRef = useRef<
+    Map<string, { status: string; subject: string }>
+  >(new Map());
+  const dismissedQueueIdsRef = useRef<Set<string>>(new Set());
 
   // Permanent delete dialog state (Trash folder, mounted outside DropdownMenu)
   const [deletingMessage, setDeletingMessage] =
@@ -162,9 +176,12 @@ function MailFolderLiveInner({
   // Reset transient folder state cleanly when switching mailboxes
   useEffect(() => {
     setActionError(null);
+    setQueueActionError(null);
     setDeletingMessage(null);
     setDeleteError(null);
     setLimit(50);
+    prevQueueMapRef.current.clear();
+    dismissedQueueIdsRef.current.clear();
   }, [selectedMailboxId]);
 
   const queryFolder: MailFolder =
@@ -177,6 +194,55 @@ function MailFolderLiveInner({
       : "skip"
   );
 
+  // Subscribe to outbound retry queue STRICTLY on `/mail/sent` (zero fan-out on other routes!)
+  const outboundQueueItems = useQuery(
+    outboundListByMailboxRef,
+    folder === "sent" && isAuthenticated && selectedMailboxId
+      ? { mailboxId: selectedMailboxId }
+      : "skip"
+  );
+
+  // Announce discrete outbound queue transitions (Retrying, Failed, Sent) via polite live region
+  useEffect(() => {
+    if (folder !== "sent" || outboundQueueItems === undefined) return;
+    const prev = prevQueueMapRef.current;
+    const next = new Map<string, { status: string; subject: string }>();
+    for (const item of outboundQueueItems) {
+      next.set(item._id, {
+        status: item.status,
+        subject: item.subject || "(no subject)",
+      });
+      const before = prev.get(item._id);
+      if (before && before.status !== item.status) {
+        if (item.status === "retrying") {
+          setStatusAnnouncement(
+            `Temporary delivery error for "${item.subject || "(no subject)"}". Retrying automatically.`
+          );
+        } else if (item.status === "failed") {
+          setStatusAnnouncement(
+            `Delivery failed for "${item.subject || "(no subject)"}".`
+          );
+        }
+      }
+    }
+    // Any previously active item that vanished without explicit Dismiss completed into Sent
+    for (const [id, old] of prev.entries()) {
+      if (!next.has(id) && !dismissedQueueIdsRef.current.has(id)) {
+        if (
+          old.status === "queued" ||
+          old.status === "sending" ||
+          old.status === "retrying"
+        ) {
+          setStatusAnnouncement(`Sent "${old.subject}".`);
+        }
+      }
+      if (!next.has(id)) {
+        dismissedQueueIdsRef.current.delete(id);
+      }
+    }
+    prevQueueMapRef.current = next;
+  }, [folder, outboundQueueItems]);
+
   const markAsReadMutation = useMutation(mutationsMarkAsReadRef);
   const toggleStarMutation = useMutation(mutationsToggleStarRef);
   const archiveMutation = useMutation(mutationsArchiveMessageRef);
@@ -185,6 +251,72 @@ function MailFolderLiveInner({
   const restoreMutation = useMutation(mutationsRestoreMessageRef);
   const deleteMutation = useMutation(mutationsDeleteMessageRef);
   const markAsSpamMutation = useMutation(mutationsMarkAsSpamRef);
+  const cancelFailedOutboundMutation = useMutation(outboundCancelFailedRef);
+
+  const handleRetryOutbound = useCallback(
+    async (queueId: string) => {
+      setQueueActionError(null);
+      let res: Response;
+      try {
+        res = await fetch("/api/send/retry", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ queueId }),
+        });
+      } catch {
+        setQueueActionError({
+          message:
+            "Network error while scheduling retry. Check your connection and try again.",
+        });
+        return;
+      }
+
+      let parsedBody: {
+        error?: unknown;
+        upgradeUrl?: unknown;
+        suppressedRecipients?: unknown;
+      } | null = null;
+      try {
+        const raw = await res.text();
+        if (raw) parsedBody = JSON.parse(raw);
+      } catch {
+        parsedBody = null;
+      }
+
+      if (!res.ok) {
+        setQueueActionError(
+          formatMailSendApiError(res.status, parsedBody, {
+            isDomainOwner: selectedMailbox?.role === "owner",
+            domainId: selectedMailbox?.domain._id ?? null,
+          })
+        );
+        return;
+      }
+
+      setStatusAnnouncement("Message re-queued for delivery.");
+    },
+    [selectedMailbox]
+  );
+
+  const handleDismissOutbound = useCallback(
+    async (queueId: string) => {
+      setQueueActionError(null);
+      dismissedQueueIdsRef.current.add(queueId);
+      try {
+        await cancelFailedOutboundMutation({ queueId });
+        setStatusAnnouncement("Dismissed failed outbound message.");
+      } catch (err: unknown) {
+        dismissedQueueIdsRef.current.delete(queueId);
+        throw new Error(
+          formatConvexError(
+            err,
+            "Could not dismiss this failed message. Please try again."
+          )
+        );
+      }
+    },
+    [cancelFailedOutboundMutation]
+  );
 
   const visibleMessages = useMemo(() => {
     const list = messages ?? [];
@@ -579,11 +711,24 @@ function MailFolderLiveInner({
         </div>
       )}
 
-      {/* Message list */}
+      {/* Message list (+ Outbound Delivery Queue on /mail/sent) */}
       <ScrollArea className="flex-1">
+        {folder === "sent" && (outboundQueueItems?.length ?? 0) > 0 && (
+          <OutboundQueuePanel
+            items={outboundQueueItems ?? []}
+            canMutate={canMutate}
+            onRetry={handleRetryOutbound}
+            onDismiss={handleDismissOutbound}
+            actionError={queueActionError}
+            onClearError={() => setQueueActionError(null)}
+          />
+        )}
+
         {messages === undefined ? (
           <MailFolderLoadingSkeleton label={`Loading ${meta.title.toLowerCase()}…`} />
-        ) : (
+        ) : folder === "sent" &&
+          visibleMessages.length === 0 &&
+          (outboundQueueItems?.length ?? 0) > 0 ? null : (
           <>
             <MessageList
               messages={visibleMessages}

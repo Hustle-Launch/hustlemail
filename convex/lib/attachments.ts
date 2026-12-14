@@ -809,12 +809,16 @@ export async function registerPendingAttachmentHandler(
 
 /**
  * Pure testable handler for `attachments:deletePendingAttachment`.
- * Deletes a user's own pending compose attachment and its unreferenced `_storage` blob.
+ * Deletes a user's own pending OR draft compose attachment and its unreferenced `_storage` blob.
+ * When detaching from a saved draft, verifies live member RBAC & draft ownership, removes the
+ * `storageId` from the draft's attachments, bumps `revision`, and returns `draftRevision` so the
+ * client autosave coordinator stays in sync without spurious self-conflicts.
  */
 export async function deletePendingAttachmentHandler(
   ctx: MutationCtx,
-  args: { storageId: Id<"_storage"> }
-): Promise<{ success: true }> {
+  args: { storageId: Id<"_storage"> },
+  nowMs: number = Date.now()
+): Promise<{ success: true; draftRevision?: number }> {
   const identity = await requireIdentity(ctx);
 
   const row = await ctx.db
@@ -824,16 +828,52 @@ export async function deletePendingAttachmentHandler(
 
   if (
     !row ||
-    row.status !== "pending" ||
+    (row.status !== "pending" && row.status !== "draft") ||
     row.direction !== "outbound" ||
     row.uploadedByClerkId !== identity.subject
   ) {
     throw new Error("Unauthorized: Pending attachment not found or access denied");
   }
 
+  let draftRevision: number | undefined;
+  if (row.status === "draft") {
+    const access = await resolveMailboxAccess(
+      ctx,
+      identity.subject,
+      row.mailboxId,
+      "member"
+    );
+    if (!access.allowed || !access.mailbox || access.mailbox.type === "alias") {
+      throw new Error("Unauthorized: Pending attachment not found or access denied");
+    }
+
+    if (row.draftId) {
+      const draft = await ctx.db.get(row.draftId);
+      if (draft) {
+        if (draft.ownerClerkId !== identity.subject) {
+          throw new Error(
+            "Unauthorized: Pending attachment not found or access denied"
+          );
+        }
+        const filtered = draft.attachments.filter(
+          (att) => att.storageId !== row.storageId
+        );
+        const nextRevision = draft.revision + 1;
+        await ctx.db.patch(draft._id, {
+          attachments: filtered,
+          revision: nextRevision,
+          updatedAt: nowMs,
+        });
+        draftRevision = nextRevision;
+      }
+    }
+  }
+
   await ctx.db.delete(row._id);
   await deleteStorageBlobIfUnreferenced(ctx, row.storageId);
-  return { success: true };
+  return draftRevision !== undefined
+    ? { success: true, draftRevision }
+    : { success: true };
 }
 
 /**
@@ -1027,7 +1067,7 @@ export async function claimPendingAttachmentForSendHandler(
 
   if (
     !row ||
-    row.status !== "pending" ||
+    (row.status !== "pending" && row.status !== "draft") ||
     row.direction !== "outbound" ||
     row.mailboxId !== normalizedMailboxId ||
     row.domainId !== access.domain._id ||
@@ -1036,17 +1076,23 @@ export async function claimPendingAttachmentForSendHandler(
     return null;
   }
 
-  if (typeof row.expiresAt === "number" && row.expiresAt <= nowMs) {
+  if (
+    row.status === "pending" &&
+    typeof row.expiresAt === "number" &&
+    row.expiresAt <= nowMs
+  ) {
     return null;
   }
 
-  // Extend expiresAt to safely outlive the 10-minute deliveryReceipt TTL + retries
-  const extendedExpiry = Math.max(
-    row.expiresAt ?? 0,
-    nowMs + CLAIM_PENDING_EXTEND_MS
-  );
-  if (extendedExpiry !== row.expiresAt) {
-    await ctx.db.patch(row._id, { expiresAt: extendedExpiry });
+  // Extend expiresAt on pending rows to safely outlive the 10-minute deliveryReceipt TTL + retries
+  if (row.status === "pending") {
+    const extendedExpiry = Math.max(
+      row.expiresAt ?? 0,
+      nowMs + CLAIM_PENDING_EXTEND_MS
+    );
+    if (extendedExpiry !== row.expiresAt) {
+      await ctx.db.patch(row._id, { expiresAt: extendedExpiry });
+    }
   }
 
   return {

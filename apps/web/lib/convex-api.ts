@@ -191,6 +191,149 @@ export interface UnreadCountsResult {
   capped: boolean;
   inboxCapped?: boolean;
   spamCapped?: boolean;
+  draftCount?: number;
+  outboundPending?: number;
+  outboundFailed?: number;
+}
+
+export type DraftComposeMode = "new" | "reply" | "replyAll" | "forward";
+
+export interface DraftAttachmentItem {
+  storageId: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  missing?: boolean;
+}
+
+export interface DraftSummaryItem {
+  _id: string;
+  domainId: string;
+  mailboxId: string;
+  composeKey: string;
+  mode: DraftComposeMode;
+  sourceMessageId?: string;
+  to: string;
+  cc: string;
+  subject: string;
+  snippet: string;
+  attachmentCount: number;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DraftDetailItem {
+  _id: string;
+  domainId: string;
+  mailboxId: string;
+  composeKey: string;
+  mode: DraftComposeMode;
+  sourceMessageId?: string;
+  inReplyTo?: string;
+  references?: string[];
+  to: string;
+  cc: string;
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  snippet: string;
+  attachments: DraftAttachmentItem[];
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type SaveDraftResult =
+  | {
+      status: "saved";
+      draftId: string;
+      revision: number;
+      updatedAt: number;
+      droppedStorageIds: string[];
+    }
+  | {
+      status: "conflict";
+      draftId: string;
+      revision: number;
+      updatedAt: number;
+      serverDraft: DraftDetailItem;
+    }
+  | {
+      status: "deleted";
+    };
+
+export type OutboundQueueStatus =
+  | "pending"
+  | "queued"
+  | "sending"
+  | "retrying"
+  | "sent"
+  | "failed"
+  | "cancelled";
+
+export interface OutboundQueueSummaryItem {
+  _id: string;
+  domainId: string;
+  mailboxId: string;
+  to: string[];
+  cc: string[];
+  bccCount: number;
+  subject: string;
+  status: OutboundQueueStatus;
+  attemptCount: number;
+  maxAttempts: number;
+  totalAttempts: number;
+  manualRetryCount: number;
+  nextAttemptAt?: number;
+  lastAttemptAt?: number;
+  firstAttemptAt?: number;
+  deliveryUncertain: boolean;
+  isUncertainExpired: boolean;
+  error?: string;
+  lastErrorCode?: string;
+  lastErrorRetryable?: boolean;
+  attachmentCount: number;
+  createdAt: number;
+  updatedAt: number;
+  sentAt?: number;
+  sentMessageId?: string;
+  isSender: boolean;
+  canRetry: boolean;
+  canCancel: boolean;
+}
+
+export interface EnqueueOutboundResult {
+  queueId: string;
+  status: OutboundQueueStatus;
+  idempotencyKey: string;
+  deduplicated: boolean;
+}
+
+export interface OutboundRetryStateResult {
+  allowed: boolean;
+  queueId?: string;
+  status?: OutboundQueueStatus;
+  manualRetryCount?: number;
+  isUncertainExpired?: boolean;
+  reason?:
+    | "unauthorized"
+    | "already_sent"
+    | "not_retryable"
+    | "max_manual_retries"
+    | "uncertain_expired"
+    | "cooldown"
+    | "domain_inactive"
+    | "dkim_unverified"
+    | "suppressed";
+  suppressedRecipients?: string[];
+}
+
+export interface RetryFailedOutboundResult {
+  success: boolean;
+  queueId: string;
+  status: "queued";
+  manualRetryCount: number;
 }
 
 export type SearchFolderFilter = "exclude" | "only" | "all";
@@ -701,8 +844,94 @@ export const attachmentsRegisterPendingRef = makeFunctionReference<
 export const attachmentsDeletePendingRef = makeFunctionReference<
   "mutation",
   { storageId: string },
-  { success: boolean }
+  { success: boolean; draftRevision?: number }
 >("attachments:deletePendingAttachment");
+
+export const draftsSaveRef = makeFunctionReference<
+  "mutation",
+  {
+    draftId?: string;
+    mailboxId: string;
+    composeKey: string;
+    mode: DraftComposeMode;
+    sourceMessageId?: string;
+    inReplyTo?: string;
+    references?: string[];
+    to: string;
+    cc: string;
+    subject: string;
+    bodyHtml: string;
+    bodyText: string;
+    attachmentStorageIds: string[];
+    expectedRevision?: number;
+    forceOverwrite?: boolean;
+  },
+  SaveDraftResult
+>("drafts:save");
+
+export const draftsListByMailboxRef = makeFunctionReference<
+  "query",
+  { mailboxId: string; limit?: number },
+  DraftSummaryItem[]
+>("drafts:listByMailbox");
+
+export const draftsGetRef = makeFunctionReference<
+  "query",
+  { draftId: string },
+  DraftDetailItem | null
+>("drafts:get");
+
+export const draftsDiscardRef = makeFunctionReference<
+  "mutation",
+  { draftId?: string; mailboxId?: string; composeKey?: string },
+  { success: boolean; deleted: boolean }
+>("drafts:discard");
+
+export const outboundEnqueueRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    idempotencyKey: string;
+    fromAddress: string;
+    to: string[];
+    cc?: string[];
+    bcc?: string[];
+    subject: string;
+    bodyText?: string;
+    bodyHtml?: string;
+    inReplyTo?: string;
+    references?: string[];
+    attachmentStorageIds?: string[];
+    draftId?: string;
+    composeKey?: string;
+    enqueueToken: string;
+  },
+  EnqueueOutboundResult
+>("outbound:enqueue");
+
+export const outboundListByMailboxRef = makeFunctionReference<
+  "query",
+  { mailboxId: string },
+  OutboundQueueSummaryItem[]
+>("outbound:listByMailbox");
+
+export const outboundGetRetryStateRef = makeFunctionReference<
+  "query",
+  { queueId: string },
+  OutboundRetryStateResult
+>("outbound:getRetryState");
+
+export const outboundRetryFailedRef = makeFunctionReference<
+  "mutation",
+  { queueId: string; retryToken: string },
+  RetryFailedOutboundResult
+>("outbound:retryFailed");
+
+export const outboundCancelFailedRef = makeFunctionReference<
+  "mutation",
+  { queueId: string },
+  { success: boolean }
+>("outbound:cancelFailed");
 
 export const queriesListUsersRef = makeFunctionReference<
   "query",

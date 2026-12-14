@@ -122,6 +122,7 @@ export const remove = mutation({
     await ctx.db.delete(args.id);
     await ctx.scheduler.runAfter(0, internal.cleanup.purgeUserAccess, {
       userId: args.id,
+      clerkId: user.clerkId,
     });
   },
 });
