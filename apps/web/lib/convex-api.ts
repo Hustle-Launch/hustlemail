@@ -6,7 +6,11 @@
  */
 
 import { makeFunctionReference } from "convex/server";
-import type { DomainStatus } from "@/lib/domains";
+import type {
+  DkimStatus,
+  DnsVerificationState,
+  DomainStatus,
+} from "@/lib/domains";
 
 export type MailboxType = "personal" | "shared" | "alias";
 export type MailboxRole = "owner" | "member" | "readonly";
@@ -19,6 +23,22 @@ export interface SafeDomainRecord {
   status: DomainStatus;
   dkimSelector: string;
   dkimPublicKey: string;
+  dkimStatus?: DkimStatus;
+  dkimKeyCreatedAt?: number;
+  dkimVerifiedAt?: number;
+  dkimGenerationStartedAt?: number;
+  dkimRotationLastPreparedAt?: number;
+  pendingDkimSelector?: string;
+  pendingDkimPublicKey?: string;
+  pendingDkimCreatedAt?: number;
+  dnsVerificationState?: DnsVerificationState;
+  dnsVerifyPreviousState?: "pending" | "verified" | "failed";
+  dnsVerificationAttempts?: number;
+  dnsLastCheckedAt?: number;
+  dnsNextCheckAt?: number;
+  lastManualVerifyAt?: number;
+  dnsLastError?: string;
+  dnsLastChecks?: DomainVerificationCheck[];
   spfRecord: string;
   dmarcRecord: string;
   config: {
@@ -31,7 +51,21 @@ export interface SafeDomainRecord {
   verifiedAt?: number;
 }
 
-export type MemberSafeDomainRecord = Omit<SafeDomainRecord, "ownerId">;
+export type MemberSafeDomainRecord = Omit<
+  SafeDomainRecord,
+  | "ownerId"
+  | "dkimGenerationStartedAt"
+  | "dkimRotationLastPreparedAt"
+  | "pendingDkimSelector"
+  | "pendingDkimPublicKey"
+  | "pendingDkimCreatedAt"
+  | "dnsVerificationAttempts"
+  | "dnsLastCheckedAt"
+  | "dnsNextCheckAt"
+  | "lastManualVerifyAt"
+  | "dnsLastError"
+  | "dnsLastChecks"
+>;
 
 export interface AccessibleMailboxItem extends MailboxSummary {
   domain: MemberSafeDomainRecord;
@@ -44,9 +78,11 @@ export interface WritableMailboxForSendResult {
   address: string | null;
   type: MailboxType | null;
   domainId?: string;
+  dkimVerified?: boolean;
+  dkimSelector?: string;
   maxAttachmentSize?: number;
   suppressedRecipients?: string[];
-  reason?: "unauthorized" | "alias" | "domain_inactive";
+  reason?: "unauthorized" | "alias" | "domain_inactive" | "dkim_unverified";
 }
 
 export interface MailAddress {
@@ -215,7 +251,19 @@ export interface DomainDnsRecords {
     type: "TXT";
     host: string;
     value: string;
+    splitValue: string;
+    chunks: string[];
+    dkimStatus: DkimStatus;
     pendingProvisioning: boolean;
+    description: string;
+  };
+  dkimRotation?: {
+    type: "TXT";
+    host: string;
+    value: string;
+    splitValue: string;
+    chunks: string[];
+    selector: string;
     description: string;
   };
   dmarc: {
@@ -316,8 +364,29 @@ export interface DomainVerificationResponse {
   domain: string;
   verified: boolean;
   status: DomainStatus;
+  dkimStatus: DkimStatus;
+  dnsVerificationState: DnsVerificationState;
+  attempts: number;
+  nextCheckAt?: number;
   checks: DomainVerificationCheck[];
   timestamp: string;
+}
+
+export interface PrepareDkimRotationResponse {
+  selector: string;
+  host: string;
+  txtValue: string;
+  splitTxtValue: string;
+}
+
+export interface CompleteDkimRotationResponse {
+  verified: boolean;
+  promoted: boolean;
+  selector: string;
+  previousSelector?: string;
+  host: string;
+  actualValue: string;
+  failureReason?: string;
 }
 
 export const domainsListRef = makeFunctionReference<
@@ -358,6 +427,18 @@ export const domainsGetSetupStateRef = makeFunctionReference<
   DomainSetupState | null
 >("domains:getSetupState");
 
+export const domainsGetDnsRecordsRef = makeFunctionReference<
+  "query",
+  { id: string },
+  DomainDnsRecords
+>("domains:getDnsRecords");
+
+export const domainsCancelDkimRotationRef = makeFunctionReference<
+  "mutation",
+  { id: string },
+  { cancelled: boolean }
+>("domains:cancelDkimRotation");
+
 export const domainsRemoveRef = makeFunctionReference<
   "mutation",
   { id: string },
@@ -369,6 +450,24 @@ export const domainActionsVerifyRef = makeFunctionReference<
   { id: string },
   DomainVerificationResponse
 >("domainActions:verify");
+
+export const domainActionsRetryKeyGenerationRef = makeFunctionReference<
+  "action",
+  { id: string },
+  { success: boolean; selector?: string; publicKey?: string }
+>("domainActions:retryKeyGeneration");
+
+export const domainActionsPrepareDkimRotationRef = makeFunctionReference<
+  "action",
+  { id: string },
+  PrepareDkimRotationResponse
+>("domainActions:prepareDkimRotation");
+
+export const domainActionsCompleteDkimRotationRef = makeFunctionReference<
+  "action",
+  { id: string },
+  CompleteDkimRotationResponse
+>("domainActions:completeDkimRotation");
 
 export const mailboxesListByDomainRef = makeFunctionReference<
   "query",

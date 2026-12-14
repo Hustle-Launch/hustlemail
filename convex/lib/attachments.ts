@@ -24,6 +24,7 @@ import {
   requireMailboxAccess,
   resolveMailboxAccess,
 } from "./auth";
+import { isDomainDkimVerified } from "./dkim_shared";
 import { isValidPublicDomainName } from "./domains";
 import { STORAGE_DELETE_BATCH_SIZE } from "./limits";
 
@@ -649,6 +650,11 @@ export async function generateAttachmentUploadUrlHandler(
   if (domain.status !== "active") {
     throw new Error("Domain must be active and verified before uploading attachments");
   }
+  if (!isDomainDkimVerified(domain)) {
+    throw new Error(
+      "Domain DKIM DNS record must be verified before uploading attachments"
+    );
+  }
 
   const existingPending = await ctx.db
     .query("storedAttachments")
@@ -707,6 +713,11 @@ export async function registerPendingAttachmentHandler(
   }
   if (domain.status !== "active") {
     throw new Error("Domain must be active and verified before uploading attachments");
+  }
+  if (!isDomainDkimVerified(domain)) {
+    throw new Error(
+      "Domain DKIM DNS record must be verified before uploading attachments"
+    );
   }
 
   const existingPending = await ctx.db
@@ -1003,7 +1014,8 @@ export async function claimPendingAttachmentForSendHandler(
     !access.mailbox ||
     !access.domain ||
     access.mailbox.type === "alias" ||
-    access.domain.status !== "active"
+    access.domain.status !== "active" ||
+    !isDomainDkimVerified(access.domain)
   ) {
     return null;
   }

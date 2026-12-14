@@ -1,16 +1,22 @@
 import { describe, expect, test } from "bun:test";
+import crypto from "node:crypto";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextRequest } from "next/server";
 import {
   formatConvexError,
+  formatFullDnsHost,
+  formatZoneFileTxtValue,
   getDomainStatusMeta,
+  getEffectiveDomainStatus,
   getPendingMailboxesToCreate,
   getWeeklySinceDayUtc,
   isAlreadyExistsError,
+  isDomainSendReady,
   isValidPublicDomain,
   parseForwardToInput,
   resolveSelectedDomainId,
+  splitDnsTxtChunks,
   validateDisplayName,
   validateDnsSelector,
   validateDomainInput,
@@ -19,6 +25,7 @@ import {
   validateMailboxName,
 } from "./lib/domains";
 import { handleDnsGet } from "./lib/api/dns";
+import { buildDomainSecurityChecks } from "./app/(app)/(private)/dashboard/security/page";
 import { ConvexEnabledContext } from "./components/convex-provider";
 import { ClerkEnabledContext } from "./components/clerk-provider";
 import { BillingPanel } from "./components/billing/billing-panel";
@@ -94,10 +101,178 @@ describe("Client domain & mailbox helpers (apps/web/lib/domains.ts)", () => {
       "2026-12-07"
     );
     expect(getDomainStatusMeta("active").tone).toBe("emerald");
+    expect(getDomainStatusMeta("verified").tone).toBe("emerald");
     expect(getDomainStatusMeta("verifying").tone).toBe("indigo");
     expect(getDomainStatusMeta("pending").tone).toBe("amber");
+    expect(getDomainStatusMeta("dkim_unverified").tone).toBe("amber");
+    expect(getDomainStatusMeta("failed").tone).toBe("red");
     expect(getDomainStatusMeta("suspended").tone).toBe("red");
     expect(getDomainStatusMeta("unknown").tone).toBe("red");
+
+    const samplePub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+    expect(
+      isDomainSendReady({
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "verified",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe(true);
+    expect(
+      isDomainSendReady({
+        status: "active",
+        dkimStatus: "pending",
+        dnsVerificationState: "pending",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe(false);
+    expect(
+      isDomainSendReady({
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "verifying",
+        dnsVerifyPreviousState: "verified",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe(true);
+    expect(
+      isDomainSendReady({
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "verifying",
+        dnsVerifyPreviousState: "failed",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe(false);
+    expect(
+      isDomainSendReady({
+        status: "failed",
+        dkimStatus: "verified",
+        dnsVerificationState: "failed",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe(false);
+
+    // Canonical cross-page getEffectiveDomainStatus derivation
+    expect(getEffectiveDomainStatus({ status: "suspended" })).toBe("suspended");
+    expect(
+      getEffectiveDomainStatus({
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "verifying",
+        dnsVerifyPreviousState: "verified",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe("verifying");
+    expect(
+      getEffectiveDomainStatus({
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "verified",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe("verified");
+    expect(
+      getEffectiveDomainStatus({
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "failed",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe("failed");
+    expect(
+      getEffectiveDomainStatus({
+        status: "active",
+        dkimStatus: "pending",
+        dnsVerificationState: "pending",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe("dkim_unverified");
+    expect(
+      getEffectiveDomainStatus({
+        status: "pending",
+        dkimStatus: "pending",
+        dnsVerificationState: "pending",
+        dkimSelector: "hm202612abcdef01",
+        dkimPublicKey: samplePub,
+      })
+    ).toBe("pending");
+
+    // Security posture checks stay accurate across verifying, SPF-only failed, and suspended domains
+    const baseDomain = {
+      _id: "dom_sec",
+      name: "acme.com",
+      ownerId: "u1",
+      status: "active",
+      dkimSelector: "hm202612abcdef01",
+      dkimPublicKey: samplePub,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@acme.com",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+      createdAt: 1,
+    };
+    const verifyingPosture = buildDomainSecurityChecks(
+      { ...baseDomain, dnsVerificationState: "verifying", dnsVerifyPreviousState: "verified" },
+      null
+    );
+    expect(verifyingPosture.grade).toBe("B");
+    expect(verifyingPosture.checks.find((c) => c.id === "dkim")?.status).toBe("pass");
+
+    const spfOnlyFailedPosture = buildDomainSecurityChecks(
+      { ...baseDomain, dnsVerificationState: "failed" },
+      null
+    );
+    expect(spfOnlyFailedPosture.grade).toBe("C");
+    expect(spfOnlyFailedPosture.checks.find((c) => c.id === "dkim")?.status).toBe("pass");
+    expect(spfOnlyFailedPosture.checks.find((c) => c.id === "spf")?.status).toBe("fail");
+
+    const suspendedPosture = buildDomainSecurityChecks(
+      { ...baseDomain, status: "suspended" },
+      null
+    );
+    expect(suspendedPosture.grade).toBe("F");
+    expect(suspendedPosture.checks.find((c) => c.id === "dkim")?.status).toBe("fail");
+    expect(suspendedPosture.checks.find((c) => c.id === "spf")?.status).toBe("fail");
+
+    const dkimTxt = `v=DKIM1; k=rsa; p=${samplePub}`;
+    const chunks = splitDnsTxtChunks(dkimTxt, 255);
+    expect(chunks.length).toBe(2);
+    expect(chunks.every((c) => c.length <= 255)).toBe(true);
+    expect(chunks.join("")).toBe(dkimTxt);
+    expect(formatZoneFileTxtValue(dkimTxt, 255)).toContain('" "');
+    expect(formatFullDnsHost("@", "acme.com")).toBe("acme.com");
+    expect(formatFullDnsHost("hm202612ab._domainkey", "acme.com")).toBe(
+      "hm202612ab._domainkey.acme.com"
+    );
+    expect(
+      formatConvexError(new Error("Please wait a few seconds before re-checking DNS"))
+    ).toContain("10 seconds");
+    expect(
+      formatConvexError(new Error("Domain DKIM DNS record must be verified before sending"))
+    ).toContain("DKIM");
+    expect(
+      formatConvexError(new Error("A DKIM key rotation is already in progress"))
+    ).toContain("rotation");
+    expect(
+      formatConvexError(new Error("Staged DKIM key row not found or no longer staging"))
+    ).toContain("staged DKIM rotation");
 
     const pending = getPendingMailboxesToCreate(
       [
@@ -229,13 +404,28 @@ describe("Client domain & mailbox helpers (apps/web/lib/domains.ts)", () => {
   });
 });
 
-describe("GET /api/dns/[domain] custom selector, FQDN cap & pending DKIM support", () => {
-  test("supports valid custom ?selector=, rejects invalid or >253-char FQDNs with 400, and treats ?dkimPending=1 as non-blocking pending", async () => {
+describe("GET /api/dns/[domain] custom selector, FQDN cap & strict RSA-2048 DKIM enforcement", () => {
+  test("supports valid custom ?selector=, rejects invalid or >253-char FQDNs with 400, blocks dkimPending bypass, and enforces 2048-bit RSA DKIM", async () => {
     const enodata = () => {
       const e = new Error("ENODATA");
       e.code = "ENODATA";
       return Promise.reject(e);
     };
+
+    const rsa2048Pub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+    const rsa1024Pub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 1024,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
 
     // Invalid selector returns 400 without invoking resolver
     const badSelectorReq = new NextRequest(
@@ -267,7 +457,7 @@ describe("GET /api/dns/[domain] custom selector, FQDN cap & pending DKIM support
     });
     expect(overFqdnRes.status).toBe(400);
 
-    // Custom selector + dkimPending=1 verifies MX + SPF even with optional DMARC & app CNAME unset
+    // ?dkimPending=1 MUST NOT bypass required DKIM verification
     const pendingReq = new NextRequest(
       "https://mail.hustlelaunch.com/api/dns/acme.com?selector=hustlemailxyz&dkimPending=1"
     );
@@ -284,68 +474,56 @@ describe("GET /api/dns/[domain] custom selector, FQDN cap & pending DKIM support
     });
     expect(pendingRes.status).toBe(200);
     const pendingBody = await pendingRes.json();
-    expect(pendingBody.verified).toBe(true);
+    expect(pendingBody.verified).toBe(false);
     expect(pendingBody.records.dkim.host).toBe("hustlemailxyz._domainkey");
     expect(pendingBody.records.webmail.host).toBe("app");
     expect(pendingBody.checks.find((c) => c.type === "TXT (DKIM)").status).toBe(
-      "pending"
-    );
-    expect(pendingBody.checks.find((c) => c.type === "CNAME").status).toBe(
-      "pending"
+      "fail"
     );
 
-    // Without dkimPending=1, literal p=pending and empty p= both fail DKIM verification
-    const literalPendingReq = new NextRequest(
+    // Literal p=pending, empty p=, weak 1024-bit RSA, duplicate tags, and multiple DKIM TXT records all fail
+    const selectorReq = new NextRequest(
       "https://mail.hustlelaunch.com/api/dns/acme.com?selector=hustlemailxyz"
     );
-    const literalPendingRes = await handleDnsGet(literalPendingReq, "acme.com", {
+    for (const badTxtRecords of [
+      [["v=DKIM1; k=rsa; p=pending"]],
+      [["v=DKIM1; k=rsa; p="]],
+      [[`v=DKIM1; k=rsa; p=${rsa1024Pub}`]],
+      [[`v=DKIM1; k=rsa; p=${rsa2048Pub}; p=`]],
+      [[`V=DKIM1; K=RSA; P=${rsa2048Pub}`]],
+      [
+        [`v=DKIM1; k=rsa; p=${rsa2048Pub}`],
+        [`v=DKIM1; k=rsa; p=${rsa2048Pub}`],
+      ],
+    ]) {
+      const res = await handleDnsGet(selectorReq, "acme.com", {
+        getAuth: async () => ({ userId: "u1" }),
+        resolver: {
+          resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+          resolveTxt: async (host) => {
+            if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+            if (host === "hustlemailxyz._domainkey.acme.com") return badTxtRecords;
+            return enodata();
+          },
+          resolveCname: enodata,
+        },
+      });
+      const body = await res.json();
+      expect(body.verified).toBe(false);
+      expect(body.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("fail");
+    }
+
+    // Valid multi-chunk 2048-bit RSA DKIM + MX + SPF passes even if optional app CNAME points elsewhere
+    const dkimFull = `v=DKIM1; k=rsa; p=${rsa2048Pub}`;
+    const externalCnameRes = await handleDnsGet(selectorReq, "acme.com", {
       getAuth: async () => ({ userId: "u1" }),
       resolver: {
         resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
         resolveTxt: async (host) => {
           if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
           if (host === "hustlemailxyz._domainkey.acme.com") {
-            return [["v=DKIM1; k=rsa; p=pending"]];
+            return [[dkimFull.slice(0, 200), dkimFull.slice(200)]];
           }
-          return enodata();
-        },
-        resolveCname: enodata,
-      },
-    });
-    expect(literalPendingRes.status).toBe(200);
-    const literalBody = await literalPendingRes.json();
-    expect(literalBody.verified).toBe(false);
-    expect(literalBody.checks.find((c) => c.type === "TXT (DKIM)").status).toBe(
-      "fail"
-    );
-
-    const emptyDkimRes = await handleDnsGet(literalPendingReq, "acme.com", {
-      getAuth: async () => ({ userId: "u1" }),
-      resolver: {
-        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
-        resolveTxt: async (host) => {
-          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
-          if (host === "hustlemailxyz._domainkey.acme.com") {
-            return [["v=DKIM1; k=rsa; p="]];
-          }
-          return enodata();
-        },
-        resolveCname: enodata,
-      },
-    });
-    const emptyDkimBody = await emptyDkimRes.json();
-    expect(emptyDkimBody.verified).toBe(false);
-    expect(emptyDkimBody.checks.find((c) => c.type === "TXT (DKIM)").status).toBe(
-      "fail"
-    );
-
-    // Optional app.<domain> CNAME pointing elsewhere does not block required MX+SPF verification
-    const externalCnameRes = await handleDnsGet(pendingReq, "acme.com", {
-      getAuth: async () => ({ userId: "u1" }),
-      resolver: {
-        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
-        resolveTxt: async (host) => {
-          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
           return enodata();
         },
         resolveCname: async () => ["existing-app.vercel.app"],
@@ -353,6 +531,9 @@ describe("GET /api/dns/[domain] custom selector, FQDN cap & pending DKIM support
     });
     const externalCnameBody = await externalCnameRes.json();
     expect(externalCnameBody.verified).toBe(true);
+    expect(externalCnameBody.checks.find((c) => c.type === "TXT (DKIM)").status).toBe(
+      "pass"
+    );
     expect(externalCnameBody.checks.find((c) => c.type === "CNAME").status).toBe(
       "fail"
     );
@@ -408,7 +589,7 @@ describe("Dashboard fallback render safety (SSR)", () => {
 
     const settingsHtml = renderWithoutProviders(SettingsPage);
     expect(settingsHtml).toContain('data-testid="settings-backend-unavailable"');
-    expect(settingsHtml).toContain("Domain Email Settings");
+    expect(settingsHtml).toContain("Domain DNS &amp; Email Settings");
     expect(settingsHtml).toContain("Account &amp; Security");
     expect(settingsHtml).toContain("Billing &amp; Programmatic Access");
     expect(settingsHtml).not.toContain("hm_example_placeholder_key");

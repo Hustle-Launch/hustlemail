@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
@@ -727,13 +728,23 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
     expect(active.spamRatePct).toBe(20);
     expect(active.maxDailyBar).toBe(12);
 
-    const pendingDomain = {
+    const rsaPub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+
+    const generatingDomain = {
       _id: "d1",
       name: "acme.com",
       ownerId: "u1",
       status: "pending",
-      dkimSelector: "hustlemail1",
-      dkimPublicKey: "pending",
+      dkimSelector: "",
+      dkimPublicKey: "",
+      dkimStatus: "generating",
+      dnsVerificationState: "pending",
       spfRecord: "v=spf1 include:_spf.resend.com ~all",
       dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@acme.com",
       config: {
@@ -743,16 +754,37 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
       },
       createdAt: 1000,
     };
+    const generatingPosture = buildDomainSecurityChecks(generatingDomain, null);
+    expect(generatingPosture.grade).toBe("C");
+    expect(
+      generatingPosture.checks.find((c) => c.id === "dkim")?.statusLabel
+    ).toBe("Generating");
+
+    const pendingDomain = {
+      ...generatingDomain,
+      dkimSelector: "hm202612abcd1234",
+      dkimPublicKey: rsaPub,
+      dkimStatus: "pending",
+    };
     const pendingPosture = buildDomainSecurityChecks(pendingDomain, null);
     expect(pendingPosture.grade).toBe("C");
     expect(
       pendingPosture.checks.find((c) => c.id === "dkim")?.statusLabel
-    ).toBe("Pending provisioning");
+    ).toBe("Pending DNS");
+
+    const failedDomain = {
+      ...pendingDomain,
+      status: "failed",
+      dkimStatus: "failed",
+      dnsVerificationState: "failed",
+    };
+    expect(buildDomainSecurityChecks(failedDomain, null).grade).toBe("F");
 
     const activeDomain = {
       ...pendingDomain,
       status: "active",
-      dkimPublicKey: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A",
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
       dmarcRecord: "v=DMARC1; p=quarantine; rua=mailto:dmarc@acme.com",
     };
     const activePosture = buildDomainSecurityChecks(activeDomain, null);

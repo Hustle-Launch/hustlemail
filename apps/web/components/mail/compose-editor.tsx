@@ -63,6 +63,11 @@ import {
   clampEffectiveSingleAttachmentMax,
 } from "@/lib/attachments";
 import {
+  getDomainStatusMeta,
+  getEffectiveDomainStatus,
+  isDomainSendReady,
+} from "@/lib/domains";
+import {
   getMailboxEmailAddress,
   isSafeMailHref,
   toSafeMailHref,
@@ -203,7 +208,7 @@ export function ComposeEditor({
     mailboxes.find((mb) => mb._id === mailboxId) ?? mailboxes[0] ?? null;
   const effectiveMailboxId = selectedMailbox?._id ?? "";
   const isDomainInactive = Boolean(
-    selectedMailbox && selectedMailbox.domain.status !== "active"
+    selectedMailbox && !isDomainSendReady(selectedMailbox.domain)
   );
   const effectiveSingleMaxBytes = clampEffectiveSingleAttachmentMax(
     selectedMailbox?.domain.config?.maxAttachmentSize
@@ -332,7 +337,7 @@ export function ComposeEditor({
 
       if (!effectiveMailboxId || isDomainInactive) {
         setValidationError(
-          "Select an active verified mailbox before attaching files."
+          "Select a mailbox on an active, DKIM-verified domain before attaching files."
         );
         return;
       }
@@ -753,28 +758,53 @@ export function ComposeEditor({
               aria-hidden="true"
             />
             <span>
-              {selectedMailbox.domain.status === "suspended"
-                ? `${selectedMailbox.domain.name} is suspended and cannot send email.`
-                : selectedMailbox.role === "owner"
-                  ? `Verify DNS records for ${selectedMailbox.domain.name} before sending from this mailbox.`
-                  : `${selectedMailbox.domain.name} is pending DNS verification. Ask the domain owner to verify DNS before sending.`}
+              {(() => {
+                const status = getEffectiveDomainStatus(selectedMailbox.domain);
+                if (status === "suspended") {
+                  return `${selectedMailbox.domain.name} is suspended and cannot send email.`;
+                }
+                if (selectedMailbox.domain.dkimStatus === "generating") {
+                  return `Generating the 2048-bit RSA DKIM key for ${selectedMailbox.domain.name}. Wait a moment and verify DNS before sending.`;
+                }
+                if (status === "verifying") {
+                  return `Live DNS verification is currently running for ${selectedMailbox.domain.name}. Outbound sending unlocks as soon as verification passes.`;
+                }
+                if (status === "failed") {
+                  return selectedMailbox.role === "owner"
+                    ? `DNS or DKIM verification failed for ${selectedMailbox.domain.name}. Fix your DNS records in Domain Settings before sending.`
+                    : `DNS or DKIM verification failed for ${selectedMailbox.domain.name}. Ask the domain owner to re-verify DNS before sending.`;
+                }
+                return selectedMailbox.role === "owner"
+                  ? `Verify MX, SPF, and DKIM DNS records for ${selectedMailbox.domain.name} before sending from this mailbox.`
+                  : `${selectedMailbox.domain.name} is pending DNS/DKIM verification. Ask the domain owner to verify DNS before sending.`;
+              })()}
             </span>
           </div>
           {selectedMailbox.role === "owner" &&
-            selectedMailbox.domain.status !== "suspended" && (
-              <Button
-                asChild
-                size="sm"
-                variant="outline"
-                className="shrink-0 border-amber-400/50 text-amber-100 hover:bg-amber-900/40"
-              >
-                <Link
-                  href={`/dashboard/domains/new?domainId=${encodeURIComponent(selectedMailbox.domain._id)}`}
+            selectedMailbox.domain.status !== "suspended" && (() => {
+              const status = getEffectiveDomainStatus(selectedMailbox.domain);
+              const useWizard =
+                selectedMailbox.domain.status === "pending" &&
+                status === "pending";
+              return (
+                <Button
+                  asChild
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0 border-amber-400/50 text-amber-100 hover:bg-amber-900/40"
                 >
-                  Complete DNS Setup
-                </Link>
-              </Button>
-            )}
+                  <Link
+                    href={
+                      useWizard
+                        ? `/dashboard/domains/new?domainId=${encodeURIComponent(selectedMailbox.domain._id)}`
+                        : `/dashboard/settings?domainId=${encodeURIComponent(selectedMailbox.domain._id)}#dns-dkim`
+                    }
+                  >
+                    {useWizard ? "Complete DNS Setup" : "Manage DNS & DKIM"}
+                  </Link>
+                </Button>
+              );
+            })()}
         </div>
       )}
 
@@ -803,12 +833,18 @@ export function ComposeEditor({
             }}
             className="flex h-8 min-w-[12rem] flex-1 sm:flex-none rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-75"
           >
-            {mailboxes.map((mb) => (
-              <option key={mb._id} value={mb._id}>
-                {getMailboxEmailAddress(mb)}
-                {mb.domain.status !== "active" ? ` (${mb.domain.status})` : ""}
-              </option>
-            ))}
+            {mailboxes.map((mb) => {
+              const ready = isDomainSendReady(mb.domain);
+              const suffix = ready
+                ? ""
+                : ` (${getDomainStatusMeta(getEffectiveDomainStatus(mb.domain)).label})`;
+              return (
+                <option key={mb._id} value={mb._id}>
+                  {getMailboxEmailAddress(mb)}
+                  {suffix}
+                </option>
+              );
+            })}
           </select>
           {selectedMailbox && (
             <span className="text-xs text-muted-foreground">

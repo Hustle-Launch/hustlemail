@@ -25,6 +25,17 @@ export async function purgeDomainDataBatch(
   args: { domainId: Id<"domains"> },
   nextRef: FunctionReference<"mutation", "internal", { domainId: Id<"domains"> }>
 ): Promise<{ done: boolean; stage: string; deleted: number }> {
+  // Stage 0: Drain encrypted DKIM private keys FIRST so key material is wiped immediately
+  const dkimKeys = await ctx.db
+    .query("domainDkimKeys")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (dkimKeys.length > 0) {
+    for (const keyRow of dkimKeys) await ctx.db.delete(keyRow._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "domainDkimKeys", deleted: dkimKeys.length };
+  }
+
   // Stage 1: Drain messages (<= 15 per invocation -> safe under 16 MiB BytesRead)
   const messages = await ctx.db
     .query("messages")

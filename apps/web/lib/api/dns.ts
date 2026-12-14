@@ -2,9 +2,11 @@
  * Injectable handler for GET /api/dns/[domain].
  * Requires authenticated Clerk session, enforces strict RFC 1035 domain & selector
  * validation (rejecting local/internal/IP hostnames and >253-char FQDNs), and performs
- * anchored MX/SPF/DKIM/DMARC/CNAME checks aligned with DEPLOY.md and Convex domains.
+ * anchored MX / SPF / strict RFC 6376 RSA-2048 DKIM / DMARC / CNAME checks aligned
+ * with DEPLOY.md and Convex domains.
  */
 
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import dns from "dns/promises";
@@ -27,6 +29,7 @@ interface DnsRecordCheck {
 
 const DNS_PER_QUERY_TIMEOUT_MS = 3000;
 const DNS_OVERALL_TIMEOUT_MS = 5000;
+const MIN_DKIM_RSA_BITS = 2048;
 
 const PRIVATE_HEADERS = {
   "Cache-Control": "no-store, private",
@@ -40,6 +43,96 @@ export interface DnsHandlerDeps {
     resolveTxt: (host: string) => Promise<string[][]>;
     resolveCname: (host: string) => Promise<string[]>;
   };
+}
+
+function validateStrictDkimTxtRecord(raw: string): {
+  valid: boolean;
+  reason?: string;
+  publicKey?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: false, reason: "Empty DKIM TXT record" };
+
+  const tags = new Map<string, string>();
+  let firstTag: string | null = null;
+  const segments = trimmed.split(";");
+  for (let i = 0; i < segments.length; i++) {
+    const part = segments[i].trim();
+    if (!part) {
+      if (i === segments.length - 1) continue;
+      return { valid: false, reason: "Malformed DKIM TXT tag syntax" };
+    }
+    const eq = part.indexOf("=");
+    if (eq <= 0) return { valid: false, reason: "Malformed DKIM TXT tag syntax" };
+    const key = part.slice(0, eq).replace(/^[ \t]+|[ \t]+$/g, "");
+    const value = part.slice(eq + 1).replace(/^[ \t]+|[ \t]+$/g, "");
+    if (!/^[a-z][a-z0-9_]*$/.test(key)) {
+      return { valid: false, reason: "Invalid DKIM tag name (must be lowercase)" };
+    }
+    if (tags.has(key)) {
+      return { valid: false, reason: `Duplicate DKIM tag "${key}"` };
+    }
+    if (firstTag === null) firstTag = key;
+    tags.set(key, value);
+  }
+
+  if (firstTag !== "v" || tags.get("v") !== "DKIM1") {
+    return { valid: false, reason: 'DKIM TXT record must start with "v=DKIM1"' };
+  }
+
+  const keyType = tags.get("k") ?? "rsa";
+  if (keyType !== "rsa") {
+    return { valid: false, reason: "Unsupported DKIM key type (expected rsa)" };
+  }
+
+  if (tags.has("h")) {
+    const hashes = (tags.get("h") ?? "")
+      .split(":")
+      .map((s) => s.replace(/^[ \t]+|[ \t]+$/g, ""))
+      .filter(Boolean);
+    if (!hashes.includes("sha256")) {
+      return { valid: false, reason: 'DKIM "h=" must allow sha256' };
+    }
+  }
+
+  if (tags.has("s")) {
+    const services = (tags.get("s") ?? "")
+      .split(":")
+      .map((s) => s.replace(/^[ \t]+|[ \t]+$/g, ""))
+      .filter(Boolean);
+    if (!services.includes("*") && !services.includes("email")) {
+      return { valid: false, reason: 'DKIM "s=" must allow email or *' };
+    }
+  }
+
+  const pVal = (tags.get("p") ?? "").replace(/[ \t\r\n]+/g, "");
+  if (!pVal || pVal.toLowerCase() === "pending") {
+    return { valid: false, reason: "Missing or revoked DKIM public key" };
+  }
+  if (pVal.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(pVal)) {
+    return { valid: false, reason: "Malformed DKIM base64 public key" };
+  }
+
+  try {
+    const keyObj = crypto.createPublicKey({
+      key: Buffer.from(pVal, "base64"),
+      format: "der",
+      type: "spki",
+    });
+    if (
+      keyObj.asymmetricKeyType !== "rsa" ||
+      (keyObj.asymmetricKeyDetails?.modulusLength ?? 0) < MIN_DKIM_RSA_BITS
+    ) {
+      return {
+        valid: false,
+        reason: "DKIM public key must be at least 2048-bit RSA",
+      };
+    }
+  } catch {
+    return { valid: false, reason: "Invalid RSA SPKI DKIM public key" };
+  }
+
+  return { valid: true, publicKey: pVal };
 }
 
 export async function handleDnsGet(
@@ -80,8 +173,6 @@ export async function handleDnsGet(
   }
   const dkimSelector = selectorValidation.selector;
   const dkimHost = `${dkimSelector}._domainkey.${domain}`;
-  const dkimPending =
-    request.nextUrl?.searchParams.get("dkimPending") === "1";
 
   const ownedResolver = deps.resolver
     ? null
@@ -106,7 +197,7 @@ export async function handleDnsGet(
       type: "TXT",
       host: `${dkimSelector}._domainkey`,
       value: "v=DKIM1; k=rsa; p=<generated-per-domain>",
-      purpose: "Signs outgoing emails to prevent spoofing",
+      purpose: "Signs outgoing emails with a 2048-bit RSA key to prevent spoofing",
     },
     dmarc: {
       type: "TXT",
@@ -133,23 +224,33 @@ export async function handleDnsGet(
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             const err = new Error("DNS lookup timed out") as NodeJS.ErrnoException;
-            err.code = "TIMEOUT";
+            err.code = "ETIMEOUT";
             reject(err);
           }, DNS_OVERALL_TIMEOUT_MS);
         }),
       ]);
       return { data };
     } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException).code ?? "UNKNOWN";
-      if (code === "ENODATA" || code === "ENOTFOUND") {
+      const code = String((err as NodeJS.ErrnoException).code ?? "UNKNOWN").toUpperCase();
+      if (
+        code === "ENODATA" ||
+        code === "ENOTFOUND" ||
+        code === "NODATA" ||
+        code === "NOTFOUND"
+      ) {
         return { data: fallback };
       }
       const messages: Record<string, string> = {
         SERVFAIL: "DNS server failed to respond — try again shortly",
+        ESERVFAIL: "DNS server failed to respond — try again shortly",
         TIMEOUT: "DNS lookup timed out — try again shortly",
+        ETIMEOUT: "DNS lookup timed out — try again shortly",
         ECANCELLED: "DNS lookup timed out — try again shortly",
         CONNREFUSED: "Could not reach DNS server",
+        ECONNREFUSED: "Could not reach DNS server",
+        EREFUSED: "DNS server refused query — try again shortly",
         FORMERR: "Malformed DNS query — check domain format",
+        EFORMERR: "Malformed DNS query — check domain format",
       };
       return {
         data: fallback,
@@ -182,9 +283,7 @@ export async function handleDnsGet(
     [mx, txt, dkim, dmarc, cname] = await Promise.all([
       resolveDns(() => resolver.resolveMx(domain), [] as MxRecord[]),
       resolveDns(() => resolver.resolveTxt(domain), [] as string[][]),
-      dkimPending
-        ? Promise.resolve({ data: [] as string[][] })
-        : resolveDns(() => resolver.resolveTxt(dkimHost), [] as string[][]),
+      resolveDns(() => resolver.resolveTxt(dkimHost), [] as string[][]),
       resolveDns(() => resolver.resolveTxt(`_dmarc.${domain}`), [] as string[][]),
       resolveDns(() => resolver.resolveCname(`app.${domain}`), [] as string[]),
     ]);
@@ -223,32 +322,34 @@ export async function handleDnsGet(
     status: txt.error ? "fail" : hasSpf ? "pass" : "fail",
   });
 
-  // DKIM check (non-blocking when dkimPending=1; rejects literal p=pending otherwise)
-  if (dkimPending) {
-    checks.push({
-      type: "TXT (DKIM)",
-      host: dkimHost,
-      expectedValue: "Provisioned after domain activation",
-      actualValue: "DKIM key provisioning pending",
-      status: "pending",
-    });
-  } else {
-    const dkimRecord = dkim.data
-      .map((parts) => parts.join(""))
-      .find(
-        (r) =>
-          /^v=DKIM1;/i.test(r) &&
-          /(?:^|;\s*)p=[a-z0-9+/=]{8,}/i.test(r) &&
-          !/(?:^|;\s*)p=pending(?:;|\s|$)/i.test(r)
-      );
-    checks.push({
-      type: "TXT (DKIM)",
-      host: dkimHost,
-      expectedValue: records.dkim.value,
-      actualValue: dkim.error?.message ?? dkimRecord ?? "Not set",
-      status: dkim.error ? "fail" : dkimRecord ? "pass" : "fail",
-    });
+  // Strict RFC 6376 RSA-2048 DKIM check (always required; no dkimPending bypass)
+  const joinedDkim = dkim.data
+    .map((parts) => parts.join("").trim())
+    .filter((entry) => entry.length > 0);
+  let dkimStatus: "pass" | "fail" = "fail";
+  let dkimActual = "Not set";
+
+  if (dkim.error) {
+    dkimActual = dkim.error.message;
+  } else if (joinedDkim.length > 1) {
+    dkimActual = `Multiple TXT records found (${joinedDkim.length}) — keep only one DKIM TXT record`;
+  } else if (joinedDkim.length === 1) {
+    const checkResult = validateStrictDkimTxtRecord(joinedDkim[0]);
+    if (checkResult.valid) {
+      dkimStatus = "pass";
+      dkimActual = joinedDkim[0];
+    } else {
+      dkimActual = checkResult.reason ?? "Invalid DKIM TXT record";
+    }
   }
+
+  checks.push({
+    type: "TXT (DKIM)",
+    host: dkimHost,
+    expectedValue: records.dkim.value,
+    actualValue: dkimActual,
+    status: dkimStatus,
+  });
 
   // Optional DMARC check
   const dmarcRecord = dmarc.data
@@ -285,12 +386,8 @@ export async function handleDnsGet(
     status: cnameStatus,
   });
 
-  // Only required records gate verification: MX, TXT (SPF), and non-pending TXT (DKIM).
-  // Optional DMARC and `app.<domain>` CNAME keep their diagnostic status without blocking verified.
-  const requiredTypes = new Set(["MX", "TXT (SPF)"]);
-  if (!dkimPending) {
-    requiredTypes.add("TXT (DKIM)");
-  }
+  // All 3 required records gate verification: MX, TXT (SPF), and TXT (DKIM)
+  const requiredTypes = new Set(["MX", "TXT (SPF)", "TXT (DKIM)"]);
   const allPassing = checks
     .filter((c) => requiredTypes.has(c.type))
     .every((c) => c.status === "pass");

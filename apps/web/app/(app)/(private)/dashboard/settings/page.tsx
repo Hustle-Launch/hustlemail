@@ -21,6 +21,7 @@ import {
   Loader2,
   AlertCircle,
   CheckCircle2,
+  Terminal,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,9 +35,11 @@ import {
   DashboardUnavailableState,
   DomainSelectorBar,
 } from "@/components/dashboard/dashboard-convex-states";
+import { DomainDnsPanel } from "@/components/dashboard/domain-dns-panel";
 import {
   MailboxSummary,
   SafeDomainRecord,
+  domainsGetDnsRecordsRef,
   domainsListBasicRef,
   domainsUpdateConfigRef,
   mailboxesListByDomainRef,
@@ -462,9 +465,15 @@ function DomainSettingsLiveSection({
       : "skip"
   );
 
+  const dnsRecords = useQuery(
+    domainsGetDnsRecordsRef,
+    isAuthenticated && selectedDomainId ? { id: selectedDomainId } : "skip"
+  );
+
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const [isFormBusy, setIsFormBusy] = useState(false);
+  const [isDnsBusy, setIsDnsBusy] = useState(false);
 
   useEffect(() => {
     if (!domains || !wasInvalidRequest) return;
@@ -518,7 +527,7 @@ function DomainSettingsLiveSection({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div role="status" aria-live="polite" className="sr-only">
         {statusAnnouncement}
       </div>
@@ -528,7 +537,7 @@ function DomainSettingsLiveSection({
         domains={domainList}
         selectedDomainId={selectedDomain._id}
         onSelectDomain={handleSelectDomain}
-        disabled={isFormBusy}
+        disabled={isFormBusy || isDnsBusy}
       />
 
       {fallbackNotice && (
@@ -544,20 +553,86 @@ function DomainSettingsLiveSection({
             type="button"
             aria-label="Dismiss notice"
             onClick={() => setFallbackNotice(null)}
-            className="text-amber-200 hover:text-white"
+            className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded text-amber-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       )}
 
-      <DomainSettingsForm
-        key={selectedDomain._id}
-        domain={selectedDomain}
-        mailboxes={mailboxes}
-        onStatusAnnounce={setStatusAnnouncement}
-        onBusyChange={setIsFormBusy}
-      />
+      {/* Card 1: DNS & DKIM Verification */}
+      <section
+        id="dns-dkim"
+        aria-labelledby="domain-dns-dkim-heading"
+        className="scroll-mt-20 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+            <Terminal className="h-5 w-5 text-indigo-400" aria-hidden="true" />
+          </div>
+          <div>
+            <h2
+              id="domain-dns-dkim-heading"
+              className="text-lg font-medium text-white"
+            >
+              DNS &amp; DKIM Verification
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Exact per-domain 2048-bit RSA DKIM, MX, SPF, and DMARC records,
+              live verification status, and key rotation
+            </p>
+          </div>
+        </div>
+
+        {dnsRecords === undefined ? (
+          <div
+            aria-busy="true"
+            className="h-48 rounded-lg bg-zinc-800/50 animate-pulse"
+          />
+        ) : (
+          <DomainDnsPanel
+            key={selectedDomain._id}
+            domain={selectedDomain}
+            dnsRecords={dnsRecords}
+            view="full"
+            showDkimRotation
+            onStatusAnnounce={setStatusAnnouncement}
+            onBusyChange={setIsDnsBusy}
+          />
+        )}
+      </section>
+
+      {/* Card 2: Domain Email Settings */}
+      <section
+        aria-labelledby="domain-settings-heading"
+        className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+            <Settings className="h-5 w-5 text-indigo-400" aria-hidden="true" />
+          </div>
+          <div>
+            <h2
+              id="domain-settings-heading"
+              className="text-lg font-medium text-white"
+            >
+              Domain Email Settings
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Live spam filtering, attachment limits, and catch-all routing per
+              domain
+            </p>
+          </div>
+        </div>
+
+        <DomainSettingsForm
+          key={selectedDomain._id}
+          domain={selectedDomain}
+          mailboxes={mailboxes}
+          onStatusAnnounce={setStatusAnnouncement}
+          onBusyChange={setIsFormBusy}
+        />
+      </section>
     </div>
   );
 }
@@ -686,40 +761,28 @@ export default function SettingsPage() {
         </p>
       </div>
 
-      {/* Section 1: Live Domain Email Settings (Convex-scoped) */}
-      <section
-        aria-labelledby="domain-settings-heading"
-        className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
-      >
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
-            <Settings className="h-5 w-5 text-indigo-400" aria-hidden="true" />
-          </div>
-          <div>
-            <h2
-              id="domain-settings-heading"
-              className="text-lg font-medium text-white"
-            >
-              Domain Email Settings
-            </h2>
-            <p className="text-sm text-zinc-400">
-              Live spam filtering, attachment limits, and catch-all routing per
-              domain
-            </p>
-          </div>
-        </div>
-
-        {convexEnabled ? (
-          <Suspense fallback={<SettingsDomainSkeleton />}>
-            <DomainSettingsLiveShell />
-          </Suspense>
-        ) : (
+      {/* Section 1: Live Domain DNS, DKIM & Email Settings (Convex-scoped) */}
+      {convexEnabled ? (
+        <Suspense fallback={<SettingsDomainSkeleton />}>
+          <DomainSettingsLiveShell />
+        </Suspense>
+      ) : (
+        <section
+          aria-labelledby="domain-settings-unavailable-heading"
+          className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-4"
+        >
+          <h2
+            id="domain-settings-unavailable-heading"
+            className="text-lg font-medium text-white"
+          >
+            Domain DNS &amp; Email Settings
+          </h2>
           <DashboardUnavailableState
             title="Live domain settings are unavailable"
             testId="settings-backend-unavailable"
           />
-        )}
-      </section>
+        </section>
+      )}
 
       {/* Section 2: Account & Security (always accessible via Clerk, decoupled from domain state) */}
       <section

@@ -689,7 +689,17 @@ export async function handleSendPost(
     return NextResponse.json(
       {
         error:
-          "Verify your domain DNS records before sending email from this mailbox",
+          "Verify your domain DNS records (MX, SPF, and DKIM) before sending email from this mailbox",
+      },
+      { status: 403, headers: PRIVATE_HEADERS }
+    );
+  }
+
+  if (authz.reason === "dkim_unverified") {
+    return NextResponse.json(
+      {
+        error:
+          "Verify your domain DKIM DNS record before sending email from this mailbox",
       },
       { status: 403, headers: PRIVATE_HEADERS }
     );
@@ -697,13 +707,19 @@ export async function handleSendPost(
 
   if (
     !authz.allowed ||
+    authz.dkimVerified !== true ||
     !authz.address ||
     authz.address.length > MAX_EMAIL_CHARS ||
     CONTROL_CHAR_RE.test(authz.address) ||
     !EMAIL_RE.test(authz.address)
   ) {
     return NextResponse.json(
-      { error: "You do not have permission to send from this mailbox" },
+      {
+        error:
+          authz.allowed && authz.dkimVerified !== true
+            ? "Verify your domain DKIM DNS record before sending email from this mailbox"
+            : "You do not have permission to send from this mailbox",
+      },
       { status: 403, headers: PRIVATE_HEADERS }
     );
   }

@@ -16,11 +16,65 @@ export default defineSchema({
       v.literal("pending"),
       v.literal("verifying"),
       v.literal("active"),
+      v.literal("failed"),
       v.literal("suspended")
     ),
     dkimSelector: v.string(),
     dkimPublicKey: v.string(),
-    dkimPrivateKey: v.string(), // Encrypted — never exposed via public queries
+    /** @deprecated Legacy field — private keys live exclusively in `domainDkimKeys`. Never written on new domains and always stripped by `toSafeDomain`. */
+    dkimPrivateKey: v.optional(v.string()),
+    dkimStatus: v.optional(
+      v.union(
+        v.literal("generating"),
+        v.literal("pending"),
+        v.literal("verified"),
+        v.literal("failed")
+      )
+    ),
+    dkimKeyCreatedAt: v.optional(v.number()),
+    dkimVerifiedAt: v.optional(v.number()),
+    dkimGenerationStartedAt: v.optional(v.number()),
+    dkimGenerationNonce: v.optional(v.string()),
+    dkimRotationLastPreparedAt: v.optional(v.number()),
+    pendingDkimSelector: v.optional(v.string()),
+    pendingDkimPublicKey: v.optional(v.string()),
+    pendingDkimCreatedAt: v.optional(v.number()),
+    dnsVerificationState: v.optional(
+      v.union(
+        v.literal("pending"),
+        v.literal("verifying"),
+        v.literal("verified"),
+        v.literal("failed")
+      )
+    ),
+    dnsVerificationAttempts: v.optional(v.number()),
+    dnsLastCheckedAt: v.optional(v.number()),
+    dnsNextCheckAt: v.optional(v.number()),
+    dnsVerifyLockId: v.optional(v.string()),
+    dnsVerifyPreviousState: v.optional(
+      v.union(
+        v.literal("pending"),
+        v.literal("verified"),
+        v.literal("failed")
+      )
+    ),
+    lastManualVerifyAt: v.optional(v.number()),
+    dnsLastError: v.optional(v.string()),
+    dnsLastChecks: v.optional(
+      v.array(
+        v.object({
+          type: v.string(),
+          host: v.string(),
+          expectedValue: v.string(),
+          actualValue: v.optional(v.string()),
+          status: v.union(
+            v.literal("pass"),
+            v.literal("fail"),
+            v.literal("pending")
+          ),
+        })
+      )
+    ),
     spfRecord: v.string(),
     dmarcRecord: v.string(),
     config: v.object({
@@ -37,7 +91,32 @@ export default defineSchema({
     verifiedAt: v.optional(v.number()),
   })
     .index("by_name", ["name"])
-    .index("by_owner", ["ownerId"]),
+    .index("by_owner", ["ownerId"])
+    .index("by_dns_state_next_check", ["dnsVerificationState", "dnsNextCheckAt"]),
+
+  /**
+   * Internal-only encrypted per-domain DKIM private keys.
+   * NEVER queried by any public Convex query; accessed solely via internal queries/mutations
+   * and Node.js DKIM actions. Encrypted at rest with HKDF-SHA256 + AES-256-GCM + AAD.
+   */
+  domainDkimKeys: defineTable({
+    domainId: v.id("domains"),
+    selector: v.string(),
+    publicKey: v.string(), // Base64 SPKI DER (2048-bit RSA)
+    encryptedPrivateKey: v.string(), // v1:<b64salt>:<b64iv>:<b64tag>:<b64ct>
+    algorithm: v.literal("rsa-2048"),
+    status: v.union(
+      v.literal("active"),
+      v.literal("staging"),
+      v.literal("retired")
+    ),
+    createdAt: v.number(),
+    activatedAt: v.optional(v.number()),
+    retiredAt: v.optional(v.number()),
+  })
+    .index("by_domain", ["domainId"])
+    .index("by_domain_status", ["domainId", "status"])
+    .index("by_domain_selector", ["domainId", "selector"]),
 
   /** Mailboxes within a domain (email addresses). */
   mailboxes: defineTable({

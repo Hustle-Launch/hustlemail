@@ -37,6 +37,7 @@ import {
   readMailboxWeeklyTotal,
 } from "./stats";
 import { enrichOwnedDomains } from "./domains";
+import { isDomainDkimVerified } from "./dkim_shared";
 
 export async function listDomainsHandler(
   ctx: QueryCtx,
@@ -81,9 +82,37 @@ export async function listMailboxesHandler(
         .first(),
     ]);
 
-    type MemberSafeDomain = Omit<ReturnType<typeof toSafeDomain<Doc<"domains">>>, "ownerId">;
+    type MemberSafeDomain = Omit<
+      ReturnType<typeof toSafeDomain<Doc<"domains">>>,
+      | "ownerId"
+      | "dkimGenerationStartedAt"
+      | "dkimRotationLastPreparedAt"
+      | "pendingDkimSelector"
+      | "pendingDkimPublicKey"
+      | "pendingDkimCreatedAt"
+      | "dnsVerificationAttempts"
+      | "dnsLastCheckedAt"
+      | "dnsNextCheckAt"
+      | "lastManualVerifyAt"
+      | "dnsLastError"
+      | "dnsLastChecks"
+    >;
     const toMemberSafeDomain = (doc: Doc<"domains">): MemberSafeDomain => {
-      const { ownerId: _ownerId, ...memberSafe } = toSafeDomain(doc);
+      const {
+        ownerId: _ownerId,
+        dkimGenerationStartedAt: _dkimGenerationStartedAt,
+        dkimRotationLastPreparedAt: _dkimRotationLastPreparedAt,
+        pendingDkimSelector: _pendingDkimSelector,
+        pendingDkimPublicKey: _pendingDkimPublicKey,
+        pendingDkimCreatedAt: _pendingDkimCreatedAt,
+        dnsVerificationAttempts: _dnsVerificationAttempts,
+        dnsLastCheckedAt: _dnsLastCheckedAt,
+        dnsNextCheckAt: _dnsNextCheckAt,
+        lastManualVerifyAt: _lastManualVerifyAt,
+        dnsLastError: _dnsLastError,
+        dnsLastChecks: _dnsLastChecks,
+        ...memberSafe
+      } = toSafeDomain(doc);
       return memberSafe;
     };
 
@@ -291,12 +320,18 @@ export async function getWritableMailboxForSendHandler(
   address: string | null;
   type: "personal" | "shared" | "alias" | null;
   domainId?: Id<"domains">;
+  dkimVerified?: boolean;
+  dkimSelector?: string;
   maxAttachmentSize?: number;
   suppressedRecipients?: string[];
-  reason?: "unauthorized" | "alias" | "domain_inactive";
+  reason?: "unauthorized" | "alias" | "domain_inactive" | "dkim_unverified";
 }> {
   const denied = (
-    reason: "unauthorized" | "alias" | "domain_inactive" = "unauthorized"
+    reason:
+      | "unauthorized"
+      | "alias"
+      | "domain_inactive"
+      | "dkim_unverified" = "unauthorized"
   ) => ({
     allowed: false as const,
     role: null,
@@ -342,8 +377,19 @@ export async function getWritableMailboxForSendHandler(
       reason: "domain_inactive",
     };
   }
+  if (!isDomainDkimVerified(access.domain)) {
+    return {
+      allowed: false,
+      role: access.role,
+      address: null,
+      type: access.mailbox.type,
+      domainId: access.domain._id,
+      dkimVerified: false,
+      reason: "dkim_unverified",
+    };
+  }
 
-  // Only check workspace suppressions AFTER full RBAC + non-alias + active-domain checks pass
+  // Only check workspace suppressions AFTER full RBAC + non-alias + active + DKIM-verified checks pass
   const suppressedRecipients =
     args.recipients && args.recipients.length > 0
       ? await findSuppressedRecipientsForDomain(
@@ -359,6 +405,8 @@ export async function getWritableMailboxForSendHandler(
     address: `${access.mailbox.name}@${access.domain.name}`,
     type: access.mailbox.type,
     domainId: access.domain._id,
+    dkimVerified: true,
+    dkimSelector: access.domain.dkimSelector,
     maxAttachmentSize: clampEffectiveSingleAttachmentMax(
       access.domain.config?.maxAttachmentSize
     ),

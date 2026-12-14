@@ -41,7 +41,123 @@ export const MAX_FORWARD_RECIPIENTS = 10;
 export const MAX_EMAIL_LEN = 254;
 export const MAX_ATTACHMENT_SIZE_MB = 50;
 
-export type DomainStatus = "pending" | "verifying" | "active" | "suspended";
+export type DomainStatus =
+  | "pending"
+  | "verifying"
+  | "active"
+  | "failed"
+  | "suspended";
+export type DkimStatus = "generating" | "pending" | "verified" | "failed";
+export type DnsVerificationState =
+  | "pending"
+  | "verifying"
+  | "verified"
+  | "failed";
+export type EffectiveDomainStatus =
+  | "suspended"
+  | "verifying"
+  | "verified"
+  | "failed"
+  | "dkim_unverified"
+  | "pending";
+
+export const MAX_SCHEDULED_DNS_RETRIES = 12;
+
+/**
+ * Single client-safe predicate mirroring Convex's server-side outbound gate:
+ * a domain can send email ONLY when `status === "active"`, `dkimStatus === "verified"`,
+ * `dnsVerificationState === "verified"` (or an active healthy re-check where
+ * `dnsVerifyPreviousState === "verified"`), and a non-placeholder DKIM selector/public key exist.
+ */
+export function isDomainSendReady(domain: {
+  status?: string | null;
+  dkimStatus?: string | null;
+  dnsVerificationState?: string | null;
+  dnsVerifyPreviousState?: string | null;
+  dkimSelector?: string | null;
+  dkimPublicKey?: string | null;
+}): boolean {
+  const selector =
+    typeof domain.dkimSelector === "string" ? domain.dkimSelector.trim() : "";
+  const pub =
+    typeof domain.dkimPublicKey === "string" ? domain.dkimPublicKey.trim() : "";
+  const dnsVerifiedOrHealthyRecheck =
+    domain.dnsVerificationState === "verified" ||
+    (domain.dnsVerificationState === "verifying" &&
+      domain.dnsVerifyPreviousState === "verified");
+  return (
+    domain.status === "active" &&
+    domain.dkimStatus === "verified" &&
+    dnsVerifiedOrHealthyRecheck &&
+    selector.length > 0 &&
+    pub.length >= 300 &&
+    pub !== "pending"
+  );
+}
+
+/**
+ * Canonical cross-page domain status derivation shared by Dashboard, Security,
+ * Domain Settings, Domain Selector, and Webmail Compose so badges, dropdown labels,
+ * and action banners never contradict each other.
+ */
+export function getEffectiveDomainStatus(domain: {
+  status?: string | null;
+  dkimStatus?: string | null;
+  dnsVerificationState?: string | null;
+  dnsVerifyPreviousState?: string | null;
+  dkimSelector?: string | null;
+  dkimPublicKey?: string | null;
+}): EffectiveDomainStatus {
+  if (domain.status === "suspended") return "suspended";
+  if (domain.dnsVerificationState === "verifying") return "verifying";
+  if (isDomainSendReady(domain)) return "verified";
+  if (
+    domain.status === "failed" ||
+    domain.dnsVerificationState === "failed" ||
+    domain.dkimStatus === "failed"
+  ) {
+    return "failed";
+  }
+  if (domain.status === "active") return "dkim_unverified";
+  return "pending";
+}
+
+/**
+ * Splits a DNS TXT record value into <=255-byte chunks (RFC 1035 §3.3.14) for DNS
+ * providers like Route 53 or BIND zone files that require explicit quoted strings.
+ */
+export function splitDnsTxtChunks(
+  value: string,
+  maxChunkLen: number = 255
+): string[] {
+  const safeMax = Math.max(1, Math.min(255, Math.floor(maxChunkLen)));
+  if (!value) return [];
+  const chunks: string[] = [];
+  for (let i = 0; i < value.length; i += safeMax) {
+    chunks.push(value.slice(i, i + safeMax));
+  }
+  return chunks;
+}
+
+export function formatZoneFileTxtValue(
+  value: string,
+  maxChunkLen: number = 255
+): string {
+  return splitDnsTxtChunks(value, maxChunkLen)
+    .map((chunk) => `"${chunk.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`)
+    .join(" ");
+}
+
+/**
+ * Formats the full FQDN hint for a DNS record row (renders `domainName` directly when
+ * host is `@`, avoiding `@.example.com`).
+ */
+export function formatFullDnsHost(host: string, domainName: string): string {
+  const cleanHost = host.trim();
+  const cleanDomain = domainName.trim().toLowerCase();
+  if (!cleanHost || cleanHost === "@") return cleanDomain;
+  return `${cleanHost}.${cleanDomain}`;
+}
 
 export function normalizeDomainInput(raw: string): string {
   return raw.trim().toLowerCase();
@@ -202,11 +318,17 @@ export function getDomainStatusMeta(status: string): {
 } {
   switch (status) {
     case "active":
-      return { label: "Active", tone: "emerald" };
+      return { label: "Verified", tone: "emerald" };
+    case "verified":
+      return { label: "Verified", tone: "emerald" };
     case "verifying":
       return { label: "Verifying DNS", tone: "indigo" };
     case "pending":
       return { label: "Pending DNS", tone: "amber" };
+    case "dkim_unverified":
+      return { label: "DKIM unverified", tone: "amber" };
+    case "failed":
+      return { label: "Verification Failed", tone: "red" };
     case "suspended":
       return { label: "Suspended", tone: "red" };
     default:
@@ -549,7 +671,55 @@ export function formatConvexError(
     return "Invalid catch-all mailbox name.";
   }
   if (/Domain is suspended/i.test(raw)) {
-    return "This domain is suspended and cannot be verified right now.";
+    return "This domain is suspended and cannot be modified or verified right now.";
+  }
+  if (/DKIM signing key is still generating/i.test(raw)) {
+    return "Your 2048-bit RSA DKIM key is still generating. Wait a few seconds and try again.";
+  }
+  if (/DKIM signing key is not provisioned yet/i.test(raw)) {
+    return "DKIM key provisioning is incomplete. Click Retry Key Generation first.";
+  }
+  if (/DKIM key is already provisioned/i.test(raw)) {
+    return "This domain already has an active DKIM key. Use Rotate DKIM Key to replace it.";
+  }
+  if (/DKIM key generation is already in progress/i.test(raw)) {
+    return "DKIM key generation is already running. Please wait a moment.";
+  }
+  if (/Please wait a moment before retrying DKIM key generation/i.test(raw)) {
+    return "Please wait 30 seconds before retrying DKIM key generation.";
+  }
+  if (/DKIM key generation could not complete/i.test(raw)) {
+    return "DKIM key generation could not complete right now. Please try again shortly.";
+  }
+  if (/DNS verification is already in progress/i.test(raw)) {
+    return "A live DNS check is already in progress for this domain.";
+  }
+  if (/Please wait a few seconds before re-checking DNS/i.test(raw)) {
+    return "Please wait 10 seconds between manual DNS checks.";
+  }
+  if (/Domain must be active and DKIM-verified before rotating/i.test(raw)) {
+    return "Verify your domain and current DKIM record before starting a key rotation.";
+  }
+  if (/A DKIM key rotation is already in progress/i.test(raw)) {
+    return "A DKIM key rotation is already staged. Verify & activate it or cancel it first.";
+  }
+  if (/Please wait a moment before starting another DKIM key rotation/i.test(raw)) {
+    return "Please wait 30 seconds before staging another DKIM key rotation.";
+  }
+  if (/No staged DKIM key rotation found/i.test(raw)) {
+    return "No staged DKIM key rotation was found for this domain.";
+  }
+  if (/Staged DKIM key rotation changed or was cancelled/i.test(raw)) {
+    return "This DKIM key rotation changed or was cancelled. Refresh and try again.";
+  }
+  if (/Staged DKIM key row not found or no longer staging/i.test(raw)) {
+    return "This staged DKIM rotation key is no longer active. Refresh and start a new rotation if needed.";
+  }
+  if (/Domain DKIM DNS record must be verified before sending/i.test(raw)) {
+    return "Verify your domain's DKIM DNS record in Domain Settings before sending email.";
+  }
+  if (/Domain DKIM DNS record must be verified before uploading attachments/i.test(raw)) {
+    return "Verify your domain's DKIM DNS record in Domain Settings before uploading attachments.";
   }
   if (/Unauthorized: Must be logged in/i.test(raw)) {
     return "Your session is not authenticated with the backend. Please refresh or sign in again.";

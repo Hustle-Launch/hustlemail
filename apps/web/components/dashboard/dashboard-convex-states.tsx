@@ -11,7 +11,11 @@ import React from "react";
 import Link from "next/link";
 import { AlertCircle, Globe, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { formatConvexError } from "@/lib/domains";
+import {
+  formatConvexError,
+  getDomainStatusMeta,
+  getEffectiveDomainStatus,
+} from "@/lib/domains";
 import type { SafeDomainRecord } from "@/lib/convex-api";
 
 export function formatShortDate(tsMs: number | undefined): string {
@@ -253,11 +257,16 @@ export function DomainSelectorBar({
         onChange={(e) => onSelectDomain(e.target.value)}
         className="min-w-[12rem] flex-1 sm:flex-none rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:opacity-70"
       >
-        {domains.map((domain) => (
-          <option key={domain._id} value={domain._id}>
-            {domain.name} ({domain.status})
-          </option>
-        ))}
+        {domains.map((domain) => {
+          const statusLabel = getDomainStatusMeta(
+            getEffectiveDomainStatus(domain)
+          ).label;
+          return (
+            <option key={domain._id} value={domain._id}>
+              {domain.name} ({statusLabel})
+            </option>
+          );
+        })}
       </select>
       <span className="text-xs text-zinc-400">
         {domains.length} domain{domains.length !== 1 ? "s" : ""}

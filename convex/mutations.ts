@@ -5,6 +5,7 @@
  */
 
 import { v } from "convex/values";
+import { Id } from "./_generated/dataModel";
 import { internalMutation, mutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
@@ -17,7 +18,8 @@ import {
   applyMessageCounterDelta,
 } from "./lib/stats";
 import { deleteStorageBlobIfUnreferenced } from "./lib/attachments";
-import { createDomainHandler, markDomainVerifiedHandler } from "./lib/domains";
+import { createDomainHandler } from "./lib/domains";
+import { isDomainSendReady } from "./lib/dkim_shared";
 import { createMailboxHandler, removeMailboxHandler } from "./lib/mailboxes";
 import {
   acceptMailboxInvitationHandler,
@@ -37,19 +39,12 @@ export const createDomain = mutation({
   args: {
     name: v.string(),
   },
-  handler: async (ctx, args) => {
-    return await createDomainHandler(ctx, { name: args.name });
-  },
-});
-
-/**
- * Internal-only domain verification patch (prevents client-side verification forgery).
- */
-export const verifyDomain = internalMutation({
-  args: { domainId: v.id("domains") },
-  handler: async (ctx, args) => {
-    await markDomainVerifiedHandler(ctx, { id: args.domainId });
-    return { success: true };
+  handler: async (ctx, args): Promise<Id<"domains">> => {
+    return await createDomainHandler(
+      ctx,
+      { name: args.name },
+      internal.dkimActions.generateAndStoreDKIMKeys
+    );
   },
 });
 
@@ -256,11 +251,20 @@ export const queueOutboundEmail = internalMutation({
     ),
   },
   handler: async (ctx, args) => {
-    const { identity, user, mailbox } = await requireMailboxAccess(
+    const { identity, user, mailbox, domain } = await requireMailboxAccess(
       ctx,
       args.mailboxId,
       "member"
     );
+
+    if (mailbox.type === "alias") {
+      throw new Error("Alias mailboxes cannot send email");
+    }
+    if (!isDomainSendReady(domain)) {
+      throw new Error(
+        "Domain must be active and DKIM-verified before sending email"
+      );
+    }
 
     let senderUserId = user?._id;
     if (!senderUserId) {
@@ -393,29 +397,5 @@ export const revokeDomainUserAccess = mutation({
   },
   handler: async (ctx, args) => {
     return await revokeDomainUserAccessHandler(ctx, args);
-  },
-});
-
-/**
- * Internal mutation for updating DKIM keys (callable only from internal dkimActions).
- */
-export const updateDomainDKIM = internalMutation({
-  args: {
-    domainId: v.id("domains"),
-    selector: v.string(),
-    publicKey: v.string(),
-    encryptedPrivateKey: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const domain = await ctx.db.get(args.domainId);
-    if (!domain) {
-      throw new Error("Domain not found");
-    }
-
-    await ctx.db.patch(args.domainId, {
-      dkimSelector: args.selector,
-      dkimPublicKey: args.publicKey,
-      dkimPrivateKey: args.encryptedPrivateKey,
-    });
   },
 });

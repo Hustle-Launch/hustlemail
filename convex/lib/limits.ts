@@ -308,12 +308,22 @@ export function toMessageSummary<
 }
 
 /**
- * Strips encrypted DKIM private key material from all public domain query responses.
+ * Strips legacy DKIM private key material and internal CAS/fencing tokens
+ * from all public domain query responses.
  */
-export function toSafeDomain<T extends { dkimPrivateKey?: unknown }>(
-  doc: T
-): Omit<T, "dkimPrivateKey"> {
-  const { dkimPrivateKey: _dkimPrivateKey, ...safe } = doc;
+export function toSafeDomain<
+  T extends {
+    dkimPrivateKey?: unknown;
+    dnsVerifyLockId?: unknown;
+    dkimGenerationNonce?: unknown;
+  },
+>(doc: T): Omit<T, "dkimPrivateKey" | "dnsVerifyLockId" | "dkimGenerationNonce"> {
+  const {
+    dkimPrivateKey: _dkimPrivateKey,
+    dnsVerifyLockId: _dnsVerifyLockId,
+    dkimGenerationNonce: _dkimGenerationNonce,
+    ...safe
+  } = doc;
   return safe;
 }
 

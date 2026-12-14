@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import crypto from "node:crypto";
 import { NextRequest } from "next/server";
 import { Webhook } from "svix";
 import {
@@ -485,6 +486,7 @@ describe("POST /api/send strict guard ordering, security validation, and locked 
     };
     const okMailbox = async () => ({
       allowed: true,
+      dkimVerified: true,
       role: "owner",
       address: "support@workspace.test",
       type: "shared",
@@ -862,14 +864,23 @@ describe("GET /api/dns/[domain] hardening & anchored verification", () => {
     expect(spoofed.checks.find((c) => c.type === "TXT (DMARC)").status).toBe("pending");
     expect(spoofed.checks.find((c) => c.type === "CNAME").status).toBe("fail");
 
-    // Exact anchored records PASS (even while optional DMARC is pending)
+    // Exact anchored records PASS (with real 2048-bit RSA DKIM key, even while optional DMARC is pending)
+    const rsa2048Pub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
     const validRes = await handleDnsGet(req, "acme.com", {
       getAuth: async () => ({ userId: "user_1" }),
       resolver: {
         resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com." }],
         resolveTxt: async (host) => {
           if (host === "acme.com") return [["v=spf1 ", "include:_spf.resend.com ~all"]];
-          if (host === "hustlemail._domainkey.acme.com") return [["v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEF"]];
+          if (host === "hustlemail._domainkey.acme.com") {
+            return [[`v=DKIM1; k=rsa; p=${rsa2048Pub}`]];
+          }
           const err = new Error("ENODATA");
           err.code = "ENODATA";
           throw err;
@@ -1502,6 +1513,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     });
     const okMailbox = async () => ({
       allowed: true,
+      dkimVerified: true,
       role: "owner",
       address: "support@workspace.test",
       type: "shared",
@@ -1682,6 +1694,57 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     expect(inactiveDomRes.status).toBe(403);
     expect((await inactiveDomRes.json()).error).toContain("DNS");
 
+    // DKIM unverified (explicit reason OR omitted dkimVerified flag) fails closed with HTTP 403 before Resend
+    const dkimUnverifiedRes = await handleSendPost(
+      makeReq({
+        mailboxId: "mb_unverified_dkim",
+        to: "sink@test.invalid",
+        subject: "Hi",
+        text: "Hello",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: false,
+          role: "owner",
+          address: null,
+          type: "personal",
+          dkimVerified: false,
+          reason: "dkim_unverified",
+        }),
+        sendEmail: async () => {
+          throw new Error("Should not invoke Resend when DKIM is unverified");
+        },
+      }
+    );
+    expect(dkimUnverifiedRes.status).toBe(403);
+    expect((await dkimUnverifiedRes.json()).error).toContain("DKIM");
+
+    const omittedDkimFlagRes = await handleSendPost(
+      makeReq({
+        mailboxId: "mb_missing_flag",
+        to: "sink@test.invalid",
+        subject: "Hi",
+        text: "Hello",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "support@workspace.test",
+          type: "shared",
+        }),
+        sendEmail: async () => {
+          throw new Error("Should fail closed when dkimVerified is omitted");
+        },
+      }
+    );
+    expect(omittedDkimFlagRes.status).toBe(403);
+    expect((await omittedDkimFlagRes.json()).error).toContain("DKIM");
+
     // Default resolver fails closed (503) when NEXT_PUBLIC_CONVEX_URL missing or getToken returns null/throws
     const missingUrlRes = await handleSendPost(
       makeReq({ mailboxId: "mb_1", to: "sink@test.invalid", subject: "Hi", text: "Hello" }),
@@ -1754,6 +1817,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
           expect(token).toBe("jwt_convex_token");
           return {
             allowed: true,
+            dkimVerified: true,
             role: "owner",
             address: "support@workspace.test",
             type: "shared",
@@ -1843,6 +1907,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
           passedRecipients = recipients;
           return {
             allowed: true,
+            dkimVerified: true,
             role: "owner",
             address: "support@workspace.test",
             type: "shared",
@@ -1928,6 +1993,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
         getEnv: liveEnv,
         resolveAuthorizedMailbox: async () => ({
           allowed: true,
+          dkimVerified: true,
           role: "owner",
           address: "support@workspace.test",
           type: "shared",
@@ -1954,6 +2020,7 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
         getEnv: liveEnv,
         resolveAuthorizedMailbox: async () => ({
           allowed: true,
+          dkimVerified: true,
           role: "owner",
           address: "support@workspace.test",
           type: "shared",

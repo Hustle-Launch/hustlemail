@@ -39,6 +39,7 @@ import {
   clampEffectiveSingleAttachmentMax,
   validateAttachmentPolicy,
 } from "./attachments";
+import { isDomainDkimVerified } from "./dkim_shared";
 import { isValidEmailAddress } from "./mailboxes";
 import {
   resolveSentReceiptSecret,
@@ -589,6 +590,11 @@ export async function recordSentMessageHandler(
 
   if (domain.status !== "active") {
     throw new Error("Domain must be active and verified before sending email");
+  }
+  if (!isDomainDkimVerified(domain)) {
+    throw new Error(
+      "Domain DKIM DNS record must be verified before sending email"
+    );
   }
 
   const normalizeRecipients = (rawList: string[] | undefined): string[] => {

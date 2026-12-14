@@ -50,7 +50,9 @@ import {
 import {
   formatConvexError,
   getDomainStatusMeta,
+  getEffectiveDomainStatus,
   getWeeklySinceDayUtc,
+  isDomainSendReady,
 } from "@/lib/domains";
 
 function StatusBadge({ status }: { status: string }) {
@@ -315,6 +317,9 @@ function DashboardDomainsLive() {
             const mailboxesHref = `/dashboard/mailboxes?domainId=${encodedId}`;
             const usersHref = `/dashboard/users?domainId=${encodedId}`;
             const settingsHref = `/dashboard/settings?domainId=${encodedId}`;
+            const dnsSettingsHref = `/dashboard/settings?domainId=${encodedId}#dns-dkim`;
+            const sendReady = isDomainSendReady(domain);
+            const displayStatus = getEffectiveDomainStatus(domain);
             return (
               <div
                 key={domain._id}
@@ -333,7 +338,7 @@ function DashboardDomainsLive() {
                         <h2 className="truncate text-lg font-medium text-white">
                           {domain.name}
                         </h2>
-                        <StatusBadge status={domain.status} />
+                        <StatusBadge status={displayStatus} />
                       </div>
                       <p className="mt-1 text-sm text-zinc-400">
                         Added {formatDate(domain.createdAt)}
@@ -439,27 +444,54 @@ function DashboardDomainsLive() {
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      {domain.status === "active" ? (
-                        <span className="text-sm text-emerald-300">
-                          Required MX &amp; SPF records verified
-                        </span>
-                      ) : domain.status === "suspended" ? (
+                      {displayStatus === "suspended" ? (
                         <span className="text-sm text-red-300">
                           Domain suspended — contact support
                         </span>
+                      ) : displayStatus === "verifying" ? (
+                        <span className="text-sm text-indigo-300">
+                          {sendReady
+                            ? "Re-checking MX, SPF & DKIM records…"
+                            : "Checking MX, SPF & DKIM records…"}
+                        </span>
+                      ) : sendReady ? (
+                        <span className="text-sm text-emerald-300">
+                          MX, SPF &amp; DKIM verified
+                        </span>
+                      ) : displayStatus === "failed" ? (
+                        <span className="text-sm text-red-300">
+                          {domain.status === "active"
+                            ? "DNS verification failed — sending paused until fixed"
+                            : "DNS verification failed — review records & re-check"}
+                        </span>
+                      ) : displayStatus === "dkim_unverified" ? (
+                        <span className="text-sm text-amber-200">
+                          DKIM verification required to send
+                        </span>
                       ) : (
                         <span className="text-sm text-zinc-300">
-                          DNS verification required before mail routing activates
+                          MX, SPF &amp; DKIM verification required before sending
                         </span>
                       )}
-                      {domain.status !== "suspended" && (
+                      {displayStatus !== "suspended" && (
                         <Link
-                          href={setupHref}
+                          href={
+                            sendReady ||
+                            displayStatus === "failed" ||
+                            displayStatus === "dkim_unverified" ||
+                            domain.status === "active"
+                              ? dnsSettingsHref
+                              : setupHref
+                          }
                           className="text-sm font-medium text-indigo-300 hover:text-indigo-200 hover:underline"
                         >
-                          {domain.status === "active"
-                            ? "View DNS Records →"
-                            : "Configure DNS →"}
+                          {sendReady
+                            ? "Manage DNS & DKIM →"
+                            : displayStatus === "failed" ||
+                                displayStatus === "dkim_unverified" ||
+                                domain.status === "active"
+                              ? "Fix DNS & DKIM →"
+                              : "Configure DNS →"}
                         </Link>
                       )}
                     </div>

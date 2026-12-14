@@ -10,29 +10,26 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
   Globe,
   ArrowRight,
   ArrowLeft,
   Check,
   CheckCircle2,
-  Copy,
   Loader2,
   Terminal,
   Mail,
   Users,
   AlertCircle,
-  Clock,
   RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useConvexEnabled } from "@/components/convex-provider";
+import { DomainDnsPanel } from "@/components/dashboard/domain-dns-panel";
 import {
-  DomainVerificationCheck,
-  domainActionsVerifyRef,
   domainsCreateRef,
   domainsGetSetupStateRef,
   mailboxesCreateRef,
@@ -42,6 +39,7 @@ import {
   formatConvexError,
   getPendingMailboxesToCreate,
   isAlreadyExistsError,
+  isDomainSendReady,
   normalizeDomainInput,
   normalizeMailboxInput,
   validateDomainInput,
@@ -168,7 +166,6 @@ function NewDomainWizardLive({
 
   const createDomain = useMutation(domainsCreateRef);
   const createMailbox = useMutation(mailboxesCreateRef);
-  const verifyDomainDns = useAction(domainActionsVerifyRef);
 
   const [createdDomainId, setCreatedDomainId] = useState<string | null>(null);
   const createdDomainIdRef = useRef<string | null>(null);
@@ -195,18 +192,8 @@ function NewDomainWizardLive({
 
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [isDnsPanelBusy, setIsDnsPanelBusy] = useState(false);
   const submittingRef = useRef(false);
-
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
-  const [verifyChecks, setVerifyChecks] = useState<
-    DomainVerificationCheck[] | null
-  >(null);
-  const [copiedRecord, setCopiedRecord] = useState<string | null>(null);
-  const [copyAnnouncement, setCopyAnnouncement] = useState("");
-  const [copyError, setCopyError] = useState<string | null>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const verifyingRef = useRef(false);
   const unmountedRef = useRef(false);
   const hydratedDomainRef = useRef<string | null>(null);
   const prevDomainIdParamRef = useRef<string | null>(domainIdParam);
@@ -217,11 +204,6 @@ function NewDomainWizardLive({
     createdDomainIdRef.current = null;
     hydratedDomainRef.current = null;
     submittingRef.current = false;
-    verifyingRef.current = false;
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     setCreatedDomainId(null);
     setDomainInput("");
     setDomainFieldError(null);
@@ -231,12 +213,7 @@ function NewDomainWizardLive({
     setMailboxFieldError(null);
     setIsCreating(false);
     setCreateError(null);
-    setIsVerifying(false);
-    setVerifyError(null);
-    setVerifyChecks(null);
-    setCopiedRecord(null);
-    setCopyAnnouncement("");
-    setCopyError(null);
+    setIsDnsPanelBusy(false);
     setCurrentStep(targetStep);
   };
 
@@ -244,10 +221,6 @@ function NewDomainWizardLive({
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -307,32 +280,6 @@ function NewDomainWizardLive({
   }, [setupState?.mailboxes, createdMailboxNames.length, mailboxes, persistedMailboxNames]);
 
   const currentStepIndex = STEPS.findIndex((s) => s.id === currentStep);
-
-  const copyToClipboard = async (
-    recordId: string,
-    recordLabel: string,
-    value: string
-  ) => {
-    const epoch = navigationEpochRef.current;
-    setCopyError(null);
-    try {
-      await navigator.clipboard.writeText(value);
-      if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
-      setCopiedRecord(recordId);
-      setCopyAnnouncement(`Copied ${recordLabel} value to clipboard.`);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (!unmountedRef.current && epoch === navigationEpochRef.current) {
-          setCopiedRecord(null);
-        }
-      }, 2000);
-    } catch {
-      if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
-      setCopyError(
-        "Clipboard copy was blocked by your browser — select and copy the value manually."
-      );
-    }
-  };
 
   const handleDomainContinue = (e: React.FormEvent) => {
     e.preventDefault();
@@ -461,44 +408,6 @@ function NewDomainWizardLive({
     }
   };
 
-  const handleVerifyDns = async () => {
-    if (!activeDomainId || verifyingRef.current) return;
-    const epoch = navigationEpochRef.current;
-    verifyingRef.current = true;
-    setIsVerifying(true);
-    setVerifyError(null);
-
-    try {
-      const result = await verifyDomainDns({ id: activeDomainId });
-      if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
-
-      setVerifyChecks(result.checks);
-      if (result.verified) {
-        setCurrentStep("complete");
-      } else {
-        setVerifyError(
-          "Required DNS records are not fully propagated yet. Review the check results below, wait a few minutes for DNS propagation, and re-check — or finish later from your dashboard."
-        );
-      }
-    } catch (err: unknown) {
-      if (!unmountedRef.current && epoch === navigationEpochRef.current) {
-        setVerifyError(
-          formatConvexError(
-            err,
-            "DNS verification could not complete right now. Please try again."
-          )
-        );
-      }
-    } finally {
-      if (epoch === navigationEpochRef.current) {
-        verifyingRef.current = false;
-        if (!unmountedRef.current) {
-          setIsVerifying(false);
-        }
-      }
-    }
-  };
-
   if (isAuthLoading) {
     return <WizardSkeleton />;
   }
@@ -601,56 +510,9 @@ function NewDomainWizardLive({
     );
   }
 
-  const dnsRecordsList = setupState
-    ? [
-        {
-          id: "mx",
-          type: setupState.dnsRecords.mx.type,
-          host: setupState.dnsRecords.mx.host,
-          value: setupState.dnsRecords.mx.value,
-          priority: String(setupState.dnsRecords.mx.priority),
-          description: setupState.dnsRecords.mx.description,
-          required: true,
-          pendingProvisioning: false,
-        },
-        {
-          id: "spf",
-          type: setupState.dnsRecords.spf.type,
-          host: setupState.dnsRecords.spf.host,
-          value: setupState.dnsRecords.spf.value,
-          description: setupState.dnsRecords.spf.description,
-          required: true,
-          pendingProvisioning: false,
-        },
-        {
-          id: "dkim",
-          type: setupState.dnsRecords.dkim.type,
-          host: setupState.dnsRecords.dkim.host,
-          value: setupState.dnsRecords.dkim.value,
-          description: setupState.dnsRecords.dkim.description,
-          required: !setupState.dnsRecords.dkim.pendingProvisioning,
-          pendingProvisioning: setupState.dnsRecords.dkim.pendingProvisioning,
-        },
-        {
-          id: "dmarc",
-          type: setupState.dnsRecords.dmarc.type,
-          host: setupState.dnsRecords.dmarc.host,
-          value: setupState.dnsRecords.dmarc.value,
-          description: setupState.dnsRecords.dmarc.description,
-          required: false,
-          pendingProvisioning: false,
-        },
-        {
-          id: "webmail",
-          type: setupState.dnsRecords.webmail.type,
-          host: setupState.dnsRecords.webmail.host,
-          value: setupState.dnsRecords.webmail.value,
-          description: setupState.dnsRecords.webmail.description,
-          required: false,
-          pendingProvisioning: false,
-        },
-      ]
-    : [];
+  const wizardDkimReady = Boolean(
+    setupState && !setupState.dnsRecords.dkim.pendingProvisioning
+  );
 
   return (
     <div className="mx-auto max-w-2xl space-y-8">
@@ -705,10 +567,10 @@ function NewDomainWizardLive({
         {currentStep === "domain" && (
           <form onSubmit={handleDomainContinue} className="space-y-6" noValidate>
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
                 <Globe className="h-5 w-5 text-indigo-400" aria-hidden="true" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h1 className="text-xl font-semibold text-white">
                   Enter your domain
                 </h1>
@@ -990,36 +852,36 @@ function NewDomainWizardLive({
         {currentStep === "dns" && setupState && (
           <div className="space-y-6">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
                 <Terminal
                   className="h-5 w-5 text-indigo-400"
                   aria-hidden="true"
                 />
               </div>
-              <div>
-                <h1 className="text-xl font-semibold text-white">
+              <div className="min-w-0">
+                <h1 className="text-xl font-semibold text-white break-words">
                   Configure DNS records for {setupState.domain.name}
                 </h1>
                 <p className="text-sm text-zinc-400">
-                  Add the required MX and SPF records at your DNS provider, then
-                  verify below.
+                  Add the required MX, SPF, and 2048-bit RSA DKIM records at
+                  your DNS provider, then verify below.
                 </p>
               </div>
             </div>
 
-            {setupState.domain.status === "active" && (
+            {isDomainSendReady(setupState.domain) && (
               <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 text-sm text-emerald-200">
                   <CheckCircle2
-                    className="h-4 w-4 shrink-0 text-emerald-400"
+                    className="h-4 w-4 shrink-0 text-emerald-300"
                     aria-hidden="true"
                   />
                   <span>
                     <strong className="text-white">
                       {setupState.domain.name}
                     </strong>{" "}
-                    is verified and active. Your DNS records are shown below for
-                    reference.
+                    is verified and active (MX, SPF, and DKIM passing). Your DNS
+                    records are shown below for reference.
                   </span>
                 </div>
                 <Button
@@ -1032,116 +894,21 @@ function NewDomainWizardLive({
               </div>
             )}
 
-            <div role="status" aria-live="polite" className="sr-only">
-              {copyAnnouncement}
-            </div>
-
-            {copyError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-200"
-              >
-                {copyError}
-              </div>
-            )}
-
-            <div className="space-y-4">
-              {dnsRecordsList.map((record) => (
-                <div
-                  key={record.id}
-                  className="rounded-lg border border-zinc-800 bg-zinc-800/50 p-4"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-sm font-medium text-indigo-300">
-                        {record.type}
-                      </span>
-                      <span className="text-xs text-zinc-400">
-                        {record.pendingProvisioning
-                          ? "Pending key provisioning"
-                          : record.required
-                            ? "Required"
-                            : "Recommended / Optional"}
-                      </span>
-                    </div>
-                    {!record.pendingProvisioning && record.value && (
-                      <button
-                        type="button"
-                        aria-label={`Copy ${record.type} record value for ${record.host}`}
-                        onClick={() =>
-                          void copyToClipboard(
-                            record.id,
-                            `${record.type} (${record.host})`,
-                            record.value
-                          )
-                        }
-                        className="flex items-center gap-1 text-sm text-zinc-300 hover:text-white"
-                      >
-                        {copiedRecord === record.id ? (
-                          <>
-                            <Check
-                              className="h-4 w-4 text-emerald-400"
-                              aria-hidden="true"
-                            />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-4 w-4" aria-hidden="true" />
-                            Copy
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                  <p className="mt-2 text-xs text-zinc-400">
-                    {record.description}
-                  </p>
-                  <div className="mt-3 space-y-2">
-                    <div className="flex gap-2">
-                      <span className="w-20 shrink-0 text-sm text-zinc-400">
-                        Host:
-                      </span>
-                      <code className="break-all text-sm text-white">
-                        {record.host}
-                      </code>
-                    </div>
-                    {record.pendingProvisioning ? (
-                      <p className="text-sm text-amber-200">
-                        DKIM public key is not provisioned yet. You can verify
-                        MX and SPF now and add DKIM once key provisioning is
-                        enabled.
-                      </p>
-                    ) : (
-                      <div className="flex gap-2">
-                        <span className="w-20 shrink-0 text-sm text-zinc-400">
-                          Value:
-                        </span>
-                        <code className="break-all text-sm text-white">
-                          {record.value}
-                        </code>
-                      </div>
-                    )}
-                    {record.priority && (
-                      <div className="flex gap-2">
-                        <span className="w-20 shrink-0 text-sm text-zinc-400">
-                          Priority:
-                        </span>
-                        <code className="text-sm text-white">
-                          {record.priority}
-                        </code>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <DomainDnsPanel
+              key={`records-${setupState.domain._id}`}
+              domain={setupState.domain}
+              dnsRecords={setupState.dnsRecords}
+              view="records"
+              showDkimRotation={false}
+              onBusyChange={setIsDnsPanelBusy}
+            />
 
             <div className="rounded-lg bg-amber-500/10 p-4">
               <p className="text-sm text-amber-200">
                 DNS changes can take up to 48 hours to propagate, though most
-                providers update within 15 minutes. Your domain is already saved
-                in your dashboard if you want to verify later.
+                providers update within 15 minutes. HustleMail also runs
+                automatic scheduled checks in the background — or you can finish
+                anytime in Domain Settings.
               </p>
             </div>
 
@@ -1152,14 +919,23 @@ function NewDomainWizardLive({
                   Back to Dashboard
                 </Link>
               </Button>
-              <Button
-                type="button"
-                onClick={() => setCurrentStep("verify")}
-                className="bg-indigo-600 hover:bg-indigo-500 text-white"
-              >
-                I&apos;ve added the records
-                <ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
-              </Button>
+              <div className="flex flex-col items-end gap-1">
+                <Button
+                  type="button"
+                  disabled={!wizardDkimReady || isDnsPanelBusy}
+                  onClick={() => setCurrentStep("verify")}
+                  className="bg-indigo-600 hover:bg-indigo-500 text-white"
+                >
+                  I&apos;ve added the records
+                  <ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
+                </Button>
+                {!wizardDkimReady && (
+                  <p className="text-xs text-zinc-400">
+                    Wait for your 2048-bit DKIM key to finish generating before
+                    verifying.
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1168,118 +944,53 @@ function NewDomainWizardLive({
         {currentStep === "verify" && setupState && (
           <div className="space-y-6">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
                 <Check className="h-5 w-5 text-indigo-400" aria-hidden="true" />
               </div>
-              <div>
-                <h1 className="text-xl font-semibold text-white">
+              <div className="min-w-0">
+                <h1 className="text-xl font-semibold text-white break-words">
                   Verify DNS for {setupState.domain.name}
                 </h1>
                 <p className="text-sm text-zinc-400">
-                  We&apos;ll perform a live server-side DNS lookup to confirm
-                  your records before activating this domain.
+                  We&apos;ll perform a live server-side DNS lookup of MX, SPF,
+                  and your exact 2048-bit RSA DKIM public key before unlocking
+                  outbound sending.
                 </p>
               </div>
             </div>
 
-            {verifyError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-4 flex items-start gap-2.5 text-sm text-amber-200"
-              >
-                <AlertCircle
-                  className="h-4 w-4 mt-0.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>{verifyError}</span>
-              </div>
-            )}
+            <DomainDnsPanel
+              key={`verify-${setupState.domain._id}`}
+              domain={setupState.domain}
+              dnsRecords={setupState.dnsRecords}
+              view="verify"
+              showDkimRotation={false}
+              onBusyChange={setIsDnsPanelBusy}
+              onVerified={() => {
+                setCurrentStep((step) => (step === "verify" ? "complete" : step));
+              }}
+            />
 
-            {verifyChecks && (
-              <div className="space-y-2.5">
-                {verifyChecks.map((check) => (
-                  <div
-                    key={`${check.type}-${check.host}`}
-                    className="rounded-lg border border-zinc-800 bg-zinc-800/40 p-3.5 text-sm"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-white">
-                        {check.type}{" "}
-                        <code className="text-xs text-zinc-400">
-                          ({check.host})
-                        </code>
-                      </span>
-                      {check.status === "pass" ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-400">
-                          <CheckCircle2
-                            className="h-4 w-4"
-                            aria-hidden="true"
-                          />
-                          Verified
-                        </span>
-                      ) : check.status === "pending" ? (
-                        <span className="inline-flex items-center gap-1 text-zinc-300">
-                          <Clock className="h-4 w-4" aria-hidden="true" />
-                          Optional / Pending
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-red-400">
-                          <AlertCircle
-                            className="h-4 w-4"
-                            aria-hidden="true"
-                          />
-                          Not found
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-xs text-zinc-400 break-all">
-                      Found: {check.actualValue || "Not set"}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="flex flex-col items-center py-4 gap-3">
-              {isVerifying ? (
-                <>
-                  <Loader2
-                    className="h-10 w-10 animate-spin text-indigo-400"
-                    aria-hidden="true"
-                  />
-                  <p role="status" className="text-zinc-300">
-                    Checking live DNS records…
-                  </p>
-                </>
-              ) : (
-                <div className="flex flex-wrap items-center justify-center gap-3">
-                  <Button
-                    type="button"
-                    onClick={() => void handleVerifyDns()}
-                    className="bg-indigo-600 hover:bg-indigo-500 text-white"
-                  >
-                    {verifyChecks ? "Re-check DNS" : "Verify DNS"}
-                  </Button>
-                  <Button
-                    asChild
-                    variant="outline"
-                    className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
-                  >
-                    <Link href="/dashboard">Finish later in Dashboard</Link>
-                  </Button>
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-start">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <Button
                 type="button"
                 onClick={() => setCurrentStep("dns")}
                 variant="ghost"
-                disabled={isVerifying}
+                disabled={isDnsPanelBusy}
               >
                 <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
                 Back to DNS Records
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
+              >
+                <Link
+                  href={`/dashboard/settings?domainId=${encodeURIComponent(setupState.domain._id)}#dns-dkim`}
+                >
+                  Manage in Domain Settings
+                </Link>
               </Button>
             </div>
           </div>

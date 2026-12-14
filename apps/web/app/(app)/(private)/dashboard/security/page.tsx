@@ -50,6 +50,7 @@ import {
 import {
   formatConvexError,
   getWeeklySinceDayUtc,
+  isDomainSendReady,
   resolveSelectedDomainId,
 } from "@/lib/domains";
 
@@ -80,25 +81,31 @@ export function buildDomainSecurityChecks(
   warningCount: number;
   failedCount: number;
 } {
-  const dkimPending =
-    !domain.dkimPublicKey || domain.dkimPublicKey === "pending";
+  const hasRealDkimKey =
+    Boolean(domain.dkimSelector?.trim()) &&
+    Boolean(domain.dkimPublicKey) &&
+    domain.dkimPublicKey !== "pending" &&
+    domain.dkimPublicKey.trim().length >= 300;
+  const dkimGenerating = domain.dkimStatus === "generating";
+  const sendReady = isDomainSendReady(domain);
   const dmarcLower = (domain.dmarcRecord || "").toLowerCase();
   const hasStrictDmarc =
     dmarcLower.includes("p=quarantine") || dmarcLower.includes("p=reject");
 
-  const findLiveCheck = (type: string) =>
-    liveVerification?.checks.find((c) => c.type === type);
+  const effectiveChecks = liveVerification?.checks ?? domain.dnsLastChecks ?? [];
+  const findCheck = (type: string) =>
+    effectiveChecks.find((c) => c.type === type);
 
-  const liveMx = findLiveCheck("MX");
-  const liveSpf = findLiveCheck("TXT (SPF)");
-  const liveDkim = findLiveCheck("TXT (DKIM)");
-  const liveDmarc = findLiveCheck("TXT (DMARC)");
+  const liveMx = findCheck("MX");
+  const liveSpf = findCheck("TXT (SPF)");
+  const liveDkim = findCheck("TXT (DKIM)");
+  const liveDmarc = findCheck("TXT (DMARC)");
 
   const checks: DerivedSecurityCheck[] = [];
 
   // 1. Domain DNS & MX Verification
   const mxStatus: CheckStatus =
-    domain.status === "suspended"
+    domain.status === "suspended" || domain.status === "failed"
       ? "fail"
       : liveMx
         ? liveMx.status === "pass"
@@ -115,7 +122,9 @@ export function buildDomainSecurityChecks(
         ? `MX routing is verified for ${domain.name}`
         : domain.status === "suspended"
           ? `${domain.name} is currently suspended`
-          : `MX records for ${domain.name} are pending verification`,
+          : domain.status === "failed"
+            ? `MX verification failed for ${domain.name}`
+            : `MX records for ${domain.name} are pending verification`,
     status: mxStatus,
     statusLabel:
       mxStatus === "pass"
@@ -130,13 +139,21 @@ export function buildDomainSecurityChecks(
   });
 
   // 2. SPF Policy
-  const spfStatus: CheckStatus = liveSpf
-    ? liveSpf.status === "pass"
-      ? "pass"
-      : "fail"
-    : domain.status === "active" && Boolean(domain.spfRecord)
-      ? "pass"
-      : "warning";
+  const spfStatus: CheckStatus =
+    domain.status === "suspended"
+      ? "fail"
+      : liveSpf
+        ? liveSpf.status === "pass"
+          ? "pass"
+          : "fail"
+        : sendReady && Boolean(domain.spfRecord)
+          ? "pass"
+          : domain.status === "failed" ||
+              domain.dnsVerificationState === "failed" ||
+              (domain.dnsVerificationState === "verifying" &&
+                domain.dnsVerifyPreviousState === "failed")
+            ? "fail"
+            : "warning";
   checks.push({
     id: "spf",
     name: "SPF Record",
@@ -147,41 +164,68 @@ export function buildDomainSecurityChecks(
     statusLabel:
       spfStatus === "pass"
         ? "Pass"
-        : spfStatus === "warning"
-          ? "Pending DNS"
-          : "Missing",
+        : domain.status === "suspended"
+          ? "Suspended"
+          : spfStatus === "warning"
+            ? "Pending DNS"
+            : "Missing",
     message:
       liveSpf && liveSpf.status !== "pass"
         ? `Found: ${liveSpf.actualValue ?? "Not set"}`
         : undefined,
   });
 
-  // 3. DKIM Signing (honest status when real key provisioning is pending)
-  const dkimStatus: CheckStatus = dkimPending
-    ? "warning"
-    : liveDkim
-      ? liveDkim.status === "pass"
-        ? "pass"
-        : "fail"
-      : "pass";
+  // 3. DKIM Signing (2048-bit RSA per-domain status from live/persisted DNS checks)
+  const dkimStatus: CheckStatus =
+    domain.status === "suspended"
+      ? "fail"
+      : dkimGenerating
+        ? "warning"
+        : !hasRealDkimKey || domain.dkimStatus === "failed"
+          ? "fail"
+          : liveDkim
+            ? liveDkim.status === "pass"
+              ? "pass"
+              : "fail"
+            : domain.dkimStatus === "verified"
+              ? "pass"
+              : "warning";
   checks.push({
     id: "dkim",
-    name: "DKIM Signing",
-    description: dkimPending
-      ? `Selector ${domain.dkimSelector}._domainkey is reserved; cryptographic key provisioning is pending`
-      : `DKIM public key configured under ${domain.dkimSelector}._domainkey.${domain.name}`,
+    name: "DKIM Signing (RSA-2048)",
+    description:
+      domain.status === "suspended"
+        ? `DKIM signing is disabled while ${domain.name} is suspended`
+        : dkimGenerating
+          ? `Generating a 2048-bit RSA DKIM key pair for ${domain.name}`
+          : !hasRealDkimKey
+            ? `No 2048-bit RSA DKIM key provisioned for ${domain.name}`
+            : `2048-bit RSA key under ${domain.dkimSelector}._domainkey.${domain.name}`,
     status: dkimStatus,
     statusLabel:
-      dkimStatus === "pass"
-        ? "Active"
-        : dkimStatus === "warning"
-          ? "Pending provisioning"
-          : "Check failed",
-    message: dkimPending
-      ? "Automated per-domain DKIM key generation will be enabled in an upcoming release."
-      : liveDkim && liveDkim.status !== "pass"
-        ? `Found: ${liveDkim.actualValue ?? "Not set"}`
-        : undefined,
+      domain.status === "suspended"
+        ? "Suspended"
+        : dkimStatus === "pass"
+          ? "Verified"
+          : dkimGenerating
+            ? "Generating"
+            : dkimStatus === "warning"
+              ? "Pending DNS"
+              : !hasRealDkimKey
+                ? "Key missing"
+                : "Check failed",
+    message:
+      domain.status === "suspended"
+        ? "Contact support to restore this domain before sending email."
+        : dkimGenerating
+          ? "Wait a few seconds for key generation to complete, then publish the DKIM TXT record."
+          : !hasRealDkimKey
+            ? "Open Domain Settings → DNS & DKIM Verification to generate your 2048-bit RSA key."
+            : liveDkim && liveDkim.status !== "pass"
+              ? `Found: ${liveDkim.actualValue ?? "Not set"}`
+              : dkimStatus === "warning"
+                ? "Publish your DKIM TXT record and verify DNS to enable outbound sending."
+                : undefined,
   });
 
   // 4. DMARC Policy
@@ -224,18 +268,22 @@ export function buildDomainSecurityChecks(
   let summary =
     "Core authentication checks are healthy with optional improvements available.";
 
-  if (domain.status === "suspended" || failedCount >= 2) {
+  if (
+    domain.status === "suspended" ||
+    domain.status === "failed" ||
+    failedCount >= 2
+  ) {
     grade = "F";
     headline = "Security Posture: Action Required";
     summary =
       domain.status === "suspended"
         ? "This domain is suspended and blocked from sending or receiving mail."
-        : "Required DNS records failed live verification. Update your DNS records and re-run the check.";
-  } else if (failedCount === 1 || domain.status !== "active") {
+        : "Required MX, SPF, or DKIM DNS records failed verification. Update your DNS records and re-run the check.";
+  } else if (failedCount === 1 || !sendReady) {
     grade = "C";
     headline = "Security Posture: Setup Incomplete";
     summary =
-      "Complete required MX and SPF DNS verification to activate full mail protection.";
+      "Complete required MX, SPF, and 2048-bit DKIM DNS verification to activate outbound mail protection.";
   } else if (warningCount === 0) {
     grade = "A";
     headline = "Security Posture: Excellent";
@@ -514,8 +562,18 @@ function SecurityLiveSection({
 
   const activeDomain = securitySummary.domain;
   const posture = buildDomainSecurityChecks(activeDomain, liveScanResult);
-  const dkimPending =
-    !activeDomain.dkimPublicKey || activeDomain.dkimPublicKey === "pending";
+  const dkimGenerating = activeDomain.dkimStatus === "generating";
+  const dkimVerified = isDomainSendReady(activeDomain);
+  const hasRealDkimKey =
+    Boolean(activeDomain.dkimSelector?.trim()) &&
+    Boolean(activeDomain.dkimPublicKey) &&
+    activeDomain.dkimPublicKey !== "pending" &&
+    activeDomain.dkimPublicKey.trim().length >= 300;
+  const dkimKeyCardVerified =
+    activeDomain.status !== "suspended" &&
+    hasRealDkimKey &&
+    activeDomain.dkimStatus === "verified";
+  const isDnsVerifying = activeDomain.dnsVerificationState === "verifying";
   const weeklySpam = securitySummary.analytics.totals.spam;
   const weeklyInbound = securitySummary.analytics.totals.received;
   const spamSharePct =
@@ -550,11 +608,17 @@ function SecurityLiveSection({
         <Button
           type="button"
           variant="outline"
-          disabled={isScanning || activeDomain.status === "suspended"}
+          disabled={
+            isScanning ||
+            activeDomain.status === "suspended" ||
+            dkimGenerating ||
+            activeDomain.dnsVerificationState === "verifying" ||
+            !hasRealDkimKey
+          }
           onClick={() => void handleRunDnsScan()}
           className="border-zinc-600 text-zinc-100 hover:bg-zinc-800 shrink-0"
         >
-          {isScanning ? (
+          {isScanning || isDnsVerifying ? (
             <>
               <Loader2
                 className="mr-2 h-4 w-4 animate-spin"
@@ -587,7 +651,7 @@ function SecurityLiveSection({
             type="button"
             aria-label="Dismiss notice"
             onClick={() => setFallbackNotice(null)}
-            className="text-amber-200 hover:text-white"
+            className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded text-amber-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -610,7 +674,7 @@ function SecurityLiveSection({
             type="button"
             aria-label="Dismiss error"
             onClick={() => setScanError(null)}
-            className="text-red-200 hover:text-white"
+            className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded text-red-200 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -657,15 +721,14 @@ function SecurityLiveSection({
                   {posture.failedCount} failed
                 </span>
               )}
-              {activeDomain.status !== "active" &&
-                activeDomain.status !== "suspended" && (
-                  <Link
-                    href={`/dashboard/domains/new?domainId=${encodeURIComponent(activeDomain._id)}`}
-                    className="text-indigo-300 underline hover:text-indigo-200"
-                  >
-                    Complete DNS Setup
-                  </Link>
-                )}
+              {!dkimVerified && activeDomain.status !== "suspended" && (
+                <Link
+                  href={`/dashboard/settings?domainId=${encodeURIComponent(activeDomain._id)}#dns-dkim`}
+                  className="text-indigo-300 underline hover:text-indigo-200"
+                >
+                  Configure DNS &amp; DKIM
+                </Link>
+              )}
             </div>
           </div>
         </div>
@@ -691,9 +754,11 @@ function SecurityLiveSection({
           <span className="text-xs text-zinc-400">
             {liveScanResult
               ? `Live check run ${formatDate(Date.parse(liveScanResult.timestamp))}`
-              : activeDomain.verifiedAt
-                ? `Verified ${formatShortDate(activeDomain.verifiedAt)}`
-                : "Not yet DNS-verified"}
+              : activeDomain.dnsLastCheckedAt
+                ? `Last checked ${formatDate(activeDomain.dnsLastCheckedAt)}`
+                : activeDomain.verifiedAt
+                  ? `Verified ${formatShortDate(activeDomain.verifiedAt)}`
+                  : "Not yet DNS-verified"}
           </span>
         </div>
 
@@ -858,7 +923,7 @@ function SecurityLiveSection({
         onRemoveSuppression={handleRemoveSuppression}
       />
 
-      {/* DKIM Key Status (honest readout — real key provisioning comes in a follow-up) */}
+      {/* DKIM Signing Key (live 2048-bit RSA status & rotation link) */}
       <section
         aria-labelledby="dkim-keys-heading"
         className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6"
@@ -875,7 +940,8 @@ function SecurityLiveSection({
               DKIM Signing Key
             </h2>
             <p className="text-sm text-zinc-400">
-              Domain signing selector and key provisioning status
+              Per-domain 2048-bit RSA selector, DNS verification, and rotation
+              status
             </p>
           </div>
         </div>
@@ -883,25 +949,70 @@ function SecurityLiveSection({
         <div className="mt-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg bg-zinc-800/80 p-4">
             <div className="min-w-0">
-              <p className="text-sm font-medium text-white font-mono break-all">
-                {activeDomain.dkimSelector}._domainkey.{activeDomain.name}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-medium text-white font-mono break-all">
+                  {hasRealDkimKey
+                    ? `${activeDomain.dkimSelector}._domainkey.${activeDomain.name}`
+                    : dkimGenerating
+                      ? "Generating selector…"
+                      : "No active DKIM selector"}
+                </p>
+                {hasRealDkimKey && (
+                  <span className="rounded bg-zinc-700/80 px-2 py-0.5 text-xs font-mono text-zinc-200">
+                    RSA-2048
+                  </span>
+                )}
+                {activeDomain.pendingDkimSelector && (
+                  <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-xs font-medium text-indigo-300">
+                    Rotation staged: {activeDomain.pendingDkimSelector}
+                  </span>
+                )}
+              </div>
               <p className="mt-1 text-xs text-zinc-400">
-                Added {formatShortDate(activeDomain.createdAt)} ·{" "}
-                {dkimPending
-                  ? "Automated RSA key provisioning and rotation are scheduled for an upcoming update."
-                  : "Public DKIM key record is configured."}
+                Created{" "}
+                {formatShortDate(
+                  activeDomain.dkimKeyCreatedAt ?? activeDomain.createdAt
+                )}
+                {activeDomain.dkimVerifiedAt
+                  ? ` · Verified ${formatShortDate(activeDomain.dkimVerifiedAt)}`
+                  : ""}
+                {" · "}
+                {activeDomain.status === "suspended"
+                  ? "Domain is suspended — DKIM signing is disabled."
+                  : dkimGenerating
+                    ? "Generating 2048-bit RSA key pair on the server."
+                    : !hasRealDkimKey
+                      ? "Key provisioning failed — retry in Domain Settings."
+                      : dkimVerified
+                        ? "DKIM public key verified in live DNS; private key encrypted server-side."
+                        : dkimKeyCardVerified
+                          ? "DKIM public key verified in live DNS; fix remaining SPF/MX records in Domain Settings to resume sending."
+                          : "Publish the DKIM TXT record in Domain Settings to unlock outbound sending."}
               </p>
             </div>
             <span
               className={cn(
                 "self-start sm:self-center rounded px-2.5 py-0.5 text-xs font-medium shrink-0",
-                dkimPending
-                  ? "bg-amber-500/15 text-amber-200"
-                  : "bg-emerald-500/15 text-emerald-300"
+                activeDomain.status === "suspended"
+                  ? "bg-red-500/15 text-red-300"
+                  : dkimKeyCardVerified
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : dkimGenerating
+                      ? "bg-indigo-500/15 text-indigo-300"
+                      : !hasRealDkimKey || activeDomain.dkimStatus === "failed"
+                        ? "bg-red-500/15 text-red-300"
+                        : "bg-amber-500/15 text-amber-200"
               )}
             >
-              {dkimPending ? "Pending Provisioning" : "Configured"}
+              {activeDomain.status === "suspended"
+                ? "Suspended"
+                : dkimKeyCardVerified
+                  ? "Verified"
+                  : dkimGenerating
+                    ? "Generating"
+                    : !hasRealDkimKey || activeDomain.dkimStatus === "failed"
+                      ? "Failed"
+                      : "Pending DNS"}
             </span>
           </div>
 
@@ -912,9 +1023,9 @@ function SecurityLiveSection({
             className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
           >
             <Link
-              href={`/dashboard/domains/new?domainId=${encodeURIComponent(activeDomain._id)}`}
+              href={`/dashboard/settings?domainId=${encodeURIComponent(activeDomain._id)}#dns-dkim`}
             >
-              View DNS Records
+              Manage DNS &amp; DKIM Rotation
             </Link>
           </Button>
         </div>

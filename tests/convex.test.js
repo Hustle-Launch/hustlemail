@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import dgram from "node:dgram";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import {
   requireDomainOwnership,
   requireMailboxAccess,
@@ -107,18 +112,58 @@ import {
   resolveClerkIssuerDomain,
 } from "../convex/lib/auth_config";
 import {
+  applyDomainVerificationResultHandler,
   buildDomainDnsRecords,
+  cancelDkimRotationHandler,
+  claimDomainVerificationHandler,
+  claimKeyGenerationHandler,
   createDomainHandler,
   getDomainDnsRecordsHandler,
+  getDomainForDkimSigningHandler,
   getDomainSetupStateHandler,
   getOwnedDomainHandler,
   isValidPublicDomainName,
   listBasicDomainsByOwnerHandler,
   listDomainsByOwnerHandler,
+  listDueVerificationDomainsHandler,
   markDomainVerifiedHandler,
+  markKeyGenerationFailedHandler,
+  promoteStagedDkimKeyHandler,
+  recoverStaleVerifyingDomainHandler,
+  releaseVerificationLockHandler,
   removeDomainHandler,
+  storeGeneratedDkimKeyHandler,
+  storeStagedDkimKeyHandler,
   updateDomainConfigHandler,
 } from "../convex/lib/domains";
+import {
+  MAX_SCHEDULED_DNS_RETRIES,
+  evaluateDkimTxtLookup,
+  formatDkimTxtValue,
+  formatZoneFileTxtValue,
+  getNextDnsRetryDelayMs,
+  isDomainDkimVerified,
+  isDomainSendReady,
+  isValidDkimFqdn,
+  isValidDkimPublicKey,
+  parseDkimTxtRecord,
+  sanitizeDnsText,
+  splitDnsTxtChunks,
+} from "../convex/lib/dkim_shared";
+import {
+  buildDkimKeyAad,
+  canonicalizeBodyRelaxed,
+  canonicalizeHeaderRelaxed,
+  decryptDkimPrivateKey,
+  encryptDkimPrivateKey,
+  extractFromHeaderDomain,
+  generateDkimKeyPair,
+  generateDkimSelector,
+  parseMasterEncryptionKey,
+  resolveDkimEncryptionKeys,
+  signDkimHeader,
+  verifyDkimSignature,
+} from "../convex/lib/dkim_node";
 import {
   createMailboxHandler,
   grantMailboxAccessHandler,
@@ -136,8 +181,21 @@ import {
 } from "../convex/lib/invitations";
 import {
   runDomainDnsChecks,
+  runScheduledVerificationBatchHandler,
+  verifyDkimSelectorOnly,
   verifyOwnedDomainActionHandler,
 } from "../convex/lib/dns_verify";
+
+// Runtime-generated 2048-bit RSA test keypair (zero committed PEM/key literals; gitleaks-clean)
+const SHARED_TEST_RSA_KEYPAIR = generateDkimKeyPair(Date.UTC(2026, 11, 14));
+const SHARED_TEST_DKIM_SELECTOR = SHARED_TEST_RSA_KEYPAIR.selector;
+const SHARED_TEST_DKIM_PUBLIC_KEY = SHARED_TEST_RSA_KEYPAIR.publicKeyBase64;
+const VERIFIED_DKIM_FIELDS = {
+  dkimSelector: SHARED_TEST_DKIM_SELECTOR,
+  dkimPublicKey: SHARED_TEST_DKIM_PUBLIC_KEY,
+  dkimStatus: "verified",
+  dnsVerificationState: "verified",
+};
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const CONVEX_DIR = path.join(REPO_ROOT, "convex");
@@ -208,11 +266,13 @@ describe("Convex static egress & security invariants", () => {
     const domainsSrc = fs.readFileSync(path.join(CONVEX_DIR, "domains.ts"), "utf8");
     expect(domainsSrc).toMatch(/export const getById = internalQuery\(/);
     expect(domainsSrc).toMatch(/export const getByName = internalQuery\(/);
+    expect(domainsSrc).toMatch(/export const getDomainForDkimSigning = internalQuery\(/);
     expect(domainsSrc).toMatch(/export const markVerified = internalMutation\(/);
     expect(domainsSrc).not.toMatch(/export const verify = mutation\(/);
 
     const mutationsSrc = fs.readFileSync(path.join(CONVEX_DIR, "mutations.ts"), "utf8");
-    expect(mutationsSrc).toMatch(/export const verifyDomain = internalMutation\(/);
+    expect(mutationsSrc).not.toMatch(/export const updateDomainDKIM/);
+    expect(mutationsSrc).not.toMatch(/export const verifyDomain/);
     expect(mutationsSrc).toMatch(/export const queueOutboundEmail = internalMutation\(/);
     expect(mutationsSrc).toMatch(/deliveryReceipt:\s*v\.string\(\)/);
 
@@ -252,8 +312,38 @@ describe("Convex static egress & security invariants", () => {
     const usersSrc = fs.readFileSync(path.join(CONVEX_DIR, "users.ts"), "utf8");
     expect(usersSrc).toMatch(/export const getByEmail = internalQuery\(/);
 
-    const dkimStubSrc = fs.readFileSync(path.join(CONVEX_DIR, "lib/dkim_stub.ts"), "utf8");
-    expect(dkimStubSrc).not.toContain("BEGIN RSA PRIVATE KEY");
+    // Legacy dkim_stub.ts must be removed; real Node DKIM modules enforce `"use node";`,
+    // zero hardcoded private keys, internalAction-only dkimActions, and zero public queries on domainDkimKeys
+    expect(fs.existsSync(path.join(CONVEX_DIR, "lib/dkim_stub.ts"))).toBe(false);
+    const dkimNodeSrc = fs.readFileSync(path.join(CONVEX_DIR, "lib/dkim_node.ts"), "utf8");
+    expect(dkimNodeSrc.startsWith('"use node";')).toBe(true);
+    expect(dkimNodeSrc).not.toContain("BEGIN RSA PRIVATE KEY");
+    expect(dkimNodeSrc).not.toContain("BEGIN PRIVATE KEY");
+
+    const dkimActionsSrc = fs.readFileSync(path.join(CONVEX_DIR, "dkimActions.ts"), "utf8");
+    expect(dkimActionsSrc.startsWith('"use node";')).toBe(true);
+    expect(dkimActionsSrc).toMatch(/export const generateAndStoreDKIMKeys = internalAction\(/);
+    expect(dkimActionsSrc).toMatch(/export const signEmailWithDKIM = internalAction\(/);
+    expect(dkimActionsSrc).not.toMatch(/=\s*(?:query|mutation|action)\(/);
+
+    // Convex V8 runtime isolation: no non-`"use node"` file under convex/ may import node:* or dkim_node
+    for (const file of listTsFiles(CONVEX_DIR)) {
+      const raw = fs.readFileSync(file, "utf8");
+      const trimmed = raw.trimStart();
+      const isNodeFile = trimmed.startsWith('"use node";') || trimmed.startsWith("'use node';");
+      const code = stripComments(raw);
+      if (!isNodeFile) {
+        expect(code).not.toMatch(/from\s+["'](?:node:[^"']+|dns\/promises|\.\.?\/(?:lib\/)?dkim_node)["']/);
+      }
+      // No public query may ever touch `domainDkimKeys`
+      if (
+        !file.endsWith("lib/domains.ts") &&
+        !file.endsWith("lib/cleanup.ts") &&
+        !file.endsWith("schema.ts")
+      ) {
+        expect(code).not.toContain("domainDkimKeys");
+      }
+    }
   });
 });
 
@@ -360,16 +450,44 @@ function createFakeCtx(initialTables, identity = null, initialStorage = {}) {
             predicates.push((doc) => doc[field] === val);
             return range;
           },
+          gt(field, val) {
+            predicates.push(
+              (doc) =>
+                doc[field] !== undefined &&
+                doc[field] !== null &&
+                typeof doc[field] === typeof val &&
+                doc[field] > val
+            );
+            return range;
+          },
           gte(field, val) {
-            predicates.push((doc) => doc[field] >= val);
+            predicates.push(
+              (doc) =>
+                doc[field] !== undefined &&
+                doc[field] !== null &&
+                typeof doc[field] === typeof val &&
+                doc[field] >= val
+            );
             return range;
           },
           lte(field, val) {
-            predicates.push((doc) => doc[field] <= val);
+            predicates.push(
+              (doc) =>
+                doc[field] !== undefined &&
+                doc[field] !== null &&
+                typeof doc[field] === typeof val &&
+                doc[field] <= val
+            );
             return range;
           },
           lt(field, val) {
-            predicates.push((doc) => doc[field] < val);
+            predicates.push(
+              (doc) =>
+                doc[field] !== undefined &&
+                doc[field] !== null &&
+                typeof doc[field] === typeof val &&
+                doc[field] < val
+            );
             return range;
           },
         };
@@ -1552,9 +1670,19 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect((await aliceCtx.db.get("domains_1")).config.spamThreshold).toBe(0.65);
     expect((await aliceCtx.db.get("domains_1")).config.catchAllMailbox).toBe("support");
 
-    // markDomainVerified patches status -> active and sets verifiedAt, and refuses suspended domains
+    // markDomainVerified rejects unprovisioned/placeholder DKIM keys, then verifies once a real 2048-bit key is provisioned
+    await expect(
+      markDomainVerifiedHandler(aliceCtx, { id: "domains_1" })
+    ).rejects.toThrow("2048-bit DKIM key");
+    await aliceCtx.db.patch("domains_1", {
+      dkimSelector: SHARED_TEST_DKIM_SELECTOR,
+      dkimPublicKey: SHARED_TEST_DKIM_PUBLIC_KEY,
+      dkimStatus: "pending",
+    });
     await markDomainVerifiedHandler(aliceCtx, { id: "domains_1" });
     expect((await aliceCtx.db.get("domains_1")).status).toBe("active");
+    expect((await aliceCtx.db.get("domains_1")).dkimStatus).toBe("verified");
+    expect((await aliceCtx.db.get("domains_1")).dnsVerificationState).toBe("verified");
     expect(typeof (await aliceCtx.db.get("domains_1")).verifiedAt).toBe("number");
     await aliceCtx.db.patch("domains_1", { status: "suspended" });
     await expect(
@@ -1698,188 +1826,186 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     ).rejects.toThrow("Mailbox limit reached");
   });
 
-  test("verifyOwnedDomainActionHandler enforces auth/ownership, handles pending DKIM honestly, rejects spoofed records, and only calls markVerified when checks pass", async () => {
-    const baseDomain = {
-      _id: "domains_1",
-      name: "acme.com",
-      ownerId: "clerk_alice",
-      status: "pending",
-      dkimSelector: "hustlemailabc",
-      dkimPublicKey: "pending",
-    };
-
+  test("verifyOwnedDomainActionHandler enforces auth/ownership, requires exact 2048-bit DKIM match, handles active-domain safety, and persists CAS results", async () => {
     const enodata = () => {
       const e = new Error("ENODATA");
       e.code = "ENODATA";
       return Promise.reject(e);
     };
 
-    // Unauthenticated & cross-tenant rejected without marking verified
-    let markedCount = 0;
-    await expect(
-      verifyOwnedDomainActionHandler("domains_1", {
-        getIdentity: async () => null,
-        loadDomain: async () => baseDomain,
-        markVerified: async () => {
-          markedCount++;
+    const makeCtxWithDomain = (overrides = {}) =>
+      createFakeCtx(
+        {
+          domains: [
+            {
+              _id: "domains_1",
+              name: "acme.com",
+              ownerId: "clerk_alice",
+              status: "pending",
+              dkimSelector: SHARED_TEST_DKIM_SELECTOR,
+              dkimPublicKey: SHARED_TEST_DKIM_PUBLIC_KEY,
+              dkimStatus: "pending",
+              dnsVerificationState: "pending",
+              dnsVerificationAttempts: 0,
+              dnsNextCheckAt: 1000,
+              spfRecord: "v=spf1 include:_spf.resend.com ~all",
+              dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@acme.com",
+              config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+              createdAt: 1000,
+              ...overrides,
+            },
+          ],
+          domainDkimKeys: [],
         },
-        resolver: { resolveMx: async () => [], resolveTxt: enodata, resolveCname: enodata },
-      })
-    ).rejects.toThrow("Unauthorized");
-    await expect(
-      verifyOwnedDomainActionHandler("domains_1", {
-        getIdentity: async () => ({ subject: "clerk_bob" }),
-        loadDomain: async () => baseDomain,
-        markVerified: async () => {
-          markedCount++;
-        },
-        resolver: { resolveMx: async () => [], resolveTxt: enodata, resolveCname: enodata },
-      })
-    ).rejects.toThrow("Unauthorized");
-    expect(markedCount).toBe(0);
+        null
+      );
 
-    // Pending DKIM + valid MX & SPF passes even when optional DMARC & app CNAME are unset, calling markVerified once
-    const passRes = await verifyOwnedDomainActionHandler("domains_1", {
-      getIdentity: async () => ({ subject: "clerk_alice" }),
-      loadDomain: async () => baseDomain,
-      markVerified: async () => {
-        markedCount++;
-      },
-      resolver: {
-        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com." }],
-        resolveTxt: async (host) => {
-          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
-          return enodata();
-        },
+    const runVerify = (ctx, identity, resolver, nowMs = 50_000, timeoutMs) =>
+      verifyOwnedDomainActionHandler("domains_1", {
+        getIdentity: async () => identity,
+        claimVerification: (args) => claimDomainVerificationHandler(ctx, args, nowMs),
+        applyResult: (args) => applyDomainVerificationResultHandler(ctx, args, nowMs + 100),
+        releaseLock: (args) => releaseVerificationLockHandler(ctx, args, nowMs + 100),
+        resolver,
+        timeoutMs,
+      });
+
+    // Unauthenticated & cross-tenant rejected
+    await expect(
+      runVerify(makeCtxWithDomain(), null, {
+        resolveMx: async () => [],
+        resolveTxt: enodata,
         resolveCname: enodata,
+      })
+    ).rejects.toThrow("Unauthorized");
+    await expect(
+      runVerify(makeCtxWithDomain(), { subject: "clerk_bob" }, {
+        resolveMx: async () => [],
+        resolveTxt: enodata,
+        resolveCname: enodata,
+      })
+    ).rejects.toThrow("Unauthorized");
+
+    // Suspended and generating domains are rejected cleanly before DNS lookup
+    await expect(
+      runVerify(makeCtxWithDomain({ status: "suspended" }), { subject: "clerk_alice" }, {
+        resolveMx: async () => [],
+        resolveTxt: enodata,
+        resolveCname: enodata,
+      })
+    ).rejects.toThrow("Domain is suspended");
+    await expect(
+      runVerify(
+        makeCtxWithDomain({ dkimStatus: "generating", dkimSelector: "", dkimPublicKey: "" }),
+        { subject: "clerk_alice" },
+        { resolveMx: async () => [], resolveTxt: enodata, resolveCname: enodata }
+      )
+    ).rejects.toThrow("still generating");
+
+    // Missing DKIM or mismatched DKIM key MUST fail even when MX & SPF pass
+    const otherPair = generateDkimKeyPair(Date.UTC(2026, 11, 14));
+    const mismatchCtx = makeCtxWithDomain();
+    const mismatchRes = await runVerify(mismatchCtx, { subject: "clerk_alice" }, {
+      resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com." }],
+      resolveTxt: async (host) => {
+        if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+        if (host === `${SHARED_TEST_DKIM_SELECTOR}._domainkey.acme.com`) {
+          return [[formatDkimTxtValue(otherPair.publicKeyBase64)]];
+        }
+        return enodata();
       },
+      resolveCname: enodata,
+    });
+    expect(mismatchRes.verified).toBe(false);
+    expect(mismatchRes.status).toBe("pending");
+    expect(mismatchRes.dkimStatus).toBe("pending");
+    expect(mismatchRes.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("fail");
+    // Manual check does NOT burn the 12-attempt cron budget
+    expect((await mismatchCtx.db.get("domains_1")).dnsVerificationAttempts).toBe(0);
+
+    // 10-second manual cooldown enforced atomically via lastManualVerifyAt
+    await expect(
+      runVerify(mismatchCtx, { subject: "clerk_alice" }, {
+        resolveMx: async () => [],
+        resolveTxt: enodata,
+        resolveCname: enodata,
+      }, 52_000)
+    ).rejects.toThrow("wait a few seconds");
+
+    // Exact MX + SPF + 2048-bit DKIM (multi-chunk TXT) passes & activates domain
+    const dkimFull = formatDkimTxtValue(SHARED_TEST_DKIM_PUBLIC_KEY);
+    const passCtx = makeCtxWithDomain();
+    const passRes = await runVerify(passCtx, { subject: "clerk_alice" }, {
+      resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com." }],
+      resolveTxt: async (host) => {
+        if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+        if (host === `${SHARED_TEST_DKIM_SELECTOR}._domainkey.acme.com`) {
+          return [[dkimFull.slice(0, 200), dkimFull.slice(200)]];
+        }
+        return enodata();
+      },
+      resolveCname: async () => ["app.external-host.com"], // optional CNAME failure does not block
     });
     expect(passRes.verified).toBe(true);
     expect(passRes.status).toBe("active");
-    expect(passRes.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("pending");
-    expect(passRes.checks.find((c) => c.type === "CNAME").status).toBe("pending");
-    expect(markedCount).toBe(1);
+    expect(passRes.dkimStatus).toBe("verified");
+    expect(passRes.dnsVerificationState).toBe("verified");
+    expect(passRes.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("pass");
+    expect(passRes.checks.find((c) => c.type === "CNAME").status).toBe("fail");
 
-    // Provisioned DKIM rejects literal p=pending and does NOT call markVerified
-    const fakeDkimRes = await verifyOwnedDomainActionHandler("domains_1", {
-      getIdentity: async () => ({ subject: "clerk_alice" }),
-      loadDomain: async () => ({ ...baseDomain, dkimPublicKey: "MIGfMA0GCSqGSIb3DQEBAQUAA4" }),
-      markVerified: async () => {
-        markedCount++;
+    // Active domain with transient ESERVFAIL/ETIMEOUT preserves active+verified status!
+    const transientRes = await runVerify(passCtx, { subject: "clerk_alice" }, {
+      resolveMx: async () => {
+        const e = new Error("ESERVFAIL");
+        e.code = "ESERVFAIL";
+        throw e;
       },
-      resolver: {
-        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
-        resolveTxt: async (host) => {
-          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
-          if (host === "hustlemailabc._domainkey.acme.com") return [["v=DKIM1; k=rsa; p=pending"]];
-          return enodata();
-        },
-        resolveCname: enodata,
+      resolveTxt: async () => {
+        const e = new Error("ETIMEOUT");
+        e.code = "ETIMEOUT";
+        throw e;
       },
-    });
-    expect(fakeDkimRes.verified).toBe(false);
-    expect(fakeDkimRes.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("fail");
-    expect(markedCount).toBe(1);
+      resolveCname: enodata,
+    }, 80_000);
+    expect(transientRes.verified).toBe(false);
+    expect(transientRes.status).toBe("active");
+    expect(transientRes.dkimStatus).toBe("verified");
+    expect(transientRes.dnsVerificationState).toBe("verified");
 
-    // Optional app CNAME pointing elsewhere reports diagnostic "fail" without blocking required MX/SPF verification
-    const externalAppCname = await runDomainDnsChecks({
-      domain: "acme.com",
-      dkimSelector: "hustlemailabc",
-      dkimPending: true,
-      resolver: {
-        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
-        resolveTxt: async (host) => {
-          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
-          return enodata();
-        },
-        resolveCname: async () => ["app.external-host.com"],
+    // Active domain where MX still passes but DKIM was removed authoritatively:
+    // keeps status="active" (no silent inbound drop) while setting dkimStatus="failed" & dnsVerificationState="failed" (blocks outbound send/sign!)
+    const dkimRemovedRes = await runVerify(passCtx, { subject: "clerk_alice" }, {
+      resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+      resolveTxt: async (host) => {
+        if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+        return enodata();
       },
-    });
-    expect(externalAppCname.verified).toBe(true);
-    expect(externalAppCname.checks.find((c) => c.type === "CNAME").status).toBe("fail");
+      resolveCname: enodata,
+    }, 110_000);
+    expect(dkimRemovedRes.verified).toBe(false);
+    expect(dkimRemovedRes.status).toBe("active");
+    expect(dkimRemovedRes.dkimStatus).toBe("failed");
+    expect(dkimRemovedRes.dnsVerificationState).toBe("failed");
+    expect(isDomainSendReady(await passCtx.db.get("domains_1"))).toBe(false);
 
-    // Suspended domain rejection, already-active idempotency, valid provisioned DKIM pass / empty p= fail, SERVFAIL & timeout
-    await expect(
-      verifyOwnedDomainActionHandler("domains_1", {
-        getIdentity: async () => ({ subject: "clerk_alice" }),
-        loadDomain: async () => ({ ...baseDomain, status: "suspended" }),
-        markVerified: async () => {
-          markedCount++;
-        },
-        resolver: { resolveMx: async () => [], resolveTxt: enodata, resolveCname: enodata },
-      })
-    ).rejects.toThrow("Domain is suspended");
-
-    const activeAlready = await verifyOwnedDomainActionHandler("domains_1", {
-      getIdentity: async () => ({ subject: "clerk_alice" }),
-      loadDomain: async () => ({ ...baseDomain, status: "active" }),
-      markVerified: async () => {
-        markedCount++;
-      },
-      resolver: {
-        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
-        resolveTxt: async (host) => {
-          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
-          return enodata();
-        },
-        resolveCname: enodata,
-      },
-    });
-    expect(activeAlready.verified).toBe(true);
-    expect(markedCount).toBe(1); // Not re-called when already active
-
-    const validDkim = await runDomainDnsChecks({
-      domain: "acme.com",
-      dkimSelector: "hustlemailabc",
-      dkimPending: false,
-      resolver: {
-        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
-        resolveTxt: async (host) => {
-          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
-          if (host === "hustlemailabc._domainkey.acme.com") {
-            return [["v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEF"]];
-          }
-          return enodata();
-        },
-        resolveCname: enodata,
-      },
-    });
-    expect(validDkim.verified).toBe(true);
-    expect(validDkim.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("pass");
-
-    const emptyDkim = await runDomainDnsChecks({
-      domain: "acme.com",
-      dkimSelector: "hustlemailabc",
-      dkimPending: false,
-      resolver: {
-        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
-        resolveTxt: async (host) => {
-          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
-          if (host === "hustlemailabc._domainkey.acme.com") return [["v=DKIM1; k=rsa; p="]];
-          return enodata();
-        },
-        resolveCname: enodata,
-      },
-    });
-    expect(emptyDkim.verified).toBe(false);
-    expect(emptyDkim.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("fail");
-
+    // Timeout & E* resolver errors report clean diagnostic messages
     const timeoutCheck = await runDomainDnsChecks({
       domain: "acme.com",
-      dkimSelector: "hustlemailabc",
-      dkimPending: true,
+      dkimSelector: SHARED_TEST_DKIM_SELECTOR,
+      expectedDkimPublicKey: SHARED_TEST_DKIM_PUBLIC_KEY,
       timeoutMs: 15,
       resolver: {
         resolveMx: () => new Promise(() => {}),
         resolveTxt: async () => {
-          const e = new Error("SERVFAIL");
-          e.code = "SERVFAIL";
+          const e = new Error("ESERVFAIL");
+          e.code = "ESERVFAIL";
           throw e;
         },
         resolveCname: enodata,
       },
     });
     expect(timeoutCheck.verified).toBe(false);
+    expect(timeoutCheck.hadTransientRequiredError).toBe(true);
     expect(timeoutCheck.checks.find((c) => c.type === "MX").actualValue).toContain("timed out");
     expect(timeoutCheck.checks.find((c) => c.type === "TXT (SPF)").actualValue).toContain("DNS server failed");
   });
@@ -2488,10 +2614,11 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     // 3. getWritableMailboxForSendHandler uniform deny vs domain_inactive/alias/allow
     const sendAuthTables = () => ({
       domains: [
-        { _id: "dom_1", name: "acme.com", ownerId: "clerk_owner", status: "active" },
-        { _id: "dom_2", name: "other.com", ownerId: "clerk_other", status: "active" },
+        { _id: "dom_1", name: "acme.com", ownerId: "clerk_owner", status: "active", ...VERIFIED_DKIM_FIELDS },
+        { _id: "dom_2", name: "other.com", ownerId: "clerk_other", status: "active", ...VERIFIED_DKIM_FIELDS },
         { _id: "dom_pending", name: "unclaimed.com", ownerId: "clerk_owner", status: "pending" },
         { _id: "dom_suspended", name: "suspended.com", ownerId: "clerk_owner", status: "suspended" },
+        { _id: "dom_unverified_dkim", name: "nodkim.com", ownerId: "clerk_owner", status: "active", dkimStatus: "pending", dnsVerificationState: "pending" },
       ],
       mailboxes: [
         { _id: "mb_shared", domainId: "dom_1", name: "support", type: "shared", displayName: "Support" },
@@ -2499,6 +2626,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
         { _id: "mb_other", domainId: "dom_2", name: "ceo", type: "personal" },
         { _id: "mb_pending", domainId: "dom_pending", name: "security", type: "personal" },
         { _id: "mb_suspended", domainId: "dom_suspended", name: "ops", type: "personal" },
+        { _id: "mb_unverified_dkim", domainId: "dom_unverified_dkim", name: "hello", type: "personal" },
       ],
       users: [
         { _id: "u_mem", clerkId: "clerk_member", email: "m@acme.com", name: "M" },
@@ -2578,6 +2706,20 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     ).toEqual(deniedUnauth);
     expect(
       await getWritableMailboxForSendHandler(
+        createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
+        { mailboxId: "mb_unverified_dkim" }
+      )
+    ).toEqual({
+      allowed: false,
+      role: "owner",
+      address: null,
+      type: "personal",
+      domainId: "dom_unverified_dkim",
+      dkimVerified: false,
+      reason: "dkim_unverified",
+    });
+    expect(
+      await getWritableMailboxForSendHandler(
         createFakeCtx(sendAuthTables(), { subject: "clerk_member" }),
         { mailboxId: "mb_shared" }
       )
@@ -2587,6 +2729,8 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
       address: "support@acme.com",
       type: "shared",
       domainId: "dom_1",
+      dkimVerified: true,
+      dkimSelector: SHARED_TEST_DKIM_SELECTOR,
       maxAttachmentSize: 5 * 1024 * 1024,
       suppressedRecipients: [],
     });
@@ -3648,6 +3792,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
             name: "workspace.test",
             ownerId: "clerk_owner",
             status: "active",
+            ...VERIFIED_DKIM_FIELDS,
             config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 5 * 1024 * 1024 },
           },
           {
@@ -3655,6 +3800,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
             name: "other.test",
             ownerId: "clerk_other",
             status: "active",
+            ...VERIFIED_DKIM_FIELDS,
             config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 5 * 1024 * 1024 },
           },
         ],
@@ -4031,6 +4177,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
             name: "workspace.test",
             ownerId: "clerk_owner",
             status: "active",
+            ...VERIFIED_DKIM_FIELDS,
             config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 50 * 1024 * 1024 },
           },
           {
@@ -4038,6 +4185,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
             name: "victim.test",
             ownerId: "clerk_victim",
             status: "active",
+            ...VERIFIED_DKIM_FIELDS,
             config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 2 * 1024 * 1024 },
           },
         ],
@@ -4538,4 +4686,1111 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(cronStep2).toEqual({ done: true, deleted: 3 });
     expect(cronCtx.storageBlobs.size).toBe(0);
   });
+
+  test("Per-domain 2048-bit RSA DKIM keygen, HKDF+AES-256-GCM AAD encryption/rollover, RFC 6376 signing & verification, and strict TXT parsing", () => {
+    // 1. Real 2048-bit RSA keypair + unique CSPRNG selectors <= 21 chars (220-char domain FQDN <= 253)
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+    const pair1 = generateDkimKeyPair(now);
+    const pair2 = generateDkimKeyPair(now);
+    expect(pair1.selector).toMatch(/^hm202612[0-9a-f]{8}$/);
+    expect(pair1.selector.length).toBe(16);
+    expect(pair1.selector).not.toBe(pair2.selector);
+    expect(generateDkimSelector(now)).not.toBe(generateDkimSelector(now));
+
+    const maxLenDomain = `${"a".repeat(55)}.${"b".repeat(55)}.${"c".repeat(55)}.${"d".repeat(48)}.com`;
+    expect(maxLenDomain.length).toBe(220);
+    expect(isValidPublicDomainName(maxLenDomain)).toBe(true);
+    expect(isValidDkimFqdn(pair1.selector, maxLenDomain)).toBe(true);
+
+    const pubObj = crypto.createPublicKey({
+      key: Buffer.from(pair1.publicKeyBase64, "base64"),
+      format: "der",
+      type: "spki",
+    });
+    expect(pubObj.asymmetricKeyType).toBe("rsa");
+    expect(pubObj.asymmetricKeyDetails?.modulusLength).toBe(2048);
+    expect(isValidDkimPublicKey(pair1.publicKeyBase64)).toBe(true);
+    expect(isValidDkimPublicKey("pending")).toBe(false);
+    expect(isValidDkimPublicKey("")).toBe(false);
+
+    // Weak 1024-bit RSA key and malformed ASN.1 DER SPKI payloads must be rejected
+    const weak1024 = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 1024,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+    expect(isValidDkimPublicKey(weak1024)).toBe(false);
+
+    // Crafted SPKI with exponent e=1 (02 02 00 01) or trailing garbage after OID MUST fail
+    const validDer = Buffer.from(pair1.publicKeyBase64, "base64");
+    const forgedE1 = Buffer.from(validDer);
+    // Replace final 5 bytes (02 03 01 00 01 = e=65537) with 02 03 00 00 01 (non-minimal e=1)
+    const expOffset = forgedE1.lastIndexOf(Buffer.from([0x02, 0x03, 0x01, 0x00, 0x01]));
+    expect(expOffset).toBeGreaterThan(200);
+    forgedE1[expOffset + 2] = 0x00;
+    forgedE1[expOffset + 3] = 0x00;
+    forgedE1[expOffset + 4] = 0x01;
+    expect(isValidDkimPublicKey(forgedE1.toString("base64"))).toBe(false);
+    expect(
+      isValidDkimPublicKey(
+        Buffer.concat([validDer, Buffer.from([0x00])]).toString("base64")
+      )
+    ).toBe(false);
+
+    // 2. Master key parsing (hex strictly before base64, .trim(), 44-60 char weak hex rejected) + AES-256-GCM envelope + AAD tamper + rollover
+    const keyHexA = Buffer.alloc(32, 0x1a).toString("hex");
+    const keyHexB = Buffer.alloc(32, 0x2b).toString("hex");
+    const keyB64 = Buffer.alloc(32, 0x3c).toString("base64");
+    expect(parseMasterEncryptionKey(`  ${keyHexA}\n`)?.length).toBe(32);
+    expect(parseMasterEncryptionKey(keyB64)?.length).toBe(32);
+    expect(parseMasterEncryptionKey("short-weak-key")).toBeNull();
+    expect(parseMasterEncryptionKey("a".repeat(48))).toBeNull(); // 192-bit hex MUST NOT fall through to base64!
+    expect(parseMasterEncryptionKey("f".repeat(44))).toBeNull();
+    expect(parseMasterEncryptionKey("   ")).toBeNull();
+    expect(() => resolveDkimEncryptionKeys({})).toThrow("DKIM_ENCRYPTION_KEY");
+    // Empty/whitespace DKIM_ENCRYPTION_KEY_PREVIOUS is ignored cleanly
+    const resolvedOnlyPrimary = resolveDkimEncryptionKeys({
+      DKIM_ENCRYPTION_KEY: `${keyHexA}\n`,
+      DKIM_ENCRYPTION_KEY_PREVIOUS: "   \n",
+    });
+    expect(resolvedOnlyPrimary.previous).toBeUndefined();
+
+    const aad1 = buildDkimKeyAad("dom_1", pair1.selector);
+    const aad2 = buildDkimKeyAad("dom_2", pair1.selector);
+    const encrypted1 = encryptDkimPrivateKey(
+      pair1.privateKeyPem,
+      aad1,
+      resolvedOnlyPrimary.primary
+    );
+    const encrypted1Again = encryptDkimPrivateKey(
+      pair1.privateKeyPem,
+      aad1,
+      resolvedOnlyPrimary.primary
+    );
+    // Fresh salt + IV produces distinct ciphertexts
+    expect(encrypted1).not.toBe(encrypted1Again);
+    expect(encrypted1).not.toContain("PRIVATE KEY");
+    expect(encrypted1.split(":").length).toBe(5);
+    expect(decryptDkimPrivateKey(encrypted1, aad1, resolvedOnlyPrimary)).toBe(
+      pair1.privateKeyPem
+    );
+
+    // Cross-domain AAD transplant, truncated tag, and wrong master key MUST fail even when PREVIOUS key is configured
+    const rolloverKeys = resolveDkimEncryptionKeys({
+      DKIM_ENCRYPTION_KEY: keyHexB,
+      DKIM_ENCRYPTION_KEY_PREVIOUS: keyHexA,
+    });
+    expect(decryptDkimPrivateKey(encrypted1, aad1, rolloverKeys)).toBe(
+      pair1.privateKeyPem
+    );
+    expect(() => decryptDkimPrivateKey(encrypted1, aad2, rolloverKeys)).toThrow(
+      "Failed to decrypt"
+    );
+    const parts = encrypted1.split(":");
+    parts[3] = Buffer.alloc(8, 0xaa).toString("base64"); // truncated 8-byte tag
+    expect(() => decryptDkimPrivateKey(parts.join(":"), aad1, rolloverKeys)).toThrow(
+      "Invalid encrypted DKIM key parameters"
+    );
+    // Non-canonical base64 chars in envelope MUST be rejected
+    const badB64Parts = encrypted1.split(":");
+    badB64Parts[1] = `${badB64Parts[1]}!!!`;
+    expect(() => decryptDkimPrivateKey(badB64Parts.join(":"), aad1, rolloverKeys)).toThrow(
+      "Invalid encrypted DKIM key"
+    );
+    const wrongKeys = resolveDkimEncryptionKeys({
+      DKIM_ENCRYPTION_KEY: Buffer.alloc(32, 0x99).toString("hex"),
+    });
+    expect(() => decryptDkimPrivateKey(encrypted1, aad1, wrongKeys)).toThrow(
+      "Failed to decrypt"
+    );
+
+    // 3. RFC 6376 relaxed canonicalization, empty-body bh=, quoted-string From alignment, oversigning, and RSA-SHA256 sign/verify
+    expect(canonicalizeBodyRelaxed("")).toBe("");
+    expect(canonicalizeBodyRelaxed("\r\n\r\n")).toBe("");
+    const emptyBodyHash = crypto
+      .createHash("sha256")
+      .update(canonicalizeBodyRelaxed(""), "utf8")
+      .digest("base64");
+    expect(emptyBodyHash).toBe("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
+    expect(canonicalizeBodyRelaxed("Hello   world \t \nLine 2  \r\n\r\n")).toBe(
+      "Hello world\r\nLine 2\r\n"
+    );
+    expect(
+      canonicalizeHeaderRelaxed("  Subject ", "Hello\r\n \t  World  ")
+    ).toBe("subject:Hello World");
+
+    // Quoted display-name spoofing, multi-address headers, and malformed angle brackets MUST NOT fool From extraction
+    expect(
+      extractFromHeaderDomain('"user@acme.com" <spoof@evil.com>')
+    ).toBe("evil.com");
+    expect(extractFromHeaderDomain('Support <support@sub.acme.com>')).toBe(
+      "sub.acme.com"
+    );
+    expect(extractFromHeaderDomain("attacker@evil.com, <ok@acme.com>")).toBeNull();
+    expect(extractFromHeaderDomain("<a@acme.com> <b@evil.com>")).toBeNull();
+    expect(extractFromHeaderDomain("<user@evil.com(c).acme.com>")).toBeNull();
+    expect(extractFromHeaderDomain("Support\r\n <support@acme.com>")).toBe("acme.com");
+
+    const headers = {
+      From: 'Acme Support <support@acme.com>',
+      To: "customer@example.org",
+      Subject: "Invoice   #42\r\n \t Ready",
+      Date: "Mon, 14 Dec 2026 09:30:00 +0000",
+      "Message-ID": "<msg-42@acme.com>",
+    };
+    const body = "Hello   customer \t\nYour invoice is ready.\n\n";
+    const sigHeader = signDkimHeader({
+      privateKeyPem: pair1.privateKeyPem,
+      domain: "acme.com",
+      selector: pair1.selector,
+      headers,
+      body,
+      timestampSec: 1797240600,
+    });
+    expect(sigHeader).toContain(`d=acme.com; s=${pair1.selector};`);
+    expect(sigHeader).toContain("a=rsa-sha256; c=relaxed/relaxed;");
+    // Singleton oversigning includes critical headers cleanly
+    expect(sigHeader).toContain("h=from:");
+    expect(sigHeader).not.toContain("h=dkim-signature");
+
+    expect(
+      verifyDkimSignature({
+        publicKeyBase64: pair1.publicKeyBase64,
+        dkimSignatureHeader: sigHeader,
+        headers,
+        body,
+      })
+    ).toEqual({ valid: true });
+
+    // Empty body round-trip verifies with canonical empty SHA-256 bh=
+    const emptySig = signDkimHeader({
+      privateKeyPem: pair1.privateKeyPem,
+      domain: "acme.com",
+      selector: pair1.selector,
+      headers,
+      body: "",
+      timestampSec: 1797240600,
+    });
+    expect(emptySig).toContain("bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=;");
+    expect(
+      verifyDkimSignature({
+        publicKeyBase64: pair1.publicKeyBase64,
+        dkimSignatureHeader: emptySig,
+        headers,
+        body: "",
+      })
+    ).toEqual({ valid: true });
+
+    // Tampered body, tampered header, wrong public key, misaligned From, and CRLF header injection MUST fail
+    expect(
+      verifyDkimSignature({
+        publicKeyBase64: pair1.publicKeyBase64,
+        dkimSignatureHeader: sigHeader,
+        headers,
+        body: `${body}tampered`,
+      }).valid
+    ).toBe(false);
+    expect(
+      verifyDkimSignature({
+        publicKeyBase64: pair1.publicKeyBase64,
+        dkimSignatureHeader: sigHeader,
+        headers: { ...headers, Subject: "Tampered Subject" },
+        body,
+      }).valid
+    ).toBe(false);
+    expect(
+      verifyDkimSignature({
+        publicKeyBase64: pair2.publicKeyBase64,
+        dkimSignatureHeader: sigHeader,
+        headers,
+        body,
+      }).valid
+    ).toBe(false);
+    expect(() =>
+      signDkimHeader({
+        privateKeyPem: pair1.privateKeyPem,
+        domain: "acme.com",
+        selector: pair1.selector,
+        headers: { ...headers, From: '"ok@acme.com" <spoof@evil.com>' },
+        body,
+      })
+    ).toThrow("does not align");
+    expect(() =>
+      signDkimHeader({
+        privateKeyPem: pair1.privateKeyPem,
+        domain: "acme.com",
+        selector: pair1.selector,
+        headers: { ...headers, Subject: "Bad\r\nBcc: evil@attacker.com" },
+        body,
+      })
+    ).toThrow("Header injection");
+
+    // 4. Strict RFC 6376 DKIM TXT parsing & lookup matching
+    const fullTxt = formatDkimTxtValue(pair1.publicKeyBase64);
+    expect(splitDnsTxtChunks(fullTxt, 255).length).toBe(2);
+    expect(formatZoneFileTxtValue(fullTxt, 255)).toContain('" "');
+    // Omitted k= defaults to rsa; internal whitespace inside p= is stripped per RFC 6376
+    const omittedKWithFws = `v=DKIM1; p=${pair1.publicKeyBase64.slice(0, 60)} ${pair1.publicKeyBase64.slice(60)};`;
+    expect(parseDkimTxtRecord(omittedKWithFws).ok).toBe(true);
+    expect(
+      evaluateDkimTxtLookup([[omittedKWithFws]], pair1.publicKeyBase64).matched
+    ).toBe(true);
+    // Rejects duplicate tags, uppercase RFC 6376 tags, non-ASCII whitespace in p=, multiple TXT records, revoked p=, non-rsa k=, non-sha256 h=, non-email s=
+    expect(parseDkimTxtRecord(`v=DKIM1; k=rsa; p=${pair1.publicKeyBase64}; p=`).ok).toBe(false);
+    expect(parseDkimTxtRecord(`V=DKIM1; K=RSA; P=${pair1.publicKeyBase64}`).ok).toBe(false);
+    expect(parseDkimTxtRecord(`v=DKIM1; k=RSA; p=${pair1.publicKeyBase64}`).ok).toBe(false);
+    expect(
+      parseDkimTxtRecord(
+        `v=DKIM1; k=rsa; p=${pair1.publicKeyBase64.slice(0, 40)}\u00a0${pair1.publicKeyBase64.slice(40)}`
+      ).ok
+    ).toBe(false);
+    expect(parseDkimTxtRecord(`v=DKIM1; k=ed25519; p=${pair1.publicKeyBase64}`).ok).toBe(false);
+    expect(parseDkimTxtRecord(`v=DKIM1; k=rsa; h=sha1; p=${pair1.publicKeyBase64}`).ok).toBe(false);
+    expect(parseDkimTxtRecord(`v=DKIM1; k=rsa; s=other; p=${pair1.publicKeyBase64}`).ok).toBe(false);
+    expect(
+      evaluateDkimTxtLookup([[fullTxt], [fullTxt]], pair1.publicKeyBase64).matched
+    ).toBe(false);
+    // verifyDkimSignature rejects empty interior tags and unsupported canonicalization
+    expect(
+      verifyDkimSignature({
+        publicKeyBase64: pair1.publicKeyBase64,
+        dkimSignatureHeader: sigHeader.replace("c=relaxed/relaxed", "c=simple/simple"),
+        headers,
+        body,
+      }).valid
+    ).toBe(false);
+    expect(
+      verifyDkimSignature({
+        publicKeyBase64: pair1.publicKeyBase64,
+        dkimSignatureHeader: sigHeader.replace("a=rsa-sha256;", "a=rsa-sha256; ;"),
+        headers,
+        body,
+      }).valid
+    ).toBe(false);
+    // sanitizeDnsText strictly enforces <= maxBytes UTF-8 length even with multi-byte chars + ellipsis
+    const longUnicode = "🔒".repeat(120);
+    const sanitized = sanitizeDnsText(longUnicode, 40);
+    expect(Buffer.byteLength(sanitized, "utf8")).toBeLessThanOrEqual(40);
+    expect(sanitized.endsWith("…")).toBe(true);
+  });
+
+  test("Keygen CAS, mid-keygen deletion orphan prevention, scheduled cron bounded 12-retry backoff, stale verifying recovery, rotation lifecycle & Stage 0 key purge", async () => {
+    const t0 = 1_700_000_000_000;
+    const masterKey = Buffer.alloc(32, 0x42);
+
+    // 1. Domain creation schedules keygen and leaves dnsNextCheckAt undefined (never starves cron)
+    const ctx = createFakeCtx(
+      {
+        domains: [],
+        domainDkimKeys: [],
+        mailboxes: [],
+        messages: [],
+        outboundQueue: [],
+        storedAttachments: [],
+        suppressions: [],
+        deliveryEvents: [],
+        activityLog: [],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+        mailboxCounters: [],
+        mailboxInvitations: [],
+        mailboxAccess: [],
+      },
+      { subject: "clerk_alice" }
+    );
+
+    const domId = await createDomainHandler(
+      ctx,
+      { name: "fresh.example.org" },
+      "internal.dkimActions.generateAndStoreDKIMKeys",
+      t0
+    );
+    const initialDoc = await ctx.db.get(domId);
+    expect(initialDoc.dkimStatus).toBe("generating");
+    expect(initialDoc.dkimSelector).toBe("");
+    expect(initialDoc.dkimPublicKey).toBe("");
+    expect("dkimPrivateKey" in initialDoc).toBe(false);
+    expect(initialDoc.dnsNextCheckAt).toBeUndefined();
+    expect(ctx.scheduled.length).toBe(1);
+    const genNonce = ctx.scheduled[0].args.nonce;
+
+    // Generating domain (dnsNextCheckAt: undefined) MUST NOT appear in due cron query!
+    const dueBeforeKeygen = await listDueVerificationDomainsHandler(ctx, {
+      nowMs: t0 + 999_999_999,
+    });
+    expect(dueBeforeKeygen.duePendingIds).toEqual([]);
+
+    // Store generated 2048-bit key with CAS nonce check
+    const key1 = generateDkimKeyPair(t0);
+    const enc1 = encryptDkimPrivateKey(
+      key1.privateKeyPem,
+      buildDkimKeyAad(domId, key1.selector),
+      masterKey
+    );
+    expect(
+      await storeGeneratedDkimKeyHandler(
+        ctx,
+        {
+          domainId: domId,
+          nonce: "wrong_nonce",
+          selector: key1.selector,
+          publicKey: key1.publicKeyBase64,
+          encryptedPrivateKey: enc1,
+        },
+        t0 + 100
+      )
+    ).toEqual({ stored: false, reason: "stale_generation_nonce" });
+    expect(
+      await storeGeneratedDkimKeyHandler(
+        ctx,
+        {
+          domainId: domId,
+          nonce: genNonce,
+          selector: key1.selector,
+          publicKey: key1.publicKeyBase64,
+          encryptedPrivateKey: enc1,
+        },
+        t0 + 200
+      )
+    ).toEqual({ stored: true });
+    expect(ctx.tables.get("domainDkimKeys").length).toBe(1);
+
+    // Public domain query strips dkimPrivateKey, dnsVerifyLockId, dkimGenerationNonce
+    const safeOwned = await getOwnedDomainHandler(ctx, { id: domId });
+    expect("dkimPrivateKey" in safeOwned).toBe(false);
+    expect("dkimGenerationNonce" in safeOwned).toBe(false);
+    expect("dnsVerifyLockId" in safeOwned).toBe(false);
+    expect(safeOwned.dkimStatus).toBe("pending");
+    expect(safeOwned.dnsNextCheckAt).toBeGreaterThan(t0);
+
+    // 2. Scheduled cron bounded 12-retry backoff -> terminal "failed" on attempt 12
+    const enodata = () => {
+      const e = new Error("ENODATA");
+      e.code = "ENODATA";
+      return Promise.reject(e);
+    };
+    const failingResolver = {
+      resolveMx: async () => [],
+      resolveTxt: enodata,
+      resolveCname: enodata,
+    };
+
+    let simNow = (await ctx.db.get(domId)).dnsNextCheckAt;
+    for (let attempt = 1; attempt <= MAX_SCHEDULED_DNS_RETRIES; attempt++) {
+      const batch = await runScheduledVerificationBatchHandler({
+        listDue: (a) => listDueVerificationDomainsHandler(ctx, a),
+        recoverStale: (a) => recoverStaleVerifyingDomainHandler(ctx, a, simNow),
+        claimVerification: (a) => claimDomainVerificationHandler(ctx, a, simNow),
+        applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, simNow + 50),
+        releaseLock: (a) => releaseVerificationLockHandler(ctx, a, simNow + 50),
+        createResolver: () => ({ resolver: failingResolver, cleanup: () => {} }),
+        nowMs: simNow,
+      });
+      expect(batch.checked).toBe(1);
+      const after = await ctx.db.get(domId);
+      expect(after.dnsVerificationAttempts).toBe(attempt);
+      if (attempt < MAX_SCHEDULED_DNS_RETRIES) {
+        expect(after.status).toBe("pending");
+        expect(after.dnsVerificationState).toBe("pending");
+        expect(after.dnsNextCheckAt).toBe(simNow + 50 + getNextDnsRetryDelayMs(attempt));
+        simNow = after.dnsNextCheckAt;
+      } else {
+        expect(batch.failed).toBe(1);
+        expect(after.status).toBe("failed");
+        expect(after.dkimStatus).toBe("failed");
+        expect(after.dnsVerificationState).toBe("failed");
+        expect(after.dnsNextCheckAt).toBeUndefined();
+      }
+    }
+
+    // Once terminal "failed", cron no longer picks it up
+    const dueAfterExhausted = await listDueVerificationDomainsHandler(ctx, {
+      nowMs: simNow + 999_999_999,
+    });
+    expect(dueAfterExhausted.duePendingIds).toEqual([]);
+
+    // 3. On-demand re-check on "failed" domain stays "failed" when still missing, and recovers straight to "active"/"verified" when DNS passes
+    const stillFailed = await verifyOwnedDomainActionHandler(domId, {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      claimVerification: (a) => claimDomainVerificationHandler(ctx, a, simNow + 20_000),
+      applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, simNow + 20_100),
+      releaseLock: (a) => releaseVerificationLockHandler(ctx, a, simNow + 20_100),
+      resolver: failingResolver,
+    });
+    expect(stillFailed.verified).toBe(false);
+    expect(stillFailed.status).toBe("failed");
+    expect(stillFailed.dnsVerificationState).toBe("failed");
+
+    const passingResolver = {
+      resolveMx: async () => [{ priority: 10, exchange: "mail.fresh.example.org." }],
+      resolveTxt: async (host) => {
+        if (host === "fresh.example.org") return [["v=spf1 include:_spf.resend.com ~all"]];
+        if (host === `${key1.selector}._domainkey.fresh.example.org`) {
+          return [[formatDkimTxtValue(key1.publicKeyBase64)]];
+        }
+        return enodata();
+      },
+      resolveCname: enodata,
+    };
+    const recoveredPass = await verifyOwnedDomainActionHandler(domId, {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      claimVerification: (a) => claimDomainVerificationHandler(ctx, a, simNow + 40_000),
+      applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, simNow + 40_100),
+      releaseLock: (a) => releaseVerificationLockHandler(ctx, a, simNow + 40_100),
+      resolver: passingResolver,
+    });
+    expect(recoveredPass.verified).toBe(true);
+    expect(recoveredPass.status).toBe("active");
+    expect(recoveredPass.dkimStatus).toBe("verified");
+    expect(recoveredPass.dnsVerificationState).toBe("verified");
+
+    // 4. Active verifying keeps send-readiness (zero outage), while SPF-failed active domain NEVER escalates to verified on transient error or stale recovery!
+    const crashNow = simNow + 100_000;
+    const claimedHealthy = await claimDomainVerificationHandler(
+      ctx,
+      { domainId: domId, ownerClerkId: "clerk_alice", mode: "manual" },
+      crashNow
+    );
+    expect(claimedHealthy.claimed).toBe(true);
+    const midVerifyHealthy = await ctx.db.get(domId);
+    expect(midVerifyHealthy.dnsVerificationState).toBe("verifying");
+    expect(midVerifyHealthy.dnsVerifyPreviousState).toBe("verified");
+    expect(isDomainSendReady(midVerifyHealthy)).toBe(true); // zero mid-check outbound outage!
+
+    // Stale "verifying" lease recovery restores active+verified -> "verified"
+    await ctx.db.patch(domId, {
+      dnsNextCheckAt: crashNow - 1000,
+      dnsVerifyLockId: "crashed_lock",
+    });
+    const staleQuery = await listDueVerificationDomainsHandler(ctx, { nowMs: crashNow });
+    expect(staleQuery.staleVerifyingIds).toEqual([domId]);
+    const recRes = await recoverStaleVerifyingDomainHandler(ctx, { domainId: domId }, crashNow);
+    expect(recRes).toEqual({ recovered: true, nextState: "verified" });
+    expect((await ctx.db.get(domId)).dnsVerificationState).toBe("verified");
+    expect((await ctx.db.get(domId)).dnsNextCheckAt).toBeUndefined();
+
+    // Active SPF-only failed domain (`status: "active", dkimStatus: "verified", dnsVerificationState: "failed"`):
+    // MUST stay non-send-ready during re-check AND stay "failed" (zero fail-open escalation!) on transient DNS error / release / crash recovery
+    await ctx.db.patch(domId, {
+      status: "active",
+      dkimStatus: "verified",
+      dnsVerificationState: "failed",
+      dnsVerifyPreviousState: undefined,
+      lastManualVerifyAt: crashNow - 60_000,
+    });
+    const claimFailed = await claimDomainVerificationHandler(
+      ctx,
+      { domainId: domId, ownerClerkId: "clerk_alice", mode: "manual" },
+      crashNow + 5_000
+    );
+    expect(claimFailed.claimed).toBe(true);
+    const midVerifyFailed = await ctx.db.get(domId);
+    expect(midVerifyFailed.dnsVerifyPreviousState).toBe("failed");
+    expect(isDomainSendReady(midVerifyFailed)).toBe(false);
+    // Transient DNS error restores "failed" (NOT "verified"!)
+    const transientApplied = await applyDomainVerificationResultHandler(
+      ctx,
+      {
+        domainId: domId,
+        lockId: claimFailed.lockId,
+        expectedSelector: claimFailed.dkimSelector,
+        expectedPublicKey: claimFailed.dkimPublicKey,
+        mode: "manual",
+        verified: false,
+        mxPassed: true,
+        spfPassed: false,
+        dkimPassed: true,
+        hadTransientRequiredError: true,
+        checks: [],
+        errorSummary: "DNS timeout",
+      },
+      crashNow + 5_100
+    );
+    expect(transientApplied.dnsVerificationState).toBe("failed");
+    expect(isDomainSendReady(await ctx.db.get(domId))).toBe(false);
+
+    // Same for lock release after unexpected crash -> stays "failed"
+    const claimFailed2 = await claimDomainVerificationHandler(
+      ctx,
+      { domainId: domId, ownerClerkId: "clerk_alice", mode: "manual" },
+      crashNow + 20_000
+    );
+    await releaseVerificationLockHandler(
+      ctx,
+      { domainId: domId, lockId: claimFailed2.lockId, errorMessage: "Resolver crash" },
+      crashNow + 20_100
+    );
+    expect((await ctx.db.get(domId)).dnsVerificationState).toBe("failed");
+
+    // Restore domId back to verified for rotation tests below
+    await ctx.db.patch(domId, {
+      status: "active",
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      dnsVerifyPreviousState: undefined,
+    });
+
+    // 5. Zero-downtime 2-step DKIM key rotation: stage -> verify DNS -> promote -> old retired; plus cancel & 30s cooldown
+    const key2 = generateDkimKeyPair(crashNow + 50_000);
+    const enc2 = encryptDkimPrivateKey(
+      key2.privateKeyPem,
+      buildDkimKeyAad(domId, key2.selector),
+      masterKey
+    );
+    const staged = await storeStagedDkimKeyHandler(
+      ctx,
+      {
+        domainId: domId,
+        ownerClerkId: "clerk_alice",
+        selector: key2.selector,
+        publicKey: key2.publicKeyBase64,
+        encryptedPrivateKey: enc2,
+      },
+      crashNow + 50_000
+    );
+    expect(staged.stored).toBe(true);
+    // Active key remains active & verified during staging (zero downtime!)
+    expect(isDomainSendReady(await ctx.db.get(domId))).toBe(true);
+    expect((await ctx.db.get(domId)).dkimSelector).toBe(key1.selector);
+    expect((await ctx.db.get(domId)).pendingDkimSelector).toBe(key2.selector);
+
+    // Duplicate stage rejected
+    await expect(
+      storeStagedDkimKeyHandler(
+        ctx,
+        {
+          domainId: domId,
+          ownerClerkId: "clerk_alice",
+          selector: generateDkimSelector(crashNow + 51_000),
+          publicKey: key2.publicKeyBase64,
+          encryptedPrivateKey: enc2,
+        },
+        crashNow + 51_000
+      )
+    ).rejects.toThrow("already in progress");
+
+    // Cancel rotation deletes staging key row, keeps dkimRotationLastPreparedAt cooldown!
+    expect(await cancelDkimRotationHandler(ctx, { id: domId })).toEqual({ cancelled: true });
+    expect((await ctx.db.get(domId)).pendingDkimSelector).toBeUndefined();
+    expect(
+      ctx.tables.get("domainDkimKeys").filter((k) => k.status === "staging").length
+    ).toBe(0);
+    await expect(
+      storeStagedDkimKeyHandler(
+        ctx,
+        {
+          domainId: domId,
+          ownerClerkId: "clerk_alice",
+          selector: key2.selector,
+          publicKey: key2.publicKeyBase64,
+          encryptedPrivateKey: enc2,
+        },
+        crashNow + 55_000 // < 30s cooldown
+      )
+    ).rejects.toThrow("wait a moment");
+
+    // Stage after cooldown, verify new selector DNS, promote -> key2 active, key1 retired!
+    const staged2 = await storeStagedDkimKeyHandler(
+      ctx,
+      {
+        domainId: domId,
+        ownerClerkId: "clerk_alice",
+        selector: key2.selector,
+        publicKey: key2.publicKeyBase64,
+        encryptedPrivateKey: enc2,
+      },
+      crashNow + 90_000
+    );
+    expect(staged2.stored).toBe(true);
+    const rotVerifyFail = await verifyDkimSelectorOnly({
+      domain: "fresh.example.org",
+      selector: key2.selector,
+      expectedPublicKey: key2.publicKeyBase64,
+      resolver: { resolveTxt: enodata },
+    });
+    expect(rotVerifyFail.verified).toBe(false);
+    const rotVerifyPass = await verifyDkimSelectorOnly({
+      domain: "fresh.example.org",
+      selector: key2.selector,
+      expectedPublicKey: key2.publicKeyBase64,
+      resolver: {
+        resolveTxt: async (host) => {
+          if (host === `${key2.selector}._domainkey.fresh.example.org`) {
+            return [[formatDkimTxtValue(key2.publicKeyBase64)]];
+          }
+          return enodata();
+        },
+      },
+    });
+    expect(rotVerifyPass.verified).toBe(true);
+
+    const promo = await promoteStagedDkimKeyHandler(
+      ctx,
+      {
+        domainId: domId,
+        ownerClerkId: "clerk_alice",
+        expectedPendingSelector: key2.selector,
+        expectedPendingPublicKey: key2.publicKeyBase64,
+      },
+      crashNow + 95_000
+    );
+    expect(promo).toEqual({
+      promoted: true,
+      selector: key2.selector,
+      previousSelector: key1.selector,
+    });
+    const signingSnap = await getDomainForDkimSigningHandler(ctx, { domainId: domId });
+    expect(signingSnap.domain.dkimSelector).toBe(key2.selector);
+    expect(signingSnap.activeKey.selector).toBe(key2.selector);
+    expect(signingSnap.activeKey.status).toBe("active");
+    expect(
+      ctx.tables.get("domainDkimKeys").find((k) => k.selector === key1.selector)?.status
+    ).toBe("retired");
+
+    // 6. Mid-keygen deletion orphan prevention + Stage 0 purgeDomainData wipes domainDkimKeys first
+    const deletedDomId = await createDomainHandler(ctx, { name: "ephemeral.example.org" }, undefined, crashNow + 100_000);
+    const delNonce = (await ctx.db.get(deletedDomId)).dkimGenerationNonce;
+    await removeDomainHandler(ctx, { id: deletedDomId }, "internal.cleanup.purgeDomainData");
+    const orphanAttempt = await storeGeneratedDkimKeyHandler(
+      ctx,
+      {
+        domainId: deletedDomId,
+        nonce: delNonce,
+        selector: key2.selector,
+        publicKey: key2.publicKeyBase64,
+        encryptedPrivateKey: enc2,
+      },
+      crashNow + 101_000
+    );
+    expect(orphanAttempt).toEqual({ stored: false, reason: "domain_deleted" });
+    expect(
+      ctx.tables.get("domainDkimKeys").filter((k) => k.domainId === deletedDomId).length
+    ).toBe(0);
+
+    // Stage 0 of purgeDomainDataBatch drains domainDkimKeys for domId immediately
+    const stage0 = await purgeDomainDataBatch(
+      ctx,
+      { domainId: domId },
+      "internal.cleanup.purgeDomainData"
+    );
+    expect(stage0).toEqual({ done: false, stage: "domainDkimKeys", deleted: 2 });
+    expect(
+      ctx.tables.get("domainDkimKeys").filter((k) => k.domainId === domId).length
+    ).toBe(0);
+
+    // 7. Recovery claim handles legacy stub domain & stale generating domain cleanly
+    const legacyId = await ctx.db.insert("domains", {
+      name: "legacy.example.org",
+      ownerId: "clerk_alice",
+      status: "active",
+      dkimSelector: "hustlemaillegacy",
+      dkimPublicKey: "pending",
+      dkimPrivateKey: "pending",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@legacy.example.org",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+      createdAt: t0,
+    });
+    const claimedLegacy = await claimKeyGenerationHandler(
+      ctx,
+      { domainId: legacyId, ownerClerkId: "clerk_alice" },
+      crashNow + 200_000
+    );
+    expect(claimedLegacy.domainName).toBe("legacy.example.org");
+    // markKeyGenerationFailed honors CAS nonce
+    expect(
+      await markKeyGenerationFailedHandler(ctx, {
+        domainId: legacyId,
+        nonce: "wrong_nonce",
+        errorMessage: "ignored",
+      })
+    ).toEqual({ updated: false });
+    expect(
+      await markKeyGenerationFailedHandler(ctx, {
+        domainId: legacyId,
+        nonce: claimedLegacy.nonce,
+        errorMessage: "transient error",
+      })
+    ).toEqual({ updated: true });
+    expect((await ctx.db.get(legacyId)).dkimStatus).toBe("failed");
+
+    // 8. claimKeyGenerationHandler rejects already-provisioned domain even if dkimStatus === "failed" (prevents deadlock/duplicate active keys)
+    const provDomId = await ctx.db.insert("domains", {
+      name: "alreadykeyed.example.org",
+      ownerId: "clerk_alice",
+      status: "failed",
+      dkimSelector: key1.selector,
+      dkimPublicKey: key1.publicKeyBase64,
+      dkimStatus: "failed",
+      dnsVerificationState: "failed",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@alreadykeyed.example.org",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+      createdAt: t0,
+    });
+    await ctx.db.insert("domainDkimKeys", {
+      domainId: provDomId,
+      selector: key1.selector,
+      publicKey: key1.publicKeyBase64,
+      encryptedPrivateKey: enc1,
+      status: "active",
+      createdAt: t0,
+    });
+    await expect(
+      claimKeyGenerationHandler(
+        ctx,
+        { domainId: provDomId, ownerClerkId: "clerk_alice" },
+        crashNow + 250_000
+      )
+    ).rejects.toThrow("already provisioned");
+
+    // 9. Mid-verify rotation clears concurrent healthy verifying lock and rejects stale verification apply without leaving lock stuck
+    const rotDomId = await ctx.db.insert("domains", {
+      name: "midrot.example.org",
+      ownerId: "clerk_alice",
+      status: "active",
+      dkimSelector: key1.selector,
+      dkimPublicKey: key1.publicKeyBase64,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@midrot.example.org",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+      createdAt: t0,
+    });
+    await ctx.db.insert("domainDkimKeys", {
+      domainId: rotDomId,
+      selector: key1.selector,
+      publicKey: key1.publicKeyBase64,
+      encryptedPrivateKey: enc1,
+      status: "active",
+      createdAt: t0,
+    });
+    await storeStagedDkimKeyHandler(
+      ctx,
+      {
+        domainId: rotDomId,
+        ownerClerkId: "clerk_alice",
+        selector: key2.selector,
+        publicKey: key2.publicKeyBase64,
+        encryptedPrivateKey: enc2,
+      },
+      crashNow + 300_000
+    );
+    const midRotClaim = await claimDomainVerificationHandler(
+      ctx,
+      { domainId: rotDomId, ownerClerkId: "clerk_alice", mode: "manual" },
+      crashNow + 301_000
+    );
+    expect(midRotClaim.claimed).toBe(true);
+    // Promotion completes while manual check is in flight -> immediately clears lock & restores verified
+    await promoteStagedDkimKeyHandler(
+      ctx,
+      {
+        domainId: rotDomId,
+        ownerClerkId: "clerk_alice",
+        expectedPendingSelector: key2.selector,
+        expectedPendingPublicKey: key2.publicKeyBase64,
+      },
+      crashNow + 301_500
+    );
+    expect((await ctx.db.get(rotDomId)).dnsVerificationState).toBe("verified");
+    expect((await ctx.db.get(rotDomId)).dnsVerifyLockId).toBeUndefined();
+    // Stale manual check finishes afterward -> CAS drift safely rejects without corrupting key2
+    const staleApply = await applyDomainVerificationResultHandler(
+      ctx,
+      {
+        domainId: rotDomId,
+        lockId: midRotClaim.lockId,
+        expectedSelector: key1.selector,
+        expectedPublicKey: key1.publicKeyBase64,
+        mode: "manual",
+        verified: false,
+        mxPassed: true,
+        spfPassed: true,
+        dkimPassed: false,
+        hadTransientRequiredError: false,
+        checks: [],
+      },
+      crashNow + 302_000
+    );
+    expect(staleApply.applied).toBe(false);
+    expect((await ctx.db.get(rotDomId)).dkimSelector).toBe(key2.selector);
+    expect((await ctx.db.get(rotDomId)).dnsVerificationState).toBe("verified");
+  });
+
+  test("End-to-end real node:dns/promises wire-protocol verification over loopback UDP DNS server (multi-chunk 2048-bit DKIM, mismatch, NXDOMAIN, SERVFAIL)", async () => {
+    const keyPair = generateDkimKeyPair(Date.UTC(2026, 11, 14));
+    const otherPair = generateDkimKeyPair(Date.UTC(2026, 11, 14));
+    const testDomain = "dkimwire.example.org";
+    const dkimHost = `${keyPair.selector}._domainkey.${testDomain}`;
+    const dkimTxtFull = formatDkimTxtValue(keyPair.publicKeyBase64);
+    const dkimChunks = splitDnsTxtChunks(dkimTxtFull, 200);
+    expect(dkimChunks.length).toBeGreaterThanOrEqual(2);
+
+    let mode = "pass"; // "pass" | "mismatch" | "nxdomain" | "servfail"
+
+    const encodeDnsName = (name) => {
+      const labels = name.replace(/\.$/, "").split(".");
+      const bufs = labels.map((label) => {
+        const b = Buffer.from(label, "ascii");
+        return Buffer.concat([Buffer.from([b.length]), b]);
+      });
+      return Buffer.concat([...bufs, Buffer.from([0])]);
+    };
+
+    const parseQuestion = (msg) => {
+      let pos = 12;
+      const labels = [];
+      while (pos < msg.length && msg[pos] !== 0) {
+        const len = msg[pos++];
+        labels.push(msg.subarray(pos, pos + len).toString("ascii"));
+        pos += len;
+      }
+      pos += 1; // null terminator
+      const qtype = msg.readUInt16BE(pos);
+      const qclass = msg.readUInt16BE(pos + 2);
+      return { name: labels.join(".").toLowerCase(), qtype, qclass, qEnd: pos + 4 };
+    };
+
+    const buildAnswer = (qname, qtype, rdataBuf) => {
+      const nameBuf = encodeDnsName(qname);
+      const header = Buffer.alloc(10);
+      header.writeUInt16BE(qtype, 0);
+      header.writeUInt16BE(1, 2); // IN
+      header.writeUInt32BE(60, 4); // TTL
+      header.writeUInt16BE(rdataBuf.length, 8);
+      return Buffer.concat([nameBuf, header, rdataBuf]);
+    };
+
+    const buildTxtRdata = (chunks) =>
+      Buffer.concat(
+        chunks.map((c) => {
+          const b = Buffer.from(c, "utf8");
+          return Buffer.concat([Buffer.from([b.length]), b]);
+        })
+      );
+
+    const server = dgram.createSocket("udp4");
+    server.on("message", (msg, rinfo) => {
+      const q = parseQuestion(msg);
+      const respHeader = Buffer.alloc(12);
+      msg.copy(respHeader, 0, 0, 2); // ID
+      const questionSlice = msg.subarray(12, q.qEnd);
+
+      if (mode === "servfail") {
+        respHeader.writeUInt16BE(0x8182, 2); // QR=1, RD=1, RA=1, RCODE=2 (SERVFAIL)
+        respHeader.writeUInt16BE(1, 4); // QDCOUNT=1
+        server.send(Buffer.concat([respHeader, questionSlice]), rinfo.port, rinfo.address);
+        return;
+      }
+
+      if (mode === "nxdomain") {
+        respHeader.writeUInt16BE(0x8183, 2); // QR=1, RD=1, RA=1, RCODE=3 (NXDOMAIN)
+        respHeader.writeUInt16BE(1, 4); // QDCOUNT=1
+        server.send(Buffer.concat([respHeader, questionSlice]), rinfo.port, rinfo.address);
+        return;
+      }
+
+      const answers = [];
+      if (q.qtype === 15 && q.name === testDomain) {
+        // MX: 10 mail.dkimwire.example.org
+        const pref = Buffer.alloc(2);
+        pref.writeUInt16BE(10, 0);
+        const mxRdata = Buffer.concat([pref, encodeDnsName(`mail.${testDomain}`)]);
+        answers.push(buildAnswer(q.name, 15, mxRdata));
+      } else if (q.qtype === 16 && q.name === testDomain) {
+        // TXT (SPF)
+        answers.push(buildAnswer(q.name, 16, buildTxtRdata(["v=spf1 include:_spf.resend.com ~all"])));
+      } else if (q.qtype === 16 && q.name === dkimHost) {
+        const chunks =
+          mode === "pass"
+            ? dkimChunks
+            : splitDnsTxtChunks(formatDkimTxtValue(otherPair.publicKeyBase64), 200);
+        answers.push(buildAnswer(q.name, 16, buildTxtRdata(chunks)));
+      }
+
+      const rcode = answers.length > 0 ? 0 : 0; // NOERROR (empty answers -> ENODATA)
+      respHeader.writeUInt16BE(0x8180 | rcode, 2);
+      respHeader.writeUInt16BE(1, 4); // QDCOUNT
+      respHeader.writeUInt16BE(answers.length, 6); // ANCOUNT
+      server.send(
+        Buffer.concat([respHeader, questionSlice, ...answers]),
+        rinfo.port,
+        rinfo.address
+      );
+    });
+
+    await new Promise((resolve) => server.bind(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+
+    // Helper driving real Node.js `dns/promises` Resolver (exact Convex/Vercel production runtime;
+    // avoids Bun's known resolveTxt multi-chunk flattening quirk without relaxing RFC 6376 checks)
+    const createNodeDnsResolver = (serverAddr) => {
+      const invokeNodeDns = async (method, host) => {
+        const script = `
+          import dns from "node:dns/promises";
+          const r = new dns.Resolver({ timeout: 2500, tries: 1 });
+          const srv = process.argv[1];
+          if (srv) r.setServers([srv]);
+          try {
+            const data = await r[process.argv[2]](process.argv[3]);
+            process.stdout.write(JSON.stringify({ ok: true, data }));
+          } catch (err) {
+            process.stdout.write(JSON.stringify({ ok: false, code: err?.code ?? "UNKNOWN", message: err?.message ?? "" }));
+          }
+        `;
+        const { stdout } = await execFileAsync(process.execPath.endsWith("node") ? process.execPath : "node", [
+          "--input-type=module",
+          "-e",
+          script,
+          serverAddr ?? "",
+          method,
+          host,
+        ]);
+        const parsed = JSON.parse(stdout);
+        if (!parsed.ok) {
+          const e = new Error(parsed.message || parsed.code);
+          e.code = parsed.code;
+          throw e;
+        }
+        return parsed.data;
+      };
+      return {
+        resolveMx: (host) => invokeNodeDns("resolveMx", host),
+        resolveTxt: (host) => invokeNodeDns("resolveTxt", host),
+        resolveCname: (host) => invokeNodeDns("resolveCname", host),
+      };
+    };
+
+    try {
+      const resolver = createNodeDnsResolver(`127.0.0.1:${port}`);
+
+      // 1. Multi-chunk 2048-bit DKIM + MX + SPF passes over real Node wire UDP DNS!
+      const passOut = await runDomainDnsChecks({
+        domain: testDomain,
+        dkimSelector: keyPair.selector,
+        expectedDkimPublicKey: keyPair.publicKeyBase64,
+        resolver,
+      });
+      expect(passOut.verified).toBe(true);
+      expect(passOut.mxPassed).toBe(true);
+      expect(passOut.spfPassed).toBe(true);
+      expect(passOut.dkimPassed).toBe(true);
+      expect(passOut.hadTransientRequiredError).toBe(false);
+
+      // 2. Wrong public key over real wire UDP DNS fails DKIM authoritatively
+      mode = "mismatch";
+      const mismatchOut = await runDomainDnsChecks({
+        domain: testDomain,
+        dkimSelector: keyPair.selector,
+        expectedDkimPublicKey: keyPair.publicKeyBase64,
+        resolver,
+      });
+      expect(mismatchOut.verified).toBe(false);
+      expect(mismatchOut.dkimPassed).toBe(false);
+      expect(mismatchOut.hadTransientRequiredError).toBe(false);
+
+      // 3. Real wire NXDOMAIN (RCODE=3) fails authoritatively (hadTransientRequiredError = false)
+      mode = "nxdomain";
+      const nxdomainOut = await runDomainDnsChecks({
+        domain: testDomain,
+        dkimSelector: keyPair.selector,
+        expectedDkimPublicKey: keyPair.publicKeyBase64,
+        resolver,
+      });
+      expect(nxdomainOut.verified).toBe(false);
+      expect(nxdomainOut.hadTransientRequiredError).toBe(false);
+
+      // 4. Real wire SERVFAIL sets hadTransientRequiredError = true
+      mode = "servfail";
+      const servfailOut = await runDomainDnsChecks({
+        domain: testDomain,
+        dkimSelector: keyPair.selector,
+        expectedDkimPublicKey: keyPair.publicKeyBase64,
+        resolver,
+      });
+      expect(servfailOut.verified).toBe(false);
+      expect(servfailOut.hadTransientRequiredError).toBe(true);
+    } finally {
+      server.close();
+    }
+  });
+
+  test("Opt-in live public DNS E2E check (RUN_LIVE_DNS_TESTS=1): verifies real public DKIM lookup without modifying any live zone", async () => {
+    if (process.env.RUN_LIVE_DNS_TESTS !== "1") {
+      return;
+    }
+    const invokeNodeTxt = async (host) => {
+      const script = `
+        import dns from "node:dns/promises";
+        const r = new dns.Resolver({ timeout: 4000, tries: 1 });
+        try {
+          const data = await r.resolveTxt(process.argv[1]);
+          process.stdout.write(JSON.stringify({ ok: true, data }));
+        } catch (err) {
+          process.stdout.write(JSON.stringify({ ok: false, code: err?.code ?? "UNKNOWN", message: err?.message ?? "" }));
+        }
+      `;
+      const { stdout } = await execFileAsync("node", [
+        "--input-type=module",
+        "-e",
+        script,
+        host,
+      ]);
+      const parsed = JSON.parse(stdout);
+      if (!parsed.ok) {
+        const e = new Error(parsed.message || parsed.code);
+        e.code = parsed.code;
+        throw e;
+      }
+      return parsed.data;
+    };
+    const resolver = { resolveTxt: invokeNodeTxt };
+
+    // Dynamically resolve a live 2048-bit public DKIM record (never hardcoded)
+    const liveCandidates = [
+      { domain: "hustlelaunch.com", selector: "google" },
+      { domain: "gmail.com", selector: "20230601" },
+    ];
+    let liveMatch = null;
+    for (const cand of liveCandidates) {
+      try {
+        const rrset = await resolver.resolveTxt(`${cand.selector}._domainkey.${cand.domain}`);
+        if (rrset.length === 1) {
+          const joined = rrset[0].join("");
+          const parsed = parseDkimTxtRecord(joined);
+          if (parsed.ok && isValidDkimPublicKey(parsed.record.publicKey)) {
+            liveMatch = { ...cand, publicKey: parsed.record.publicKey };
+            break;
+          }
+        }
+      } catch {
+        // try next public selector
+      }
+    }
+    expect(liveMatch).not.toBeNull();
+
+    // Exact public key from real internet DNS MUST verify true
+    const passCheck = await verifyDkimSelectorOnly({
+      domain: liveMatch.domain,
+      selector: liveMatch.selector,
+      expectedPublicKey: liveMatch.publicKey,
+      resolver,
+    });
+    expect(passCheck.verified).toBe(true);
+
+    // Freshly generated 2048-bit keypair MUST fail against the live domain's DNS
+    const randomPair = generateDkimKeyPair();
+    const mismatchCheck = await verifyDkimSelectorOnly({
+      domain: liveMatch.domain,
+      selector: liveMatch.selector,
+      expectedPublicKey: randomPair.publicKeyBase64,
+      resolver,
+    });
+    expect(mismatchCheck.verified).toBe(false);
+    expect(mismatchCheck.hadTransientError).toBe(false);
+  }, 20_000);
 });
