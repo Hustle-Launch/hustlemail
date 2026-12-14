@@ -53,20 +53,18 @@ function ClerkAuthWidget({
 
   if (!isSubStep && isLoaded && isSignedIn) {
     return (
-      <div
-        role="status"
-        aria-live="polite"
-        className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-8 text-center space-y-4"
-      >
-        <p className="text-base font-medium text-white">
-          You&apos;re already signed in. Redirecting…
-        </p>
-        <p className="text-sm text-zinc-400">
-          If you aren&apos;t redirected automatically, continue below.
-        </p>
+      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-8 text-center space-y-4">
+        <div role="status" aria-live="polite" className="space-y-2">
+          <p className="text-base font-medium text-white">
+            You&apos;re already signed in. Redirecting…
+          </p>
+          <p className="text-sm text-zinc-400">
+            If you aren&apos;t redirected automatically, continue below.
+          </p>
+        </div>
         <Link
           href={resolvedUrl}
-          className="inline-flex items-center justify-center rounded-xl bg-accent-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-accent-500 transition-colors"
+          className="inline-flex items-center justify-center rounded-xl bg-accent-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-accent-700 transition-colors"
         >
           Continue to HustleMail
         </Link>
@@ -179,7 +177,7 @@ export function AuthCardShell({
           {resolvedProIntent && (
             <div className="inline-flex items-center gap-2 rounded-full border border-accent-500/40 bg-accent-950/50 px-3.5 py-1.5 text-xs font-medium text-accent-200">
               <Sparkles className="h-3.5 w-3.5 text-accent-400" aria-hidden="true" />
-              Pro ($8/mo) selected — checkout opens right after{" "}
+              Pro ($8/mo) selected — you&apos;ll land on Billing right after{" "}
               {mode === "sign-up" ? "signup" : "sign-in"}
             </div>
           )}

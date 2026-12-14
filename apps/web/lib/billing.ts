@@ -54,6 +54,23 @@ export interface BillingEntitlement {
   features: Record<ProFeature, boolean>;
   subscription: SubscriptionDisplayMeta | null;
   jwtSynced: boolean;
+  /**
+   * Whether Clerk Billing is enabled for this instance:
+   * - `true`: probed via Backend API and active
+   * - `false`: probed and Clerk returned `billing_not_enabled`
+   * - `undefined`: not probed (`includeSubscription: false`) or transient lookup failure
+   */
+  billingEnabled?: boolean;
+}
+
+export interface EntitlementApiResponse {
+  userId: string;
+  plan: "pro" | "free";
+  isPro: boolean;
+  features: BillingEntitlement["features"];
+  subscription: BillingEntitlement["subscription"];
+  jwtSynced: boolean;
+  billingEnabled?: boolean | null;
 }
 
 export const AUTH_REDIRECT_STORAGE_KEY = "hustlemail_after_auth_url";
@@ -64,6 +81,126 @@ export const DEFAULT_ALLOWED_ORIGINS = [
   "http://localhost:3000",
   "http://127.0.0.1:3000",
 ];
+
+function normalizeOriginCandidate(raw: string | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\s\\]/.test(trimmed)) return null;
+
+  const hasHttpScheme = /^https?:\/\//i.test(trimmed);
+  // Reject explicit non-HTTP schemes (e.g., ftp://, javascript:, http:/bad)
+  // while still permitting bare host[:port] values like Vercel's VERCEL_URL.
+  if (!hasHttpScheme && /^[a-z][a-z0-9+.-]*:(?!\d+(?:\/|$))/i.test(trimmed)) {
+    return null;
+  }
+
+  const withScheme = hasHttpScheme ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds server-trusted redirect origins, adding Vercel preview hostnames
+ * (`VERCEL_URL`, `VERCEL_BRANCH_URL`) alongside DEFAULT_ALLOWED_ORIGINS.
+ */
+export function getAllowedOrigins(
+  env: Record<string, string | undefined> = {}
+): string[] {
+  const origins = new Set<string>(DEFAULT_ALLOWED_ORIGINS);
+  for (const candidate of [env.VERCEL_URL, env.VERCEL_BRANCH_URL]) {
+    const normalized = normalizeOriginCandidate(candidate);
+    if (normalized) {
+      origins.add(normalized);
+    }
+  }
+  return Array.from(origins);
+}
+
+/**
+ * Determines whether BillingPanel should initialize in the active syncing state.
+ * Prevents `?upgraded=1` from locking the UI when Clerk Billing is disabled.
+ */
+export function shouldInitBillingSync(params: {
+  upgradedParam: boolean;
+  clerkEnabled: boolean;
+  billingEnabled?: boolean;
+}): boolean {
+  return (
+    params.upgradedParam &&
+    params.clerkEnabled &&
+    params.billingEnabled !== false
+  );
+}
+
+/**
+ * Preserves the last known boolean `billingEnabled` state across unprobed or
+ * transient-error responses (`null` / `undefined`) so outages never flash UI state.
+ */
+export function resolveNextBillingEnabled(
+  incoming: boolean | null | undefined,
+  previous: boolean | undefined
+): boolean | undefined {
+  return typeof incoming === "boolean" ? incoming : previous;
+}
+
+/**
+ * Merges a refreshed server or API entitlement snapshot into existing client state
+ * while preserving the last known boolean `billingEnabled` flag across transient outages.
+ */
+export function mergeEntitlementUpdate(
+  previous: BillingEntitlement,
+  incoming: Pick<
+    BillingEntitlement,
+    "plan" | "isPro" | "features" | "subscription" | "jwtSynced"
+  > & {
+    isAuthenticated?: boolean;
+    userId?: string | null;
+    billingEnabled?: boolean | null;
+  }
+): BillingEntitlement {
+  return {
+    isAuthenticated: incoming.isAuthenticated ?? previous.isAuthenticated,
+    userId: incoming.userId !== undefined ? incoming.userId : previous.userId,
+    plan: incoming.plan,
+    isPro: incoming.isPro,
+    features: incoming.features,
+    subscription: incoming.subscription,
+    jwtSynced: incoming.jwtSynced,
+    billingEnabled: resolveNextBillingEnabled(
+      incoming.billingEnabled,
+      previous.billingEnabled
+    ),
+  };
+}
+
+/**
+ * Pure completion predicate for BillingPanel's bounded sync loop.
+ */
+export function isBillingSyncComplete(params: {
+  expectProActivation: boolean;
+  isPro: boolean;
+  managedOutbound: boolean;
+  jwtSynced: boolean;
+  billingEnabled?: boolean | null;
+}): boolean {
+  if (params.billingEnabled === false) {
+    return params.jwtSynced;
+  }
+  return params.expectProActivation
+    ? params.isPro && params.managedOutbound && params.jwtSynced
+    : params.jwtSynced;
+}
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const LOOP_PREFIXES = ["/sign-in", "/sign-up", "/api/"];

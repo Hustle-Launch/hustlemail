@@ -92,8 +92,8 @@ function normalizeEmailList(input: unknown): string[] | null {
 }
 
 function isClerkTestMode(env: Record<string, string | undefined>): boolean {
-  const pk = env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? "";
-  const sk = env.CLERK_SECRET_KEY ?? "";
+  const pk = (env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? "").trim();
+  const sk = (env.CLERK_SECRET_KEY ?? "").trim();
   return pk.startsWith("pk_test_") || sk.startsWith("sk_test_");
 }
 

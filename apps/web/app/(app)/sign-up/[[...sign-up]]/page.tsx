@@ -6,7 +6,11 @@
 
 import { redirect } from "next/navigation";
 import { auth } from "@clerk/nextjs/server";
-import { buildAfterAuthUrl, buildSwitchAuthHref } from "@/lib/billing";
+import {
+  buildAfterAuthUrl,
+  buildSwitchAuthHref,
+  getAllowedOrigins,
+} from "@/lib/billing";
 import { AuthCardShell } from "@/components/auth/auth-card-shell";
 
 interface SignUpPageProps {
@@ -26,14 +30,15 @@ export default async function SignUpPage({
   const { afterAuthUrl, isProIntent, sanitizedRedirect } = buildAfterAuthUrl({
     plan: query.plan,
     redirectUrl: query.redirect_url,
+    allowedOrigins: getAllowedOrigins(process.env),
   });
 
   const isSubStep = segments.length > 0;
 
   if (
     !isSubStep &&
-    process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY &&
-    process.env.CLERK_SECRET_KEY
+    process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim() &&
+    process.env.CLERK_SECRET_KEY?.trim()
   ) {
     const { userId } = await auth();
     if (userId) {

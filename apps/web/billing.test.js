@@ -4,13 +4,21 @@ import { Webhook } from "svix";
 import {
   buildAfterAuthUrl,
   buildSwitchAuthHref,
+  DEFAULT_ALLOWED_ORIGINS,
+  getAllowedOrigins,
+  isBillingSyncComplete,
+  mergeEntitlementUpdate,
   parseClerkBillingWebhookEvent,
+  resolveNextBillingEnabled,
   sanitizeRedirectPath,
+  shouldInitBillingSync,
 } from "./lib/billing";
 import {
   extractSubscriptionDisplayMeta,
   getServerBillingEntitlement,
+  isBillingNotEnabledError,
 } from "./lib/billing-server";
+import { normalizeConvexDeploymentUrl } from "./lib/convex-url";
 import { createPageMetadata } from "./lib/seo";
 import { handleEntitlementGet } from "./lib/api/entitlement";
 import { handleSendPost } from "./lib/api/send";
@@ -866,5 +874,489 @@ describe("GET /api/dns/[domain] hardening & anchored verification", () => {
     expect(errData.verified).toBe(false);
     expect(errData.checks.find((c) => c.type === "MX").actualValue).toContain("DNS server failed");
     expect(errData.checks.find((c) => c.type === "TXT (DMARC)").status).toBe("fail");
+  });
+});
+
+describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers", () => {
+  test("isBillingNotEnabledError matches Clerk 403 billing_not_enabled safely and ignores other/malformed errors", () => {
+    // Real ClerkAPIResponseError shape
+    expect(
+      isBillingNotEnabledError({
+        status: 403,
+        code: "api_response_error",
+        errors: [{ code: "billing_not_enabled", message: "access denied" }],
+      })
+    ).toBe(true);
+
+    // Direct code shapes (with 403 or undefined status)
+    expect(isBillingNotEnabledError({ code: "billing_not_enabled" })).toBe(true);
+    expect(
+      isBillingNotEnabledError({ status: 403, code: "billing_not_enabled" })
+    ).toBe(true);
+
+    // Non-403 statuses or generic 403s must NOT match
+    expect(
+      isBillingNotEnabledError({ status: 403, errors: [{ code: "forbidden" }] })
+    ).toBe(false);
+    expect(
+      isBillingNotEnabledError({ status: 404, code: "billing_not_enabled" })
+    ).toBe(false);
+    expect(
+      isBillingNotEnabledError({
+        status: 500,
+        errors: [{ code: "billing_not_enabled" }],
+      })
+    ).toBe(false);
+
+    // Malformed thrown shapes must return false without throwing
+    for (const bad of [
+      null,
+      undefined,
+      "billing_not_enabled",
+      403,
+      { status: 403, errors: "not-an-array" },
+      { status: 403, errors: [null, undefined, 123, {}] },
+    ]) {
+      expect(isBillingNotEnabledError(bad)).toBe(false);
+    }
+  });
+
+  test("getServerBillingEntitlement accurately models 4-state billingEnabled and fails closed on stale claims", async () => {
+    const disabledErr = Object.assign(new Error("Forbidden"), {
+      status: 403,
+      code: "api_response_error",
+      errors: [{ code: "billing_not_enabled" }],
+    });
+
+    // 1. Unprobed (includeSubscription: false) -> billingEnabled undefined
+    const unprobed = await getServerBillingEntitlement(
+      { includeSubscription: false },
+      { getAuth: async () => ({ userId: "u1", has: () => false }) }
+    );
+    expect(unprobed.billingEnabled).toBeUndefined();
+
+    // 1b. Whitespace-only Clerk keys fail closed to unauthenticated
+    const whitespaceKeys = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getEnv: () => ({
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "   ",
+          CLERK_SECRET_KEY: "\n\t",
+        }),
+      }
+    );
+    expect(whitespaceKeys.isAuthenticated).toBe(false);
+    expect(whitespaceKeys.billingEnabled).toBeUndefined();
+
+    // 2a. Probed 200 success & null subscription -> billingEnabled true
+    const probed200 = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({ userId: "u2a", has: () => false }),
+        getSubscription: async () => ({
+          status: "active",
+          subscriptionItems: [{ status: "active", plan: { slug: "free_user" } }],
+        }),
+      }
+    );
+    expect(probed200.billingEnabled).toBe(true);
+    expect(probed200.jwtSynced).toBe(true);
+
+    const probedNull = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({ userId: "u2b", has: () => false }),
+        getSubscription: async () => null,
+      }
+    );
+    expect(probedNull.billingEnabled).toBe(true);
+    expect(probedNull.jwtSynced).toBe(true);
+
+    // 2b. Probed 404 -> billingEnabled true
+    const probed404 = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({ userId: "u2", has: () => false }),
+        getSubscription: async () => {
+          throw Object.assign(new Error("Not Found"), { status: 404 });
+        },
+      }
+    );
+    expect(probed404.billingEnabled).toBe(true);
+    expect(probed404.jwtSynced).toBe(true);
+
+    // 2c. Probed 200 Free subscription with stale non-outbound Pro feature -> jwtSynced false
+    const enabledStaleFeature = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({
+          userId: "u2c",
+          has: ({ feature }) => feature === "managed_spam_ai",
+        }),
+        getSubscription: async () => ({
+          status: "active",
+          subscriptionItems: [{ status: "active", plan: { slug: "free_user" } }],
+        }),
+      }
+    );
+    expect(enabledStaleFeature.billingEnabled).toBe(true);
+    expect(enabledStaleFeature.isPro).toBe(false);
+    expect(enabledStaleFeature.jwtSynced).toBe(false);
+
+    // 3. Probed 403 billing_not_enabled on Free user -> billingEnabled false, jwtSynced true
+    const disabledFree = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({ userId: "u3", has: () => false }),
+        getSubscription: async () => {
+          throw disabledErr;
+        },
+      }
+    );
+    expect(disabledFree.billingEnabled).toBe(false);
+    expect(disabledFree.isPro).toBe(false);
+    expect(disabledFree.subscription).toBeNull();
+    expect(disabledFree.jwtSynced).toBe(true);
+
+    // 4. Probed 403 billing_not_enabled on stale Pro plan JWT -> jwtSynced false
+    const disabledStalePro = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({
+          userId: "u4",
+          has: ({ plan }) => plan === "pro",
+        }),
+        getSubscription: async () => {
+          throw disabledErr;
+        },
+      }
+    );
+    expect(disabledStalePro.billingEnabled).toBe(false);
+    expect(disabledStalePro.jwtSynced).toBe(false);
+
+    // 5. Probed 403 billing_not_enabled on stale feature-only JWT (managed_outbound OR managed_spam_ai) -> jwtSynced false
+    for (const staleFeat of ["managed_outbound", "managed_spam_ai"]) {
+      const disabledStaleFeature = await getServerBillingEntitlement(
+        { includeSubscription: true },
+        {
+          getAuth: async () => ({
+            userId: `u5_${staleFeat}`,
+            has: ({ feature }) => feature === staleFeat,
+          }),
+          getSubscription: async () => {
+            throw disabledErr;
+          },
+        }
+      );
+      expect(disabledStaleFeature.billingEnabled).toBe(false);
+      expect(disabledStaleFeature.jwtSynced).toBe(false);
+    }
+
+    // 6. Generic 403 / 500 -> billingEnabled undefined (never falsely disabled), jwtSynced false
+    const generic403 = await getServerBillingEntitlement(
+      { includeSubscription: true },
+      {
+        getAuth: async () => ({ userId: "u6", has: () => false }),
+        getSubscription: async () => {
+          throw Object.assign(new Error("Forbidden"), {
+            status: 403,
+            errors: [{ code: "authorization_invalid" }],
+          });
+        },
+      }
+    );
+    expect(generic403.billingEnabled).toBeUndefined();
+    expect(generic403.jwtSynced).toBe(false);
+  });
+
+  test("GET /api/billing/entitlement serializes billingEnabled as true, false, or null when unprobed", async () => {
+    const base = {
+      isAuthenticated: true,
+      userId: "user_1",
+      plan: "free",
+      isPro: false,
+      features: {
+        managed_infrastructure: false,
+        managed_outbound: false,
+        managed_spam_ai: false,
+        email_support: false,
+      },
+      subscription: null,
+      jwtSynced: true,
+    };
+
+    const req = new NextRequest(
+      "https://mail.hustlelaunch.com/api/billing/entitlement?fresh=1"
+    );
+
+    const disabledBody = await (
+      await handleEntitlementGet(req, {
+        getEntitlement: async () => ({ ...base, billingEnabled: false }),
+      })
+    ).json();
+    expect(disabledBody.billingEnabled).toBe(false);
+
+    const enabledBody = await (
+      await handleEntitlementGet(req, {
+        getEntitlement: async () => ({ ...base, billingEnabled: true }),
+      })
+    ).json();
+    expect(enabledBody.billingEnabled).toBe(true);
+
+    const unprobedBody = await (
+      await handleEntitlementGet(
+        new NextRequest("https://mail.hustlelaunch.com/api/billing/entitlement"),
+        { getEntitlement: async () => ({ ...base }) }
+      )
+    ).json();
+    expect(unprobedBody.billingEnabled).toBeNull();
+  });
+
+  test("BillingPanel state helpers prevent ?upgraded=1 lockup and preserve billingEnabled across outages", () => {
+    expect(
+      shouldInitBillingSync({
+        upgradedParam: true,
+        clerkEnabled: true,
+        billingEnabled: false,
+      })
+    ).toBe(false);
+    expect(
+      shouldInitBillingSync({
+        upgradedParam: true,
+        clerkEnabled: true,
+        billingEnabled: true,
+      })
+    ).toBe(true);
+    expect(
+      shouldInitBillingSync({
+        upgradedParam: true,
+        clerkEnabled: true,
+        billingEnabled: undefined,
+      })
+    ).toBe(true);
+    expect(
+      shouldInitBillingSync({
+        upgradedParam: false,
+        clerkEnabled: true,
+        billingEnabled: true,
+      })
+    ).toBe(false);
+    expect(
+      shouldInitBillingSync({
+        upgradedParam: true,
+        clerkEnabled: false,
+        billingEnabled: true,
+      })
+    ).toBe(false);
+
+    expect(resolveNextBillingEnabled(null, false)).toBe(false);
+    expect(resolveNextBillingEnabled(undefined, false)).toBe(false);
+    expect(resolveNextBillingEnabled(null, true)).toBe(true);
+    expect(resolveNextBillingEnabled(undefined, true)).toBe(true);
+    expect(resolveNextBillingEnabled(null, undefined)).toBeUndefined();
+    expect(resolveNextBillingEnabled(undefined, undefined)).toBeUndefined();
+    expect(resolveNextBillingEnabled(true, false)).toBe(true);
+    expect(resolveNextBillingEnabled(false, true)).toBe(false);
+
+    // mergeEntitlementUpdate preserves prior billingEnabled across transient undefined/null refresh
+    const prevEntitlement = {
+      isAuthenticated: true,
+      userId: "u1",
+      plan: "free",
+      isPro: false,
+      features: {
+        managed_infrastructure: false,
+        managed_outbound: false,
+        managed_spam_ai: false,
+        email_support: false,
+      },
+      subscription: null,
+      jwtSynced: true,
+      billingEnabled: false,
+    };
+    const mergedTransient = mergeEntitlementUpdate(prevEntitlement, {
+      ...prevEntitlement,
+      jwtSynced: false,
+      billingEnabled: undefined,
+    });
+    expect(mergedTransient.billingEnabled).toBe(false);
+    expect(mergedTransient.jwtSynced).toBe(false);
+
+    // Free user when billingEnabled=false finishes sync immediately even if expectProActivation was true
+    expect(
+      isBillingSyncComplete({
+        expectProActivation: true,
+        isPro: false,
+        managedOutbound: false,
+        jwtSynced: true,
+        billingEnabled: false,
+      })
+    ).toBe(true);
+    // Stale Pro JWT when billingEnabled=false stays incomplete until jwtSynced flips true
+    expect(
+      isBillingSyncComplete({
+        expectProActivation: false,
+        isPro: true,
+        managedOutbound: true,
+        jwtSynced: false,
+        billingEnabled: false,
+      })
+    ).toBe(false);
+    // Active billing (billingEnabled !== false): expectProActivation requires isPro + managedOutbound + jwtSynced
+    expect(
+      isBillingSyncComplete({
+        expectProActivation: true,
+        isPro: true,
+        managedOutbound: true,
+        jwtSynced: true,
+        billingEnabled: true,
+      })
+    ).toBe(true);
+    expect(
+      isBillingSyncComplete({
+        expectProActivation: true,
+        isPro: true,
+        managedOutbound: false,
+        jwtSynced: true,
+        billingEnabled: true,
+      })
+    ).toBe(false);
+    expect(
+      isBillingSyncComplete({
+        expectProActivation: true,
+        isPro: false,
+        managedOutbound: false,
+        jwtSynced: true,
+        billingEnabled: null,
+      })
+    ).toBe(false);
+    expect(
+      isBillingSyncComplete({
+        expectProActivation: false,
+        isPro: false,
+        managedOutbound: false,
+        jwtSynced: true,
+        billingEnabled: true,
+      })
+    ).toBe(true);
+    expect(
+      isBillingSyncComplete({
+        expectProActivation: false,
+        isPro: false,
+        managedOutbound: false,
+        jwtSynced: false,
+        billingEnabled: undefined,
+      })
+    ).toBe(false);
+  });
+
+  test("getAllowedOrigins normalizes bare Vercel preview hostnames and rejects unsafe entries", () => {
+    expect(getAllowedOrigins()).toEqual(DEFAULT_ALLOWED_ORIGINS);
+    expect(
+      getAllowedOrigins({ VERCEL_URL: "   ", VERCEL_BRANCH_URL: "" })
+    ).toEqual(DEFAULT_ALLOWED_ORIGINS);
+
+    const origins = getAllowedOrigins({
+      VERCEL_URL: "codemail-web-abc123-hustle-launch.vercel.app",
+      VERCEL_BRANCH_URL: "http://codemail-web-git-feat.vercel.app/ignored",
+    });
+    expect(origins).toContain("https://codemail-web-abc123-hustle-launch.vercel.app");
+    expect(origins).toContain("http://codemail-web-git-feat.vercel.app");
+
+    const previewResult = buildAfterAuthUrl({
+      redirectUrl:
+        "https://codemail-web-abc123-hustle-launch.vercel.app/dashboard/billing?plan=pro",
+      allowedOrigins: origins,
+    });
+    expect(previewResult.afterAuthUrl).toBe("/dashboard/billing?plan=pro");
+
+    // Malicious schemes, userinfo, backslashes, whitespace, and invalid URLs are all ignored
+    for (const bad of [
+      "mail.hustlelaunch.com@evil.com",
+      "bad host\n",
+      "ftp://evil.com",
+      "http:/bad",
+      "javascript:alert(1)",
+      "evil.com\\path",
+      "http://[invalid",
+    ]) {
+      expect(getAllowedOrigins({ VERCEL_URL: bad })).toEqual(
+        DEFAULT_ALLOWED_ORIGINS
+      );
+    }
+  });
+
+  test("normalizeConvexDeploymentUrl canonicalizes valid URLs and rejects .convex.site and crash-prone inputs", () => {
+    expect(
+      normalizeConvexDeploymentUrl("  HTTPS://rare-swan-648.convex.cloud///\n")
+    ).toBe("https://rare-swan-648.convex.cloud");
+    expect(
+      normalizeConvexDeploymentUrl("https://frugal-oriole-112.convex.cloud")
+    ).toBe("https://frugal-oriole-112.convex.cloud");
+    expect(normalizeConvexDeploymentUrl("http://127.0.0.1:3210/")).toBe(
+      "http://127.0.0.1:3210"
+    );
+
+    for (const invalid of [
+      undefined,
+      "",
+      "   \n",
+      "rare-swan-648.convex.cloud",
+      "https://[invalid-url",
+      "https:rare-swan-648.convex.cloud",
+      "https:/rare-swan-648.convex.cloud",
+      "https://rare-swan-648.convex.site",
+      "https://RARE-SWAN-648.CONVEX.SITE/",
+      "https://rare-swan-648.convex.site.",
+      "https://rare-swan-648.convex.cloud/foo.convex.site",
+      "wss://rare-swan-648.convex.cloud",
+      "javascript:alert(1)",
+      "https://user:pass@rare-swan-648.convex.cloud",
+      "https://rare-swan-648.convex.cloud?foo=1",
+      "https://rare-swan-648.convex.cloud?",
+      "https://rare-swan-648.convex.cloud#frag",
+      "https://rare-swan-648.convex.cloud#",
+      "https://rare-swan-648.convex.cloud/\n/",
+    ]) {
+      expect(normalizeConvexDeploymentUrl(invalid)).toBeNull();
+    }
+  });
+
+  test("POST /api/send test-mode relay guard trims whitespace-padded Clerk test keys", async () => {
+    const makeSendReq = () =>
+      new NextRequest("https://mail.hustlelaunch.com/api/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          to: "sink@example.invalid",
+          subject: "Test",
+          text: "Hello",
+        }),
+      });
+    const proAuth = async () => ({
+      userId: "user_pro",
+      has: ({ feature }) => feature === "managed_outbound",
+    });
+
+    for (const env of [
+      {
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "  pk_test_padded",
+        RESEND_API_KEY: "re_test_key",
+      },
+      {
+        CLERK_SECRET_KEY: "  sk_test_padded",
+        RESEND_API_KEY: "re_test_key",
+      },
+    ]) {
+      const res = await handleSendPost(makeSendReq(), {
+        getAuth: proAuth,
+        getEnv: () => env,
+      });
+      expect(res.status).toBe(503);
+      const body = await res.json();
+      expect(body.error).toBe(
+        "Live outbound email sending is disabled in billing test mode"
+      );
+    }
   });
 });

@@ -70,7 +70,7 @@ export const clerkDarkAppearance = {
  * Gracefully degrades with ClerkEnabledContext=false when publishableKey is unset (e.g. CI builds).
  */
 export function ClerkAppProvider({ children }: { children: React.ReactNode }) {
-  const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+  const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim();
 
   if (!publishableKey) {
     return (

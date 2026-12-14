@@ -165,7 +165,7 @@ hustlemail users add <email>  # Add a user
 Everything is open source. Run your own:
 
 ```bash
-git clone https://github.com/hustlemail/hustlemail
+git clone https://github.com/Hustle-Launch/hustlemail.git
 cd hustlemail
 
 # Deploy Convex backend

@@ -38,6 +38,10 @@ import {
   purgeMailboxDataBatch,
 } from "../convex/lib/cleanup";
 import { handleResendWebhookRequest } from "../convex/lib/svix";
+import {
+  normalizeIssuerDomain,
+  resolveClerkIssuerDomain,
+} from "../convex/lib/auth_config";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const CONVEX_DIR = path.join(REPO_ROOT, "convex");
@@ -84,9 +88,19 @@ describe("Convex static egress & security invariants", () => {
     const authConfig = fs.readFileSync(path.join(CONVEX_DIR, "auth.config.ts"), "utf8");
     expect(authConfig).toContain("CLERK_FRONTEND_API_URL");
     expect(authConfig).toContain("CLERK_JWT_ISSUER_DOMAIN");
+    expect(authConfig).toContain("resolveClerkIssuerDomain");
+    expect(authConfig).toMatch(/\(\)\s*=>\s*process\.env\.CLERK_FRONTEND_API_URL/);
+    expect(authConfig).toMatch(/\(\)\s*=>\s*process\.env\.CLERK_JWT_ISSUER_DOMAIN/);
     expect(authConfig).toContain("satisfies AuthConfig");
     expect(authConfig).toContain('"convex"');
+    // Convex rejects hyphenated module filenames under convex/
+    for (const file of listTsFiles(CONVEX_DIR)) {
+      expect(path.basename(file)).not.toContain("-");
+    }
     expect(fs.existsSync(path.join(REPO_ROOT, "apps/web/convex"))).toBe(false);
+    expect(
+      fs.existsSync(path.join(REPO_ROOT, "apps/web/components/providers/convex.tsx"))
+    ).toBe(false);
     expect(fs.existsSync(path.join(CONVEX_DIR, "lib/encryption_stub.ts"))).toBe(false);
 
     const queriesSrc = fs.readFileSync(path.join(CONVEX_DIR, "queries.ts"), "utf8");
@@ -1040,5 +1054,66 @@ describe("Convex WebCrypto Svix HMAC-SHA256 verification (convex/lib/svix.ts)", 
         )
       ).status
     ).toBe(200);
+  });
+});
+
+describe("Convex Clerk JWT issuer normalization (convex/lib/auth_config.ts)", () => {
+  test("trims whitespace/newlines, strips trailing slashes, falls back lazily, and handles throwing getters safely", () => {
+    expect(
+      normalizeIssuerDomain("  https://clerk.mail.hustlelaunch.com///\n")
+    ).toBe("https://clerk.mail.hustlelaunch.com");
+
+    // Simulate Convex auth.config.ts Proxy throwing on unset fallback env var
+    let fallbackAccessed = false;
+    const primaryWins = resolveClerkIssuerDomain(
+      () => " https://clerk.mail.hustlelaunch.com/ ",
+      () => {
+        fallbackAccessed = true;
+        throw new Error("AuthConfigMissingEnvironmentVariable: CLERK_JWT_ISSUER_DOMAIN");
+      }
+    );
+    expect(primaryWins).toBe("https://clerk.mail.hustlelaunch.com");
+    expect(fallbackAccessed).toBe(false);
+
+    // Fallback-only deployment: throwing primary getter falls back cleanly
+    const fallbackWins = resolveClerkIssuerDomain(
+      () => {
+        throw new Error("AuthConfigMissingEnvironmentVariable: CLERK_FRONTEND_API_URL");
+      },
+      () => " https://clerk.mail.hustlelaunch.com/// "
+    );
+    expect(fallbackWins).toBe("https://clerk.mail.hustlelaunch.com");
+
+    // Whitespace-only or slash-only primary falls back cleanly
+    expect(
+      resolveClerkIssuerDomain(
+        () => "   \n",
+        () => "https://flowing-wasp-26.clerk.accounts.dev/"
+      )
+    ).toBe("https://flowing-wasp-26.clerk.accounts.dev");
+    expect(
+      resolveClerkIssuerDomain(
+        () => "///",
+        () => "  https://clerk.mail.hustlelaunch.com  "
+      )
+    ).toBe("https://clerk.mail.hustlelaunch.com");
+
+    // Both unset or throwing -> ""
+    expect(
+      resolveClerkIssuerDomain(
+        () => undefined,
+        () => undefined
+      )
+    ).toBe("");
+    expect(
+      resolveClerkIssuerDomain(
+        () => {
+          throw new Error("missing primary");
+        },
+        () => {
+          throw new Error("missing fallback");
+        }
+      )
+    ).toBe("");
   });
 });

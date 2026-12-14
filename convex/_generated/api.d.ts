@@ -13,6 +13,7 @@ import type * as dkimActions from "../dkimActions.js";
 import type * as domains from "../domains.js";
 import type * as http from "../http.js";
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_auth_config from "../lib/auth_config.js";
 import type * as lib_cleanup from "../lib/cleanup.js";
 import type * as lib_dkim_stub from "../lib/dkim_stub.js";
 import type * as lib_limits from "../lib/limits.js";
@@ -38,6 +39,7 @@ declare const fullApi: ApiFromModules<{
   domains: typeof domains;
   http: typeof http;
   "lib/auth": typeof lib_auth;
+  "lib/auth_config": typeof lib_auth_config;
   "lib/cleanup": typeof lib_cleanup;
   "lib/dkim_stub": typeof lib_dkim_stub;
   "lib/limits": typeof lib_limits;

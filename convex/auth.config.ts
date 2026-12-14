@@ -4,14 +4,15 @@
  */
 
 import type { AuthConfig } from "convex/server";
+import { resolveClerkIssuerDomain } from "./lib/auth_config";
 
 const authConfig = {
   providers: [
     {
-      domain:
-        process.env.CLERK_FRONTEND_API_URL ||
-        process.env.CLERK_JWT_ISSUER_DOMAIN ||
-        "",
+      domain: resolveClerkIssuerDomain(
+        () => process.env.CLERK_FRONTEND_API_URL,
+        () => process.env.CLERK_JWT_ISSUER_DOMAIN
+      ),
       applicationID: "convex",
     },
   ],

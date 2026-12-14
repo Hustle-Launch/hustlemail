@@ -41,6 +41,7 @@ export async function handleEntitlementGet(
       features: entitlement.features,
       subscription: entitlement.subscription,
       jwtSynced: entitlement.jwtSynced,
+      billingEnabled: entitlement.billingEnabled ?? null,
     },
     { status: 200, headers }
   );

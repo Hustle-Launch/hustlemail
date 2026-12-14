@@ -52,6 +52,38 @@ const NON_ENTITLED_SUBSCRIPTION_STATUSES = new Set([
 ]);
 
 /**
+ * Detects Clerk's explicit `billing_not_enabled` API response without throwing on
+ * malformed error shapes or falsely matching generic 403/500/404 errors.
+ */
+export function isBillingNotEnabledError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const record = err as {
+    status?: unknown;
+    code?: unknown;
+    errors?: unknown;
+  };
+
+  if (record.status !== undefined && record.status !== 403) {
+    return false;
+  }
+
+  if (record.code === "billing_not_enabled") {
+    return true;
+  }
+
+  if (Array.isArray(record.errors)) {
+    return record.errors.some(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        (item as { code?: unknown }).code === "billing_not_enabled"
+    );
+  }
+
+  return false;
+}
+
+/**
  * Extracts display-only subscription status & live-Pro state from Clerk Backend API.
  * Strictly separates display metadata from JWT auth().has(...) authorization.
  */
@@ -113,7 +145,8 @@ export async function getServerBillingEntitlement(
   const env = deps.getEnv ? deps.getEnv() : process.env;
   if (
     !deps.getAuth &&
-    (!env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || !env.CLERK_SECRET_KEY)
+    (!env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim() ||
+      !env.CLERK_SECRET_KEY?.trim())
   ) {
     return {
       isAuthenticated: false,
@@ -155,6 +188,7 @@ export async function getServerBillingEntitlement(
   let subscription: SubscriptionDisplayMeta | null = null;
   let subscriptionNotFound = false;
   let subscriptionLookupFailed = false;
+  let billingEnabled: boolean | undefined;
 
   if (options?.includeSubscription) {
     try {
@@ -163,23 +197,34 @@ export async function getServerBillingEntitlement(
         : ((await (await clerkClient()).billing.getUserBillingSubscription(
             userId
           )) as unknown as RawClerkSubscription);
+      billingEnabled = true;
       subscription = extractSubscriptionDisplayMeta(raw, deps.nowMs);
       if (!subscription) {
         subscriptionNotFound = true;
       }
     } catch (err: unknown) {
       subscription = null;
-      const status = (err as { status?: number } | null)?.status;
-      if (status === 404) {
-        subscriptionNotFound = true;
+      if (isBillingNotEnabledError(err)) {
+        billingEnabled = false;
       } else {
-        subscriptionLookupFailed = true;
+        const status = (err as { status?: number } | null)?.status;
+        if (status === 404) {
+          billingEnabled = true;
+          subscriptionNotFound = true;
+        } else {
+          subscriptionLookupFailed = true;
+        }
       }
     }
   }
 
   let jwtSynced: boolean;
-  if (subscriptionLookupFailed) {
+  const hasAnyProFeature = PRO_FEATURES.some((feature) => features[feature]);
+  if (billingEnabled === false) {
+    // When Billing is disabled on the Clerk instance, normal Free JWTs are synced;
+    // any stale Pro plan or Pro feature claim remains fail-closed as unsynced.
+    jwtSynced = !isPro && !hasAnyProFeature;
+  } else if (subscriptionLookupFailed) {
     // Transient Backend API failure: do not falsely claim JWT is synced.
     jwtSynced = false;
   } else {
@@ -189,7 +234,8 @@ export async function getServerBillingEntitlement(
         ? false
         : isPro;
     jwtSynced =
-      isPro === expectedLivePro && (!isPro || features.managed_outbound);
+      isPro === expectedLivePro &&
+      (expectedLivePro ? features.managed_outbound : !hasAnyProFeature);
   }
 
   return {
@@ -200,5 +246,6 @@ export async function getServerBillingEntitlement(
     features,
     subscription,
     jwtSynced,
+    ...(billingEnabled !== undefined ? { billingEnabled } : {}),
   };
 }

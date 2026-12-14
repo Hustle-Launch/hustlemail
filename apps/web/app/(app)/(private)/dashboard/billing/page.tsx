@@ -29,7 +29,9 @@ export default async function BillingPage({ searchParams }: BillingPageProps) {
 
   const isTestMode = (
     process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? ""
-  ).startsWith("pk_test_");
+  )
+    .trim()
+    .startsWith("pk_test_");
 
   return (
     <BillingPanel

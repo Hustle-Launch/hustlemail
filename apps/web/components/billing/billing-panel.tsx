@@ -25,9 +25,13 @@ import {
 import {
   AUTH_REDIRECT_STORAGE_KEY,
   BillingEntitlement,
+  EntitlementApiResponse,
   PRO_FEATURES,
   PRO_FEATURE_LABELS,
   PRO_PLAN_SLUG,
+  isBillingSyncComplete,
+  mergeEntitlementUpdate,
+  shouldInitBillingSync,
 } from "@/lib/billing";
 import { clerkDarkAppearance, useClerkEnabled } from "@/components/clerk-provider";
 import { Button } from "@/components/ui/button";
@@ -80,6 +84,7 @@ class PricingTableErrorBoundary extends React.Component<
             type="button"
             variant="outline"
             size="sm"
+            className="border-zinc-500 text-zinc-100 hover:bg-zinc-800 hover:text-white"
             onClick={() => this.setState({ hasError: false })}
           >
             <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -94,15 +99,14 @@ class PricingTableErrorBoundary extends React.Component<
 
 function PricingTableSkeleton() {
   return (
-    <div
-      role="status"
-      aria-busy="true"
-      aria-label="Loading subscription plans"
-      className="grid md:grid-cols-2 gap-6"
-    >
-      <span className="sr-only">Loading subscription plans</span>
-      <div className="h-80 animate-pulse rounded-2xl border border-zinc-800 bg-zinc-900/60" />
-      <div className="h-80 animate-pulse rounded-2xl border border-zinc-800 bg-zinc-900/60" />
+    <div aria-busy="true">
+      <div role="status" className="sr-only">
+        Loading subscription plans
+      </div>
+      <div aria-hidden="true" className="grid md:grid-cols-2 gap-6">
+        <div className="h-80 animate-pulse rounded-2xl border border-zinc-800 bg-zinc-900/60" />
+        <div className="h-80 animate-pulse rounded-2xl border border-zinc-800 bg-zinc-900/60" />
+      </div>
     </div>
   );
 }
@@ -141,6 +145,7 @@ function ClerkBillingSyncAndTable({
 }) {
   const router = useRouter();
   const { isLoaded, isSignedIn, has, getToken } = useAuth();
+  const billingDisabled = entitlement.billingEnabled === false;
 
   const unmountedRef = useRef(false);
   const syncInFlightRef = useRef(false);
@@ -230,39 +235,38 @@ function ClerkBillingSyncAndTable({
           if (unmountedRef.current || controller.signal.aborted) return;
 
           if (res.ok) {
-            const data = (await res.json()) as {
-              userId: string;
-              plan: "pro" | "free";
-              isPro: boolean;
-              features: BillingEntitlement["features"];
-              subscription: BillingEntitlement["subscription"];
-              jwtSynced: boolean;
-            };
+            const data = (await res.json()) as EntitlementApiResponse;
 
             if (unmountedRef.current || controller.signal.aborted) return;
 
-            const nextEntitlement: BillingEntitlement = {
-              isAuthenticated: true,
-              userId: data.userId,
-              plan: data.plan,
-              isPro: data.isPro,
-              features: data.features,
-              subscription: data.subscription,
-              jwtSynced: data.jwtSynced,
-            };
-            setEntitlement(nextEntitlement);
+            setEntitlement((prev) =>
+              mergeEntitlementUpdate(prev, {
+                isAuthenticated: true,
+                userId: data.userId,
+                plan: data.plan,
+                isPro: data.isPro,
+                features: data.features,
+                subscription: data.subscription,
+                jwtSynced: data.jwtSynced,
+                billingEnabled: data.billingEnabled,
+              })
+            );
 
-            const ready = expectProActivation
-              ? data.isPro &&
-                data.features.managed_outbound &&
-                data.jwtSynced
-              : data.jwtSynced;
+            const ready = isBillingSyncComplete({
+              expectProActivation,
+              isPro: data.isPro,
+              managedOutbound: data.features.managed_outbound,
+              jwtSynced: data.jwtSynced,
+              billingEnabled: data.billingEnabled,
+            });
 
             if (ready) {
               setStatusMessage(
-                data.isPro
-                  ? "Pro plan is active and unlocked."
-                  : "Subscription status is up to date."
+                data.billingEnabled === false
+                  ? "Free Forever is active. Self-serve Pro checkout is pending live payment activation."
+                  : data.isPro
+                    ? "Pro plan is active and unlocked."
+                    : "Subscription status is up to date."
               );
               if (upgradedParam) {
                 router.replace("/dashboard/billing", { scroll: false });
@@ -323,11 +327,13 @@ function ClerkBillingSyncAndTable({
   useEffect(() => {
     onManualSyncRef.current = () => {
       void runSync(
-        upgradedParam ||
-          (!entitlement.isPro && Boolean(entitlement.subscription?.isLivePro))
+        !billingDisabled &&
+          (upgradedParam ||
+            (!entitlement.isPro && Boolean(entitlement.subscription?.isLivePro)))
       );
     };
   }, [
+    billingDisabled,
     entitlement.isPro,
     entitlement.subscription?.isLivePro,
     onManualSyncRef,
@@ -335,29 +341,55 @@ function ClerkBillingSyncAndTable({
     upgradedParam,
   ]);
 
-  // 1. Post-checkout ?upgraded=1 handler
+  // 1. Post-checkout ?upgraded=1 handler (clears spinner & strips param cleanly if billing
+  //    is disabled or session ended before sync started)
   useEffect(() => {
-    if (!upgradedParam || !isLoaded || !isSignedIn || upgradedHandledRef.current) {
+    if (!upgradedParam) return;
+    if (billingDisabled) {
+      setIsSyncing(false);
+      setStatusMessage("");
+      router.replace("/dashboard/billing", { scroll: false });
       return;
     }
+    if (!isLoaded) return;
+    if (!isSignedIn) {
+      setIsSyncing(false);
+      setStatusMessage("");
+      return;
+    }
+    if (upgradedHandledRef.current) return;
     upgradedHandledRef.current = true;
-    void runSync(true);
-  }, [upgradedParam, isLoaded, isSignedIn, runSync]);
+    void runSync(true).finally(() => {
+      if (unmountedRef.current) {
+        upgradedHandledRef.current = false;
+      }
+    });
+  }, [
+    upgradedParam,
+    billingDisabled,
+    isLoaded,
+    isSignedIn,
+    router,
+    runSync,
+    setIsSyncing,
+    setStatusMessage,
+  ]);
 
   // 2. In-place divergence or server-detected stale JWT cookie sync
-  //    (handles closing drawer with ×/Esc, upgrading in another tab, or subscription expiration)
+  //    (handles closing drawer with ×/Esc, upgrading in another tab, or stale Pro JWT rotation)
   const clientIsPro =
     isLoaded && isSignedIn ? Boolean(has?.({ plan: PRO_PLAN_SLUG })) : null;
   const liveSubscriptionPro = entitlement.subscription?.isLivePro ?? null;
   useEffect(() => {
     if (!isLoaded || !isSignedIn || clientIsPro === null) return;
-    if (upgradedParam || syncInFlightRef.current) return;
+    if (syncInFlightRef.current) return;
+    if (upgradedParam && !billingDisabled) return;
 
     if (clientIsPro !== entitlement.isPro) {
       const key = `client:${String(clientIsPro)}->${String(entitlement.isPro)}`;
       if (lastDivergenceKeyRef.current !== key) {
         lastDivergenceKeyRef.current = key;
-        void runSync(clientIsPro);
+        void runSync(!billingDisabled && clientIsPro);
       }
       return;
     }
@@ -366,10 +398,11 @@ function ClerkBillingSyncAndTable({
       const key = `jwt-unsynced:${String(entitlement.isPro)}->${String(liveSubscriptionPro ?? "unknown")}`;
       if (lastDivergenceKeyRef.current !== key) {
         lastDivergenceKeyRef.current = key;
-        void runSync(Boolean(liveSubscriptionPro));
+        void runSync(!billingDisabled && Boolean(liveSubscriptionPro));
       }
     }
   }, [
+    billingDisabled,
     clientIsPro,
     entitlement.isPro,
     entitlement.jwtSynced,
@@ -380,9 +413,10 @@ function ClerkBillingSyncAndTable({
     upgradedParam,
   ]);
 
-  // 3. Revalidate subscription display metadata on window focus (throttled + abort-safe)
+  // 3. Revalidate subscription display metadata on window focus (throttled + abort-safe;
+  //    skipped when billing is disabled to avoid repeated 403 BAPI calls on tab switch)
   useEffect(() => {
-    if (!isLoaded || !isSignedIn) return;
+    if (!isLoaded || !isSignedIn || billingDisabled) return;
     const onFocus = () => {
       if (syncInFlightRef.current || unmountedRef.current) return;
       const now = Date.now();
@@ -400,17 +434,12 @@ function ClerkBillingSyncAndTable({
         credentials: "same-origin",
         signal: controller.signal,
       })
-        .then((res) => (res.ok ? res.json() : null))
+        .then((res) =>
+          res.ok ? (res.json() as Promise<EntitlementApiResponse>) : null
+        )
         .then((data) => {
           if (!data || unmountedRef.current || controller.signal.aborted) return;
-          setEntitlement((prev) => ({
-            ...prev,
-            plan: data.plan,
-            isPro: data.isPro,
-            features: data.features,
-            subscription: data.subscription,
-            jwtSynced: data.jwtSynced,
-          }));
+          setEntitlement((prev) => mergeEntitlementUpdate(prev, data));
         })
         .catch(() => {});
     };
@@ -420,7 +449,7 @@ function ClerkBillingSyncAndTable({
       focusAbortRef.current?.abort();
       focusAbortRef.current = null;
     };
-  }, [isLoaded, isSignedIn, setEntitlement]);
+  }, [isLoaded, isSignedIn, billingDisabled, setEntitlement]);
 
   return (
     <section
@@ -433,8 +462,9 @@ function ClerkBillingSyncAndTable({
             Available Plans
           </h2>
           <p className="text-sm text-zinc-400">
-            Select Pro ($8/month) to open checkout, or manage your current plan
-            below.
+            {billingDisabled
+              ? "Free Forever is active now. Self-serve Pro ($8/month) checkout is pending live payment activation on this instance."
+              : "Select Pro ($8/month) to open checkout, or manage your current plan below."}
           </p>
         </div>
         {isSyncing && (
@@ -445,19 +475,64 @@ function ClerkBillingSyncAndTable({
         )}
       </div>
 
-      <PricingTableErrorBoundary>
-        {!isLoaded ? (
-          <PricingTableSkeleton />
-        ) : (
-          <PricingTable
-            for="user"
-            newSubscriptionRedirectUrl="/dashboard/billing?upgraded=1"
-            fallback={<PricingTableSkeleton />}
-            appearance={clerkDarkAppearance}
-            checkoutProps={{ appearance: clerkDarkAppearance }}
-          />
-        )}
-      </PricingTableErrorBoundary>
+      {billingDisabled ? (
+        <div
+          data-testid="billing-pending-activation"
+          className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-6 space-y-4"
+        >
+          <div className="space-y-1.5">
+            <p className="text-sm font-medium text-white">
+              Self-serve Pro ($8/month) checkout is being finalized
+            </p>
+            <p className="text-sm text-zinc-300">
+              Your <strong className="text-white">Free Forever</strong> account
+              is active now with unlimited mailboxes and domains using your own
+              keys. Live card checkout for Pro ($8/month) will unlock
+              automatically as soon as production payment processing is
+              activated.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              asChild
+              size="sm"
+              className="bg-accent-600 hover:bg-accent-700 text-white"
+            >
+              <a href="mailto:support@hustlelaunch.com?subject=HustleMail%20Pro%20Activation">
+                Request Pro Activation
+              </a>
+            </Button>
+            <Button
+              asChild
+              size="sm"
+              variant="outline"
+              className="border-zinc-500 text-zinc-100 hover:bg-zinc-800 hover:text-white"
+            >
+              <Link href="/dashboard/domains/new">Add Domain</Link>
+            </Button>
+            <a
+              href="mailto:support@hustlelaunch.com?subject=HustleMail%20Managed%20Tier"
+              className="text-xs text-zinc-300 underline hover:text-white"
+            >
+              Need Managed ($80/domain/mo)? Contact support
+            </a>
+          </div>
+        </div>
+      ) : (
+        <PricingTableErrorBoundary>
+          {!isLoaded ? (
+            <PricingTableSkeleton />
+          ) : (
+            <PricingTable
+              for="user"
+              newSubscriptionRedirectUrl="/dashboard/billing?upgraded=1"
+              fallback={<PricingTableSkeleton />}
+              appearance={clerkDarkAppearance}
+              checkoutProps={{ appearance: clerkDarkAppearance }}
+            />
+          )}
+        </PricingTableErrorBoundary>
+      )}
     </section>
   );
 }
@@ -471,12 +546,21 @@ export function BillingPanel({
   const clerkEnabled = useClerkEnabled();
   const [entitlement, setEntitlement] =
     useState<BillingEntitlement>(initialEntitlement);
-  const [isSyncing, setIsSyncing] = useState(upgradedParam && clerkEnabled);
+  const initSync = shouldInitBillingSync({
+    upgradedParam,
+    clerkEnabled,
+    billingEnabled: initialEntitlement.billingEnabled,
+  });
+  const [isSyncing, setIsSyncing] = useState(initSync);
   const [statusMessage, setStatusMessage] = useState(
-    upgradedParam && clerkEnabled ? "Confirming your Pro subscription…" : ""
+    initSync ? "Confirming your Pro subscription…" : ""
   );
   const [syncError, setSyncError] = useState<string | null>(null);
   const manualSyncRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setEntitlement((prev) => mergeEntitlementUpdate(prev, initialEntitlement));
+  }, [initialEntitlement]);
 
   // Clear persisted post-auth redirect target once the user arrives at /dashboard/billing
   useEffect(() => {
@@ -487,6 +571,8 @@ export function BillingPanel({
     }
   }, []);
 
+  const billingDisabled = entitlement.billingEnabled === false;
+
   const sub = entitlement.subscription;
   const periodEndFormatted = formatDate(sub?.periodEnd);
   const isScheduledCancel =
@@ -495,10 +581,15 @@ export function BillingPanel({
 
   let planBadgeLabel = "Free Forever";
   let planBadgeClass = "border-zinc-700 bg-zinc-800 text-zinc-200";
-  if (isSyncing && (upgradedParam || !entitlement.jwtSynced) && !entitlement.isPro) {
+  if (
+    !billingDisabled &&
+    isSyncing &&
+    (upgradedParam || Boolean(entitlement.subscription?.isLivePro)) &&
+    !entitlement.isPro
+  ) {
     planBadgeLabel = "Confirming Pro…";
     planBadgeClass = "border-accent-500/40 bg-accent-950/60 text-accent-200";
-  } else if (syncError && upgradedParam && !entitlement.isPro) {
+  } else if (!billingDisabled && syncError && upgradedParam && !entitlement.isPro) {
     planBadgeLabel = "Sync Pending";
     planBadgeClass = "border-amber-500/50 bg-amber-950/50 text-amber-200";
   } else if (isPastDue) {
@@ -527,8 +618,15 @@ export function BillingPanel({
             type="button"
             variant="outline"
             size="sm"
-            disabled={isSyncing}
-            onClick={() => manualSyncRef.current?.()}
+            aria-disabled={isSyncing}
+            aria-busy={isSyncing}
+            className={`border-zinc-500 text-zinc-100 hover:bg-zinc-800 hover:text-white ${
+              isSyncing ? "opacity-60 cursor-not-allowed" : ""
+            }`}
+            onClick={() => {
+              if (isSyncing) return;
+              manualSyncRef.current?.();
+            }}
           >
             <RefreshCw
               className={`mr-2 h-4 w-4 ${isSyncing ? "animate-spin" : ""}`}
@@ -540,7 +638,7 @@ export function BillingPanel({
       </div>
 
       {/* Test mode notice */}
-      {isTestMode && (
+      {isTestMode && !billingDisabled && (
         <div className="rounded-xl border border-indigo-500/40 bg-indigo-950/30 p-4 flex items-start gap-3">
           <TestTube2
             className="h-5 w-5 text-indigo-300 shrink-0 mt-0.5"
@@ -568,7 +666,9 @@ export function BillingPanel({
           <p className="text-sm text-zinc-200">
             {entitlement.isPro
               ? "You're already on the HustleMail Pro plan. All managed Pro capabilities below are unlocked."
-              : "Select the Pro ($8/month) plan in the table below to open checkout and unlock managed HustleMail infrastructure."}
+              : billingDisabled
+                ? "Your Free Forever account is ready. Self-serve Pro ($8/month) checkout is pending live payment activation — request activation below or check back shortly."
+                : "Select the Pro ($8/month) plan in the table below to open checkout and unlock managed HustleMail infrastructure."}
           </p>
         </div>
       )}
@@ -618,8 +718,15 @@ export function BillingPanel({
               type="button"
               size="sm"
               variant="outline"
-              disabled={isSyncing}
-              onClick={() => manualSyncRef.current?.()}
+              aria-disabled={isSyncing}
+              aria-busy={isSyncing}
+              className={`border-zinc-500 text-zinc-100 hover:bg-zinc-800 hover:text-white ${
+                isSyncing ? "opacity-60 cursor-not-allowed" : ""
+              }`}
+              onClick={() => {
+                if (isSyncing) return;
+                manualSyncRef.current?.();
+              }}
             >
               <RefreshCw
                 className={`mr-2 h-4 w-4 ${isSyncing ? "animate-spin" : ""}`}
@@ -662,7 +769,9 @@ export function BillingPanel({
                   ? isScheduledCancel
                     ? `Pro remains unlocked until ${periodEndFormatted}.`
                     : "Managed HustleMail infrastructure is unlocked for your account."
-                  : "You are on Free Forever (BYO keys). Upgrade to Pro ($8/month) for managed infrastructure."}
+                  : billingDisabled
+                    ? "You are on Free Forever (BYO keys). Self-serve Pro ($8/month) checkout is pending live payment activation."
+                    : "You are on Free Forever (BYO keys). Upgrade to Pro ($8/month) for managed infrastructure."}
               </p>
             </div>
           </div>
@@ -735,7 +844,12 @@ export function BillingPanel({
               </p>
             </div>
             <div className="flex items-center gap-2">
-              <Button asChild size="sm" variant="outline">
+              <Button
+                asChild
+                size="sm"
+                variant="outline"
+                className="border-zinc-500 text-zinc-100 hover:bg-zinc-800 hover:text-white"
+              >
                 <Link href="/dashboard/domains/new">Add Domain</Link>
               </Button>
               <Button asChild size="sm" className="bg-accent-600 hover:bg-accent-700 text-white">

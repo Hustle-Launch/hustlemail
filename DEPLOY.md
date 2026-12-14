@@ -4,24 +4,24 @@
 
 ### 1. Deploy Web App (Vercel)
 
-The web app is already deployed at https://hustlemail.vercel.app
+The web app is deployed at https://mail.hustlelaunch.com (Vercel project `codemail-web`, linked to `Hustle-Launch/hustlemail` with Root Directory `apps/web`).
 
-To deploy your own:
+For live Clerk + Stripe Pro ($8/mo) billing activation, see [`docs/billing-cutover.md`](./docs/billing-cutover.md).
+
+To deploy manually from the repository root:
 
 ```bash
-cd apps/web
 vercel --prod
 ```
 
-Required environment variables:
+Required environment variables (Production):
 ```
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_...
-CLERK_SECRET_KEY=sk_...
-CLERK_WEBHOOK_SECRET=whsec_...
-NEXT_PUBLIC_CONVEX_URL=https://your-project.convex.cloud
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_live_...
+CLERK_SECRET_KEY=sk_live_...
+CLERK_WEBHOOK_SIGNING_SECRET=whsec_...
+NEXT_PUBLIC_CONVEX_URL=https://rare-swan-648.convex.cloud
 RESEND_API_KEY=re_...
-hustlemail_DOMAIN=yourdomain.com
-hustlemail_WEBHOOK_SECRET=your-secret
+HUSTLEMAIL_DOMAIN=mail.hustlelaunch.com
 ```
 
 ### 2. Set Up Convex
@@ -41,9 +41,10 @@ bunx convex deploy
 
 1. Create app at https://dashboard.clerk.com
 2. Copy publishable key and secret key
-3. Add webhook endpoint: `https://yourdomain.com/api/webhooks/clerk`
-4. Subscribe to `user.created`, `user.updated`, `user.deleted` events
-5. Copy webhook secret
+3. Create the `convex` JWT template (`aud: "convex"`, `email`, `email_verified`, `name`) and set `CLERK_FRONTEND_API_URL` on Convex
+4. Add webhook endpoint: `https://mail.hustlelaunch.com/api/webhooks/clerk`
+5. Subscribe to `user.*`, `subscription.*`, `subscriptionItem.*`, and `paymentAttempt.*` events (see [`docs/billing-cutover.md`](./docs/billing-cutover.md) for the exact catalog)
+6. Copy the Svix signing secret into `CLERK_WEBHOOK_SIGNING_SECRET` on Vercel Production and redeploy
 
 ### 4. Deploy SMTP Server
 
@@ -117,7 +118,7 @@ Add these records to your domain:
 | TXT | @ | v=spf1 include:_spf.resend.com ~all | - |
 | TXT | hustlemail._domainkey | v=DKIM1; k=rsa; p=... | - |
 | TXT | _dmarc | v=DMARC1; p=none | - |
-| CNAME | app | hustlemail.vercel.app | - |
+| CNAME | mail | mail.hustlelaunch.com | - |
 
 ### 6. Verify Setup
 
@@ -125,14 +126,15 @@ Add these records to your domain:
 # Check DNS records
 hustlemail dns
 
-# Check domain status
-curl https://yourdomain.com/api/dns/yourdomain.com
+# Check domain status (requires authenticated Clerk session)
+curl https://mail.hustlelaunch.com/api/dns/yourdomain.com
 
-# Send test email
-curl -X POST https://yourdomain.com/api/send \
-  -H "Content-Type: application/json" \
-  -d '{"to":"test@example.com","subject":"Test","text":"Hello!"}'
+# Public pages return HTTP 200 outside Clerk handshake
+curl -I https://mail.hustlelaunch.com/
+curl -I https://mail.hustlelaunch.com/pricing
 ```
+
+*(Note: `POST /api/send` requires an authenticated Clerk session with the Pro `managed_outbound` feature claim.)*
 
 ## Architecture
 
@@ -172,17 +174,17 @@ curl -X POST https://yourdomain.com/api/send \
 fly logs -a hustlemail-smtp
 
 # Vercel
-vercel logs hustlemail-web
+vercel logs codemail-web
 
 # Convex
-bunx convex logs
+bunx convex logs --deployment-name rare-swan-648
 ```
 
 ### Health Checks
 
 - SMTP: `telnet mail.yourdomain.com 25`
-- Web: `curl https://yourdomain.com/api/inbound`
-- DNS: `curl https://yourdomain.com/api/dns/yourdomain.com`
+- Web: `curl -I https://mail.hustlelaunch.com/` and `curl -I https://mail.hustlelaunch.com/pricing`
+- Convex: `curl https://rare-swan-648.convex.cloud/version`
 
 ## Troubleshooting
 

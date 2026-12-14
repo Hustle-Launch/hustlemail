@@ -11,28 +11,25 @@ import { ConvexReactClient } from "convex/react";
 import { useAuth } from "@clerk/nextjs";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
 import { useClerkEnabled } from "@/components/clerk-provider";
-
-function isValidHttpUrl(value: string | undefined): value is string {
-  if (!value) return false;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
+import { normalizeConvexDeploymentUrl } from "@/lib/convex-url";
 
 let cachedConvexUrl: string | null = null;
 let cachedConvexClient: ConvexReactClient | null = null;
 
 function getConvexClient(url: string | undefined): ConvexReactClient | null {
-  if (!isValidHttpUrl(url)) return null;
-  if (cachedConvexClient && cachedConvexUrl === url) {
+  const normalized = normalizeConvexDeploymentUrl(url);
+  if (!normalized) return null;
+  if (cachedConvexClient && cachedConvexUrl === normalized) {
     return cachedConvexClient;
   }
-  cachedConvexUrl = url;
-  cachedConvexClient = new ConvexReactClient(url);
-  return cachedConvexClient;
+  try {
+    const client = new ConvexReactClient(normalized);
+    cachedConvexUrl = normalized;
+    cachedConvexClient = client;
+    return client;
+  } catch {
+    return null;
+  }
 }
 
 function ConvexWithClerkBridge({
