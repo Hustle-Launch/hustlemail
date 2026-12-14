@@ -22,9 +22,19 @@
 import { QueryCtx } from "../_generated/server";
 import { Id } from "../_generated/dataModel";
 import {
+  MAX_INBOUND_STORED_ATTACHMENTS,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  clampEffectiveSingleAttachmentMax,
+  hasDisallowedActiveContentSignature,
+  isSafeAttachmentFetchUrl,
+  readBoundedChunks,
+  validateAttachmentPolicy,
+} from "./attachments";
+import {
   MAX_AUTH_HEADERS_BYTES,
   MAX_INBOUND_ATTACHMENTS,
   MAX_MESSAGE_BODY_BYTES,
+  STORAGE_DELETE_BATCH_SIZE,
   truncateUtf8Safe,
 } from "./limits";
 import { isValidEmailAddress } from "./mailboxes";
@@ -35,6 +45,7 @@ export const MAX_INBOUND_WEBHOOK_RECIPIENTS = 50;
 export const MAX_INBOUND_WEBHOOK_DOMAINS = 10;
 export const MAX_RECEIVING_RESPONSE_BYTES = 4 * 1024 * 1024;
 export const RESEND_RECEIVING_TIMEOUT_MS = 8000;
+export const INBOUND_HYDRATION_DEADLINE_MS = 12_000;
 
 const RESEND_EMAIL_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const HEADER_MESSAGE_ID_RE = /^[\x21-\x7e]{1,998}$/;
@@ -58,6 +69,7 @@ export interface ResolvedInboundTarget {
   domainId: Id<"domains">;
   mailboxId: Id<"mailboxes">;
   spamThreshold: number;
+  maxAttachmentSize: number;
 }
 
 /**
@@ -185,7 +197,7 @@ function splitEmailAddress(
  */
 export async function resolveInboundTargetsHandler(
   ctx: QueryCtx,
-  args: { recipients: string[] }
+  args: { recipients: string[]; providerMessageId?: string }
 ): Promise<ResolvedInboundTarget[]> {
   const byDomain = new Map<string, Set<string>>();
 
@@ -226,6 +238,9 @@ export async function resolveInboundTargetsHandler(
       Number.isFinite(domain.config.spamThreshold)
         ? domain.config.spamThreshold
         : 0.7;
+    const maxAttachmentSize = clampEffectiveSingleAttachmentMax(
+      domain.config?.maxAttachmentSize
+    );
 
     const addTargetIfDeliverable = async (
       mailbox: {
@@ -244,6 +259,7 @@ export async function resolveInboundTargetsHandler(
             domainId: domain._id,
             mailboxId: mailbox._id,
             spamThreshold,
+            maxAttachmentSize,
           });
         }
         return;
@@ -276,6 +292,7 @@ export async function resolveInboundTargetsHandler(
               domainId: domain._id,
               mailboxId: fwdMailbox._id,
               spamThreshold,
+              maxAttachmentSize,
             });
           }
         }
@@ -315,7 +332,35 @@ export async function resolveInboundTargetsHandler(
     }
   }
 
-  return Array.from(targetsByMailbox.values());
+  const resolved = Array.from(targetsByMailbox.values());
+
+  // Pre-filter already-ingested targets when providerMessageId is supplied so Svix retries
+  // avoid redundant Resend API calls and duplicate attachment downloads/storage writes.
+  const cleanProviderId =
+    typeof args.providerMessageId === "string" &&
+    args.providerMessageId.trim().length > 0
+      ? args.providerMessageId.trim().slice(0, 160)
+      : undefined;
+
+  if (!cleanProviderId || resolved.length === 0) {
+    return resolved;
+  }
+
+  const uningested: ResolvedInboundTarget[] = [];
+  for (const target of resolved) {
+    const existing = await ctx.db
+      .query("messages")
+      .withIndex("by_mailbox_provider_message_id", (q) =>
+        q
+          .eq("mailboxId", target.mailboxId)
+          .eq("providerMessageId", cleanProviderId)
+      )
+      .first();
+    if (!existing) {
+      uningested.push(target);
+    }
+  }
+  return uningested;
 }
 
 /**
@@ -524,16 +569,279 @@ export async function fetchResendReceivedEmail(params: {
   }
 }
 
+export interface ResendReceivedAttachmentItem {
+  id?: string;
+  filename: string;
+  contentType: string;
+  size?: number;
+  downloadUrl?: string;
+}
+
+export type FetchReceivedAttachmentsResult =
+  | { kind: "ok"; items: ResendReceivedAttachmentItem[] }
+  | { kind: "not_found" }
+  | { kind: "config_error"; status: 503; reason: string }
+  | { kind: "upstream_error"; status: 502; reason: string };
+
+/**
+ * Fetches inbound attachment metadata + temporary `download_url`s from Resend's
+ * Receiving Attachments API (`GET /emails/receiving/{email_id}/attachments`).
+ * Strictly `redirect: "error"` and bounded JSON size; never reads `download_url` from webhook JSON.
+ */
+export async function fetchResendReceivedAttachmentsList(params: {
+  emailId: string;
+  apiKey: string | undefined;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}): Promise<FetchReceivedAttachmentsResult> {
+  const cleanId = params.emailId.trim();
+  if (!RESEND_EMAIL_ID_RE.test(cleanId)) {
+    return {
+      kind: "upstream_error",
+      status: 502,
+      reason: "Invalid provider email identifier",
+    };
+  }
+
+  const cleanKey = typeof params.apiKey === "string" ? params.apiKey.trim() : "";
+  if (!cleanKey) {
+    return {
+      kind: "config_error",
+      status: 503,
+      reason: "Resend API key not configured for attachment hydration",
+    };
+  }
+
+  const fetchFn = params.fetchImpl ?? fetch;
+  const timeoutMs = Math.max(500, params.timeoutMs ?? RESEND_RECEIVING_TIMEOUT_MS);
+  const maxBytes = params.maxResponseBytes ?? MAX_RECEIVING_RESPONSE_BYTES;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetchFn(
+      `https://api.resend.com/emails/receiving/${encodeURIComponent(cleanId)}/attachments`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${cleanKey}`,
+          Accept: "application/json",
+        },
+        redirect: "error",
+        signal: controller.signal,
+      }
+    );
+
+    if (response.status === 404) {
+      return { kind: "not_found" };
+    }
+
+    if (!response.ok) {
+      return {
+        kind: "upstream_error",
+        status: 502,
+        reason: `Resend attachments API returned HTTP ${response.status}`,
+      };
+    }
+
+    const bounded = await readBoundedText(response, maxBytes);
+    if (!bounded.ok) {
+      return {
+        kind: "upstream_error",
+        status: 502,
+        reason: "Resend attachments API response exceeded size limit",
+      };
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bounded.text);
+    } catch {
+      return {
+        kind: "upstream_error",
+        status: 502,
+        reason: "Resend attachments API returned invalid JSON",
+      };
+    }
+
+    const rawItems = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          Array.isArray((parsed as { data?: unknown }).data)
+        ? ((parsed as { data: unknown[] }).data)
+        : [];
+
+    const items: ResendReceivedAttachmentItem[] = [];
+    for (const raw of rawItems.slice(0, MAX_INBOUND_ATTACHMENTS)) {
+      if (!raw || typeof raw !== "object") continue;
+      const obj = raw as {
+        id?: unknown;
+        filename?: unknown;
+        content_type?: unknown;
+        contentType?: unknown;
+        size?: unknown;
+        download_url?: unknown;
+        downloadUrl?: unknown;
+      };
+      const filename =
+        typeof obj.filename === "string" && obj.filename.trim().length > 0
+          ? obj.filename.trim().slice(0, 255)
+          : "attachment";
+      const contentType =
+        typeof obj.content_type === "string" && obj.content_type.trim().length > 0
+          ? obj.content_type.trim()
+          : typeof obj.contentType === "string" && obj.contentType.trim().length > 0
+            ? obj.contentType.trim()
+            : "application/octet-stream";
+      const size =
+        typeof obj.size === "number" && Number.isFinite(obj.size) && obj.size >= 0
+          ? Math.floor(obj.size)
+          : undefined;
+      const downloadUrl =
+        typeof obj.download_url === "string" && obj.download_url.trim().length > 0
+          ? obj.download_url.trim()
+          : typeof obj.downloadUrl === "string" && obj.downloadUrl.trim().length > 0
+            ? obj.downloadUrl.trim()
+            : undefined;
+      items.push({
+        id: typeof obj.id === "string" ? obj.id : undefined,
+        filename,
+        contentType,
+        size,
+        downloadUrl,
+      });
+    }
+
+    return { kind: "ok", items };
+  } catch {
+    return {
+      kind: "upstream_error",
+      status: 502,
+      reason: "Resend attachments API request failed or timed out",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Downloads an inbound attachment from a temporary Resend `download_url` WITHOUT
+ * sending `Authorization` or cookies, enforcing strict SSRF validation (with at most
+ * 1 SSRF-revalidated redirect hop) and streaming chunk byte limits (no contiguous copy).
+ */
+async function fetchInboundAttachmentBytes(params: {
+  downloadUrl: string;
+  maxBytes: number;
+  timeoutMs: number;
+  fetchImpl?: typeof fetch;
+}): Promise<
+  | { ok: true; chunks: Uint8Array[]; totalBytes: number }
+  | { ok: false; reason: "too_large" | "unsafe_url" | "download_failed" }
+> {
+  if (!isSafeAttachmentFetchUrl(params.downloadUrl)) {
+    return { ok: false, reason: "unsafe_url" };
+  }
+
+  const fetchFn = params.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    Math.max(500, params.timeoutMs)
+  );
+
+  try {
+    let currentUrl = params.downloadUrl;
+    let response: Response | null = null;
+
+    for (let hop = 0; hop < 2; hop++) {
+      const res = await fetchFn(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+      });
+
+      if (
+        res.status >= 300 &&
+        res.status < 400 &&
+        hop === 0
+      ) {
+        const location = res.headers.get("location");
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore
+        }
+        if (!location) return { ok: false, reason: "download_failed" };
+        let resolved: string;
+        try {
+          resolved = new URL(location, currentUrl).toString();
+        } catch {
+          return { ok: false, reason: "unsafe_url" };
+        }
+        if (!isSafeAttachmentFetchUrl(resolved)) {
+          return { ok: false, reason: "unsafe_url" };
+        }
+        currentUrl = resolved;
+        continue;
+      }
+
+      response = res;
+      break;
+    }
+
+    if (!response || !response.ok) {
+      try {
+        await response?.body?.cancel();
+      } catch {
+        // ignore
+      }
+      return { ok: false, reason: "download_failed" };
+    }
+
+    const bounded = await readBoundedChunks(response, params.maxBytes);
+    if (!bounded.ok) {
+      return { ok: false, reason: "too_large" };
+    }
+    return { ok: true, chunks: bounded.chunks, totalBytes: bounded.totalBytes };
+  } catch {
+    return { ok: false, reason: "download_failed" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface ProcessInboundDeps {
   resendApiKey: string | undefined;
-  resolveTargets: (recipients: string[]) => Promise<ResolvedInboundTarget[]>;
+  resolveTargets: (
+    recipients: string[],
+    providerMessageId?: string
+  ) => Promise<ResolvedInboundTarget[]>;
   createMessage: (args: CreateInboundMessageArgs) => Promise<{
     messageId: Id<"messages"> | null;
     deduplicated: boolean;
     skipped: boolean;
   }>;
+  storeAttachmentBlob?: (
+    chunks: Uint8Array[],
+    contentType: string
+  ) => Promise<Id<"_storage">>;
+  registerInboundPendingBlob?: (args: {
+    domainId: Id<"domains">;
+    mailboxId: Id<"mailboxes">;
+    storageId: Id<"_storage">;
+    filename: string;
+    contentType: string;
+    size: number;
+  }) => Promise<unknown>;
+  releaseUnattachedInboundBlobs?: (
+    storageIds: Id<"_storage">[]
+  ) => Promise<unknown>;
   fetchImpl?: typeof fetch;
   nowMs?: number;
+  hydrationDeadlineMs?: number;
 }
 
 function normalizeAttachmentsFromPayload(
@@ -636,8 +944,18 @@ export async function processResendInboundEvent(
     );
   }
 
-  // Resolve HustleMail active-domain mailbox targets BEFORE calling Resend Receiving API
-  const targets = await deps.resolveTargets(routingRecipients);
+  const emailId =
+    typeof webhookData.email_id === "string"
+      ? webhookData.email_id.trim()
+      : "";
+
+  const providerMessageId =
+    emailId && RESEND_EMAIL_ID_RE.test(emailId)
+      ? `resend:${emailId}`
+      : `svix:${svixId}`;
+
+  // Resolve active-domain un-ingested mailbox targets BEFORE calling Resend Receiving API
+  const targets = await deps.resolveTargets(routingRecipients, providerMessageId);
   if (targets.length === 0) {
     return jsonResponse(
       {
@@ -652,10 +970,11 @@ export async function processResendInboundEvent(
     );
   }
 
-  const emailId =
-    typeof webhookData.email_id === "string"
-      ? webhookData.email_id.trim()
-      : "";
+  const startedAt = Date.now();
+  const deadlineMs =
+    startedAt + (deps.hydrationDeadlineMs ?? INBOUND_HYDRATION_DEADLINE_MS);
+  const remainingTimeoutMs = () =>
+    Math.max(500, Math.min(RESEND_RECEIVING_TIMEOUT_MS, deadlineMs - Date.now()));
 
   const hasInlineBody =
     typeof webhookData.html === "string" || typeof webhookData.text === "string";
@@ -667,6 +986,7 @@ export async function processResendInboundEvent(
       emailId,
       apiKey: deps.resendApiKey,
       fetchImpl: deps.fetchImpl,
+      timeoutMs: remainingTimeoutMs(),
     });
 
     if (fetched.kind === "not_found") {
@@ -730,16 +1050,318 @@ export async function processResendInboundEvent(
       : undefined;
 
   const extractedHeaders = extractEmailHeaders(mergedData.headers);
-  const attachments = normalizeAttachmentsFromPayload(mergedData.attachments);
+  const rawMetadataAttachments = normalizeAttachmentsFromPayload(
+    mergedData.attachments
+  );
+
+  // Hydrate inbound attachments into Convex File Storage (isolated per target mailbox)
+  // Do NOT gate on !hasInlineBody — Resend webhooks omit download_url even when body is inline.
+  const perTargetAttachments = new Map<
+    Id<"mailboxes">,
+    CreateInboundMessageArgs["attachments"]
+  >();
+  const perTargetStorageIds = new Map<Id<"mailboxes">, Id<"_storage">[]>();
+  const perTargetBudgetUsed = new Map<Id<"mailboxes">, number>();
+  const perTargetStoredCount = new Map<Id<"mailboxes">, number>();
+  for (const target of targets) {
+    perTargetAttachments.set(target.mailboxId, []);
+    perTargetStorageIds.set(target.mailboxId, []);
+    perTargetBudgetUsed.set(target.mailboxId, 0);
+    perTargetStoredCount.set(target.mailboxId, 0);
+  }
+
+  const releaseStorageIdsSafely = async (ids: Id<"_storage">[]) => {
+    if (ids.length === 0 || !deps.releaseUnattachedInboundBlobs) return;
+    // Chunk by STORAGE_DELETE_BATCH_SIZE (20) so every Convex mutation stays well under 1s
+    for (let i = 0; i < ids.length; i += STORAGE_DELETE_BATCH_SIZE) {
+      const chunk = ids.slice(i, i + STORAGE_DELETE_BATCH_SIZE);
+      try {
+        await deps.releaseUnattachedInboundBlobs(chunk);
+      } catch {
+        // Best-effort cleanup; pending rows also expire via hourly cron
+      }
+    }
+  };
+
+  if (
+    rawMetadataAttachments.length > 0 &&
+    emailId &&
+    deps.storeAttachmentBlob
+  ) {
+    const attListResult = await fetchResendReceivedAttachmentsList({
+      emailId,
+      apiKey: deps.resendApiKey,
+      fetchImpl: deps.fetchImpl,
+      timeoutMs: remainingTimeoutMs(),
+    });
+
+    if (attListResult.kind === "config_error") {
+      return jsonResponse({ error: attListResult.reason }, attListResult.status);
+    }
+    if (attListResult.kind === "upstream_error") {
+      return jsonResponse({ error: attListResult.reason }, attListResult.status);
+    }
+
+    const apiItems = attListResult.kind === "ok" ? attListResult.items : [];
+    const maxTargetSingleCap = Math.max(
+      ...targets.map((t) =>
+        clampEffectiveSingleAttachmentMax(t.maxAttachmentSize)
+      )
+    );
+
+    // Download and store STRICTLY sequentially (1 attachment in memory at a time -> safe in 64 MiB V8)
+    for (let idx = 0; idx < apiItems.length; idx++) {
+      const item = apiItems[idx];
+
+      if (idx >= MAX_INBOUND_STORED_ATTACHMENTS) {
+        for (const target of targets) {
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: item.filename,
+            contentType: item.contentType,
+            size: item.size ?? 0,
+            skippedReason: "attachment_limit",
+          });
+        }
+        continue;
+      }
+
+      // Pre-check type/filename/declared-size before hitting download_url
+      const preCheck = validateAttachmentPolicy({
+        filename: item.filename,
+        contentType: item.contentType,
+        size: item.size ?? 1,
+        maxSingleBytes: maxTargetSingleCap,
+        allowZeroBytes: item.size === 0,
+      });
+
+      if (!preCheck.ok) {
+        const reason =
+          preCheck.code === "exceeds_size_limit"
+            ? "exceeds_size_limit"
+            : preCheck.code === "empty_file"
+              ? "empty_file"
+              : "disallowed_type";
+        for (const target of targets) {
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: item.filename,
+            contentType: item.contentType,
+            size: item.size ?? 0,
+            skippedReason: reason,
+          });
+        }
+        continue;
+      }
+
+      if (item.size === 0) {
+        for (const target of targets) {
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: preCheck.filename,
+            contentType: preCheck.contentType,
+            size: 0,
+            skippedReason: "empty_file",
+          });
+        }
+        continue;
+      }
+
+      // Compute max remaining budget across targets that still accept this file
+      let maxDownloadBudget = 0;
+      for (const target of targets) {
+        const targetCap = clampEffectiveSingleAttachmentMax(
+          target.maxAttachmentSize
+        );
+        const remaining =
+          MAX_TOTAL_ATTACHMENT_BYTES -
+          (perTargetBudgetUsed.get(target.mailboxId) ?? 0);
+        const targetAllowed = Math.min(targetCap, remaining);
+        if (targetAllowed > maxDownloadBudget) {
+          maxDownloadBudget = targetAllowed;
+        }
+      }
+
+      if (maxDownloadBudget <= 0) {
+        for (const target of targets) {
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: preCheck.filename,
+            contentType: preCheck.contentType,
+            size: item.size ?? 0,
+            skippedReason: "exceeds_size_limit",
+          });
+        }
+        continue;
+      }
+
+      if (!item.downloadUrl || Date.now() >= deadlineMs) {
+        for (const target of targets) {
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: preCheck.filename,
+            contentType: preCheck.contentType,
+            size: item.size ?? 0,
+            skippedReason: "download_failed",
+          });
+        }
+        continue;
+      }
+
+      const downloaded = await fetchInboundAttachmentBytes({
+        downloadUrl: item.downloadUrl,
+        maxBytes: maxDownloadBudget,
+        timeoutMs: remainingTimeoutMs(),
+        fetchImpl: deps.fetchImpl,
+      });
+
+      if (!downloaded.ok) {
+        const reason =
+          downloaded.reason === "too_large"
+            ? "exceeds_size_limit"
+            : "download_failed";
+        for (const target of targets) {
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: preCheck.filename,
+            contentType: preCheck.contentType,
+            size: item.size ?? 0,
+            skippedReason: reason,
+          });
+        }
+        continue;
+      }
+
+      if (downloaded.totalBytes === 0) {
+        for (const target of targets) {
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: preCheck.filename,
+            contentType: preCheck.contentType,
+            size: 0,
+            skippedReason: "empty_file",
+          });
+        }
+        continue;
+      }
+
+      // Inspect leading bytes (up to 512 bytes) without copying the full attachment
+      const firstProbe = new Uint8Array(Math.min(512, downloaded.totalBytes));
+      let copied = 0;
+      for (const chunk of downloaded.chunks) {
+        if (copied >= firstProbe.byteLength) break;
+        const take = Math.min(chunk.byteLength, firstProbe.byteLength - copied);
+        firstProbe.set(chunk.subarray(0, take), copied);
+        copied += take;
+      }
+
+      if (hasDisallowedActiveContentSignature(firstProbe)) {
+        for (const target of targets) {
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: preCheck.filename,
+            contentType: preCheck.contentType,
+            size: downloaded.totalBytes,
+            skippedReason: "disallowed_type",
+          });
+        }
+        continue;
+      }
+
+      // Store an isolated Convex File Storage blob per target mailbox so each mailbox
+      // has its own 1:1 storedAttachments row and deletion never affects another mailbox/tenant.
+      try {
+        for (const target of targets) {
+          if (Date.now() >= deadlineMs) {
+            perTargetAttachments.get(target.mailboxId)!.push({
+              filename: preCheck.filename,
+              contentType: preCheck.contentType,
+              size: downloaded.totalBytes,
+              skippedReason: "download_failed",
+            });
+            continue;
+          }
+
+          const targetCap = clampEffectiveSingleAttachmentMax(
+            target.maxAttachmentSize
+          );
+          const used = perTargetBudgetUsed.get(target.mailboxId) ?? 0;
+          const storedCount = perTargetStoredCount.get(target.mailboxId) ?? 0;
+
+          if (storedCount >= MAX_INBOUND_STORED_ATTACHMENTS) {
+            perTargetAttachments.get(target.mailboxId)!.push({
+              filename: preCheck.filename,
+              contentType: preCheck.contentType,
+              size: downloaded.totalBytes,
+              skippedReason: "attachment_limit",
+            });
+            continue;
+          }
+
+          if (
+            downloaded.totalBytes > targetCap ||
+            used + downloaded.totalBytes > MAX_TOTAL_ATTACHMENT_BYTES
+          ) {
+            perTargetAttachments.get(target.mailboxId)!.push({
+              filename: preCheck.filename,
+              contentType: preCheck.contentType,
+              size: downloaded.totalBytes,
+              skippedReason: "exceeds_size_limit",
+            });
+            continue;
+          }
+
+          const storageId = await deps.storeAttachmentBlob(
+            downloaded.chunks,
+            preCheck.contentType
+          );
+          perTargetStorageIds.get(target.mailboxId)!.push(storageId);
+
+          if (deps.registerInboundPendingBlob) {
+            await deps.registerInboundPendingBlob({
+              domainId: target.domainId,
+              mailboxId: target.mailboxId,
+              storageId,
+              filename: preCheck.filename,
+              contentType: preCheck.contentType,
+              size: downloaded.totalBytes,
+            });
+          }
+
+          perTargetBudgetUsed.set(
+            target.mailboxId,
+            used + downloaded.totalBytes
+          );
+          perTargetStoredCount.set(target.mailboxId, storedCount + 1);
+          perTargetAttachments.get(target.mailboxId)!.push({
+            filename: preCheck.filename,
+            contentType: preCheck.contentType,
+            size: downloaded.totalBytes,
+            storageId,
+          });
+        }
+      } catch {
+        // Storage write failed mid-hydration: clean up all newly stored pending blobs & retry via 502
+        const allCreated: Id<"_storage">[] = [];
+        for (const ids of perTargetStorageIds.values()) {
+          allCreated.push(...ids);
+        }
+        await releaseStorageIdsSafely(allCreated);
+        return jsonResponse(
+          { error: "Failed to store inbound attachment" },
+          502
+        );
+      }
+    }
+
+    // If API returned 404/empty while webhook had metadata, preserve metadata-only entries
+    if (apiItems.length === 0) {
+      for (const target of targets) {
+        perTargetAttachments.set(target.mailboxId, rawMetadataAttachments);
+      }
+    }
+  } else {
+    for (const target of targets) {
+      perTargetAttachments.set(target.mailboxId, rawMetadataAttachments);
+    }
+  }
+
   const dateMs = parseTimestampMs(
     mergedData.created_at ?? payload.created_at,
     nowMs
   );
-
-  const providerMessageId =
-    emailId && RESEND_EMAIL_ID_RE.test(emailId)
-      ? `resend:${emailId}`
-      : `svix:${svixId}`;
 
   const rfcMessageIdRaw =
     typeof mergedData.message_id === "string"
@@ -763,13 +1385,17 @@ export async function processResendInboundEvent(
   let ingested = 0;
   let deduplicated = 0;
   let skipped = 0;
+  const ingestedMailboxIds = new Set<Id<"mailboxes">>();
 
   // Execute sequentially to avoid intra-webhook OCC contention on domainDailyStats.
-  // If any write fails mid-batch, propagate 502 so Svix retries idempotently.
+  // If any write fails mid-batch, release ONLY unattached blobs from non-ingested targets
+  // (never touching blobs already attached to an ingested target) and return 502 for Svix retry.
   try {
     for (const target of targets) {
       const isSpam =
         rawSpamScore !== undefined && rawSpamScore >= target.spamThreshold;
+      const targetAttachments =
+        perTargetAttachments.get(target.mailboxId) ?? rawMetadataAttachments;
 
       const result = await deps.createMessage({
         domainId: target.domainId,
@@ -785,7 +1411,7 @@ export async function processResendInboundEvent(
         subject,
         bodyText,
         bodyHtml,
-        attachments,
+        attachments: targetAttachments,
         date: dateMs,
         isSpam,
         spamScore: rawSpamScore,
@@ -797,13 +1423,27 @@ export async function processResendInboundEvent(
 
       if (result.skipped) {
         skipped += 1;
+        await releaseStorageIdsSafely(
+          perTargetStorageIds.get(target.mailboxId) ?? []
+        );
       } else if (result.deduplicated) {
         deduplicated += 1;
+        await releaseStorageIdsSafely(
+          perTargetStorageIds.get(target.mailboxId) ?? []
+        );
       } else {
         ingested += 1;
+        ingestedMailboxIds.add(target.mailboxId);
       }
     }
   } catch {
+    const unattachedIds: Id<"_storage">[] = [];
+    for (const target of targets) {
+      if (!ingestedMailboxIds.has(target.mailboxId)) {
+        unattachedIds.push(...(perTargetStorageIds.get(target.mailboxId) ?? []));
+      }
+    }
+    await releaseStorageIdsSafely(unattachedIds);
     return jsonResponse(
       { error: "Failed to persist inbound message" },
       502

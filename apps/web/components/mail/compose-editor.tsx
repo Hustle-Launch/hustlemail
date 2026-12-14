@@ -2,10 +2,11 @@
  * Accessible email compose editor built on TipTap (`immediatelyRender: false`).
  * - Configures `@tiptap/extension-link` with strict `http:`/`https:`/`mailto:` protocol
  *   allowlist (`isAllowedUri`) and an accessible inline link popover (zero `window.prompt`).
- * - Supports writable mailbox selection, comma-separated To/Cc/Bcc (`type="text"`),
- *   keyboard-accessible attachment upload (<= 10 files, <= 3 MB total), `Cmd/Ctrl+Enter`,
- *   synchronous `useRef` send lock, discard confirmation, and frozen recovery mode when
- *   `/api/send` succeeded but `recordSentMessage` needs retry.
+ * - Direct Convex File Storage uploads per attachment (up to 10 files, 5 MB/file, 10 MB total)
+ *   with stable `clientId` keys, `AbortController`, `uploading|ready|error` states, Retry/Remove,
+ *   24px+ remove target, `From` mailbox lock while files are attached, polite live announcements,
+ *   Send & `Cmd/Ctrl+Enter` locks while uploads are in flight or failed, and discard cleanup.
+ * - Generalized `ComposeErrorBanner` supporting Pro upgrade and HTTP 422 suppressed-recipient CTAs.
  * @module components/mail/compose-editor
  */
 
@@ -58,6 +59,10 @@ import {
 import { formatFileSize } from "@/lib/utils";
 import type { AccessibleMailboxItem } from "@/lib/convex-api";
 import {
+  ALLOWED_ATTACHMENT_ACCEPT,
+  clampEffectiveSingleAttachmentMax,
+} from "@/lib/attachments";
+import {
   getMailboxEmailAddress,
   isSafeMailHref,
   toSafeMailHref,
@@ -65,20 +70,42 @@ import {
   validateComposeDraft,
 } from "@/lib/mail";
 
+export interface UploadedComposeAttachment {
+  storageId: string;
+  filename: string;
+  contentType: string;
+  size: number;
+}
+
+export interface ComposeAttachmentItem {
+  clientId: string;
+  file: File;
+  filename: string;
+  size: number;
+  contentType: string;
+  status: "uploading" | "ready" | "error";
+  storageId?: string;
+  error?: string;
+}
+
 export interface ComposeSubmitPayload {
   mailboxId: string;
+  domainId: string;
+  mailboxRole: AccessibleMailboxItem["role"];
   to: string[];
   cc: string[];
   bcc: string[];
   subject: string;
   bodyText: string;
   bodyHtml: string;
-  attachments: File[];
+  attachments: UploadedComposeAttachment[];
 }
 
 export interface ComposeErrorBanner {
   message: string;
   upgradeUrl?: string;
+  actionUrl?: string;
+  actionLabel?: string;
 }
 
 export interface DeliveredRecoveryState {
@@ -99,10 +126,22 @@ export interface ComposeEditorProps {
   deliveredRecovery?: DeliveredRecoveryState | null;
   isRetryingSave?: boolean;
   isRedirecting?: boolean;
+  onUploadAttachment: (
+    mailboxId: string,
+    file: File,
+    signal: AbortSignal
+  ) => Promise<UploadedComposeAttachment>;
+  onDeletePendingAttachment: (storageId: string) => Promise<void>;
   onRetrySaveToSent?: () => Promise<void>;
   onDismissRecovery?: () => void;
   onSend: (data: ComposeSubmitPayload) => Promise<void>;
   onDiscard: () => void;
+}
+
+let attachmentIdSeq = 0;
+function nextAttachmentClientId(): string {
+  attachmentIdSeq += 1;
+  return `att_${Date.now()}_${attachmentIdSeq}`;
 }
 
 export function ComposeEditor({
@@ -117,6 +156,8 @@ export function ComposeEditor({
   deliveredRecovery = null,
   isRetryingSave = false,
   isRedirecting = false,
+  onUploadAttachment,
+  onDeletePendingAttachment,
   onRetrySaveToSent,
   onDismissRecovery,
   onSend,
@@ -131,12 +172,17 @@ export function ComposeEditor({
   const [subject, setSubject] = useState(initialSubject);
   const [showCc, setShowCc] = useState(Boolean(initialCc.trim()));
   const [showBcc, setShowBcc] = useState(false);
-  const [attachments, setAttachments] = useState<File[]>([]);
+  const [attachments, setAttachments] = useState<ComposeAttachmentItem[]>([]);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const [isSending, setIsSending] = useState(false);
   const sendingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const linkTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const removedIdsRef = useRef<Set<string>>(new Set());
+  const attachmentsRef = useRef<ComposeAttachmentItem[]>([]);
+  attachmentsRef.current = attachments;
 
   // Inline accessible link popover state (replaces window.prompt)
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
@@ -147,19 +193,28 @@ export function ComposeEditor({
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
 
   const isLocked = isSending || isRedirecting || Boolean(deliveredRecovery);
+  const hasUploadingAttachments = attachments.some(
+    (a) => a.status === "uploading"
+  );
+  const hasFailedAttachments = attachments.some((a) => a.status === "error");
+  const hasAnyAttachments = attachments.length > 0;
+
   const selectedMailbox =
     mailboxes.find((mb) => mb._id === mailboxId) ?? mailboxes[0] ?? null;
   const effectiveMailboxId = selectedMailbox?._id ?? "";
   const isDomainInactive = Boolean(
     selectedMailbox && selectedMailbox.domain.status !== "active"
   );
+  const effectiveSingleMaxBytes = clampEffectiveSingleAttachmentMax(
+    selectedMailbox?.domain.config?.maxAttachmentSize
+  );
 
   const prevInitialMailboxIdRef = useRef(initialMailboxId);
 
-  // Sync sidebar mailbox switches into From <select> ONLY when initialMailboxId itself changes
-  // (never resetting the user's chosen From mailbox on failed-send retries or reactive updates)
+  // Sync sidebar mailbox switches into From <select> ONLY when initialMailboxId changes
+  // and no attachments are bound to the current mailbox
   useEffect(() => {
-    if (isLocked) return;
+    if (isLocked || hasAnyAttachments) return;
     if (initialMailboxId === prevInitialMailboxIdRef.current) return;
     prevInitialMailboxIdRef.current = initialMailboxId;
     if (
@@ -168,7 +223,18 @@ export function ComposeEditor({
     ) {
       setMailboxId(initialMailboxId);
     }
-  }, [initialMailboxId, isLocked, mailboxes]);
+  }, [initialMailboxId, isLocked, hasAnyAttachments, mailboxes]);
+
+  // Abort any in-flight uploads on unmount
+  useEffect(() => {
+    const controllers = uploadControllersRef.current;
+    return () => {
+      for (const ctrl of controllers.values()) {
+        ctrl.abort();
+      }
+      controllers.clear();
+    };
+  }, []);
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -200,10 +266,182 @@ export function ComposeEditor({
     editor?.setEditable(!isLocked);
   }, [editor, isLocked]);
 
+  const startFileUpload = useCallback(
+    (item: ComposeAttachmentItem, targetMailboxId: string) => {
+      const controller = new AbortController();
+      uploadControllersRef.current.set(item.clientId, controller);
+      setStatusAnnouncement(`Uploading ${item.filename}.`);
+
+      void onUploadAttachment(targetMailboxId, item.file, controller.signal)
+        .then((uploaded) => {
+          uploadControllersRef.current.delete(item.clientId);
+          // If removed/discarded mid-upload, immediately delete the newly created pending blob
+          if (removedIdsRef.current.has(item.clientId)) {
+            void onDeletePendingAttachment(uploaded.storageId).catch(() => {
+              // ignore best-effort cleanup
+            });
+            return;
+          }
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.clientId === item.clientId
+                ? {
+                    ...a,
+                    filename: uploaded.filename,
+                    contentType: uploaded.contentType,
+                    size: uploaded.size,
+                    storageId: uploaded.storageId,
+                    status: "ready",
+                    error: undefined,
+                  }
+                : a
+            )
+          );
+          setStatusAnnouncement(`Uploaded ${uploaded.filename}.`);
+        })
+        .catch((err: unknown) => {
+          uploadControllersRef.current.delete(item.clientId);
+          if (
+            controller.signal.aborted ||
+            removedIdsRef.current.has(item.clientId)
+          ) {
+            return;
+          }
+          const message =
+            err instanceof Error && err.message
+              ? err.message
+              : "Upload failed. Please retry or remove this file.";
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.clientId === item.clientId
+                ? { ...a, status: "error", error: message }
+                : a
+            )
+          );
+          setStatusAnnouncement(`Upload failed for ${item.filename}: ${message}`);
+        });
+    },
+    [onDeletePendingAttachment, onUploadAttachment]
+  );
+
+  const handleAttachmentChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const incoming = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (incoming.length === 0) return;
+
+      if (!effectiveMailboxId || isDomainInactive) {
+        setValidationError(
+          "Select an active verified mailbox before attaching files."
+        );
+        return;
+      }
+
+      const existingFiles = attachmentsRef.current.map((a) => ({
+        name: a.filename,
+        size: a.size,
+        type: a.contentType,
+      }));
+      const combined = [
+        ...existingFiles,
+        ...incoming.map((f) => ({ name: f.name, size: f.size, type: f.type })),
+      ];
+      const check = validateAttachmentFiles(combined, {
+        maxSingleBytes: effectiveSingleMaxBytes,
+      });
+      if (!check.valid) {
+        setValidationError(check.error);
+        return;
+      }
+
+      setValidationError(null);
+      const newItems: ComposeAttachmentItem[] = incoming.map((file) => ({
+        clientId: nextAttachmentClientId(),
+        file,
+        filename: file.name.trim(),
+        size: file.size,
+        contentType: file.type || "",
+        status: "uploading",
+      }));
+
+      setAttachments((prev) => [...prev, ...newItems]);
+      for (const item of newItems) {
+        startFileUpload(item, effectiveMailboxId);
+      }
+    },
+    [
+      effectiveMailboxId,
+      effectiveSingleMaxBytes,
+      isDomainInactive,
+      startFileUpload,
+    ]
+  );
+
+  const handleRetryAttachment = useCallback(
+    (clientId: string) => {
+      if (isLocked || !effectiveMailboxId || isDomainInactive) return;
+      const target = attachmentsRef.current.find(
+        (a) => a.clientId === clientId
+      );
+      if (!target || target.status !== "error") return;
+      setAttachments((prev) =>
+        prev.map((a) =>
+          a.clientId === clientId
+            ? { ...a, status: "uploading", error: undefined }
+            : a
+        )
+      );
+      startFileUpload(target, effectiveMailboxId);
+    },
+    [effectiveMailboxId, isDomainInactive, isLocked, startFileUpload]
+  );
+
+  const removeAttachment = useCallback(
+    (clientId: string) => {
+      if (isLocked) return;
+      removedIdsRef.current.add(clientId);
+      const ctrl = uploadControllersRef.current.get(clientId);
+      if (ctrl) {
+        ctrl.abort();
+        uploadControllersRef.current.delete(clientId);
+      }
+      const target = attachmentsRef.current.find(
+        (a) => a.clientId === clientId
+      );
+      setAttachments((prev) => prev.filter((a) => a.clientId !== clientId));
+      setValidationError(null);
+      if (target) {
+        setStatusAnnouncement(`Removed attachment ${target.filename}.`);
+        if (target.storageId) {
+          void onDeletePendingAttachment(target.storageId).catch(() => {
+            // Best-effort cleanup; expired pending rows are also reclaimed by hourly cron
+          });
+        }
+      }
+    },
+    [isLocked, onDeletePendingAttachment]
+  );
+
+  const cleanupAllPendingAttachments = useCallback(() => {
+    for (const item of attachmentsRef.current) {
+      removedIdsRef.current.add(item.clientId);
+      const ctrl = uploadControllersRef.current.get(item.clientId);
+      if (ctrl) {
+        ctrl.abort();
+        uploadControllersRef.current.delete(item.clientId);
+      }
+      if (item.storageId) {
+        void onDeletePendingAttachment(item.storageId).catch(() => {
+          // Best-effort cleanup
+        });
+      }
+    }
+  }, [onDeletePendingAttachment]);
+
   const handleSend = useCallback(async () => {
     if (sendingRef.current || isRedirecting || deliveredRecovery) return;
 
-    if (!effectiveMailboxId) {
+    if (!effectiveMailboxId || !selectedMailbox) {
       setValidationError("Select a writable mailbox to send from.");
       return;
     }
@@ -215,8 +453,38 @@ export function ComposeEditor({
       return;
     }
 
+    if (hasUploadingAttachments) {
+      setValidationError(
+        "Wait for all attachments to finish uploading before sending."
+      );
+      return;
+    }
+
+    if (hasFailedAttachments) {
+      setValidationError(
+        "Retry or remove failed attachments before sending your message."
+      );
+      return;
+    }
+
     const bodyText = editor?.getText() ?? "";
     const bodyHtml = editor?.getHTML() ?? "";
+
+    const readyAttachments: UploadedComposeAttachment[] = [];
+    for (const item of attachments) {
+      if (item.status !== "ready" || !item.storageId) {
+        setValidationError(
+          "One or more attachments are not ready. Please retry or remove them."
+        );
+        return;
+      }
+      readyAttachments.push({
+        storageId: item.storageId,
+        filename: item.filename,
+        contentType: item.contentType,
+        size: item.size,
+      });
+    }
 
     const check = validateComposeDraft({
       toRaw: to,
@@ -225,10 +493,10 @@ export function ComposeEditor({
       subject,
       bodyText,
       bodyHtml,
-      attachments: attachments.map((f) => ({
-        name: f.name,
-        size: f.size,
-        type: f.type,
+      attachments: readyAttachments.map((a) => ({
+        name: a.filename,
+        size: a.size,
+        type: a.contentType,
       })),
     });
 
@@ -243,13 +511,15 @@ export function ComposeEditor({
     try {
       await onSend({
         mailboxId: effectiveMailboxId,
+        domainId: selectedMailbox.domain._id,
+        mailboxRole: selectedMailbox.role,
         to: check.value.to,
         cc: check.value.cc,
         bcc: check.value.bcc,
         subject: check.value.subject,
         bodyText: check.value.bodyText,
         bodyHtml: check.value.bodyHtml,
-        attachments,
+        attachments: readyAttachments,
       });
     } finally {
       sendingRef.current = false;
@@ -258,8 +528,11 @@ export function ComposeEditor({
   }, [
     isRedirecting,
     isDomainInactive,
+    hasUploadingAttachments,
+    hasFailedAttachments,
     deliveredRecovery,
     effectiveMailboxId,
+    selectedMailbox,
     editor,
     to,
     cc,
@@ -269,11 +542,18 @@ export function ComposeEditor({
     onSend,
   ]);
 
-  // Wire advertised Cmd/Ctrl + Enter shortcut to send
+  // Wire Cmd/Ctrl + Enter shortcut with full upload-in-flight and failed-upload guards
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-        if (discardDialogOpen || linkPopoverOpen || isLocked || isDomainInactive) {
+        if (
+          discardDialogOpen ||
+          linkPopoverOpen ||
+          isLocked ||
+          isDomainInactive ||
+          hasUploadingAttachments ||
+          hasFailedAttachments
+        ) {
           return;
         }
         event.preventDefault();
@@ -282,7 +562,15 @@ export function ComposeEditor({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [discardDialogOpen, linkPopoverOpen, isLocked, isDomainInactive, handleSend]);
+  }, [
+    discardDialogOpen,
+    linkPopoverOpen,
+    isLocked,
+    isDomainInactive,
+    hasUploadingAttachments,
+    hasFailedAttachments,
+    handleSend,
+  ]);
 
   const hasUnsavedContent =
     Boolean(to.trim()) ||
@@ -312,31 +600,6 @@ export function ComposeEditor({
     onDiscard,
   ]);
 
-  const handleAttachmentChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const incoming = Array.from(e.target.files || []);
-      e.target.value = "";
-      if (incoming.length === 0) return;
-
-      const combined = [...attachments, ...incoming];
-      const check = validateAttachmentFiles(
-        combined.map((f) => ({ name: f.name, size: f.size, type: f.type }))
-      );
-      if (!check.valid) {
-        setValidationError(check.error);
-        return;
-      }
-      setValidationError(null);
-      setAttachments(combined);
-    },
-    [attachments]
-  );
-
-  const removeAttachment = useCallback((index: number) => {
-    setAttachments((prev) => prev.filter((_, i) => i !== index));
-    setValidationError(null);
-  }, []);
-
   const handleApplyLink = (e: React.FormEvent) => {
     e.preventDefault();
     const safeUrl = toSafeMailHref(linkUrlInput);
@@ -350,12 +613,25 @@ export function ComposeEditor({
     setLinkPopoverOpen(false);
   };
 
-  const activeError = validationError
+  const activeError: ComposeErrorBanner | null = validationError
     ? { message: validationError }
     : submitError;
+  const activeErrorActionUrl =
+    activeError?.actionUrl ?? activeError?.upgradeUrl;
+  const activeErrorActionLabel =
+    activeError?.actionLabel ??
+    (activeError?.upgradeUrl ? "Upgrade to Pro" : "Review");
+
+  const maxSingleMb = (effectiveSingleMaxBytes / (1024 * 1024)).toFixed(
+    effectiveSingleMaxBytes % (1024 * 1024) === 0 ? 0 : 1
+  );
 
   return (
     <div className="flex flex-col h-full bg-background">
+      <div role="status" aria-live="polite" className="sr-only">
+        {statusAnnouncement}
+      </div>
+
       {/* Header */}
       <div className="flex items-center gap-2 px-4 py-3 border-b shrink-0">
         <h1 className="font-semibold text-base">{modeTitle}</h1>
@@ -452,13 +728,15 @@ export function ComposeEditor({
               className="mt-0.5 h-4 w-4 shrink-0"
               aria-hidden="true"
             />
-            <span>{activeError.message}</span>
+            <span className="break-words">{activeError.message}</span>
           </div>
-          {activeError.upgradeUrl && (
-            <Button asChild size="sm" variant="default" className="shrink-0">
-              <Link href={activeError.upgradeUrl}>Upgrade to Pro</Link>
-            </Button>
-          )}
+          {activeErrorActionUrl &&
+            activeErrorActionUrl.startsWith("/") &&
+            !activeErrorActionUrl.startsWith("//") && (
+              <Button asChild size="sm" variant="default" className="shrink-0">
+                <Link href={activeErrorActionUrl}>{activeErrorActionLabel}</Link>
+              </Button>
+            )}
         </div>
       )}
 
@@ -513,7 +791,12 @@ export function ComposeEditor({
           <select
             id="compose-from"
             value={effectiveMailboxId}
-            disabled={isLocked || mailboxes.length <= 1}
+            disabled={isLocked || mailboxes.length <= 1 || hasAnyAttachments}
+            aria-describedby={
+              hasAnyAttachments && mailboxes.length > 1
+                ? "compose-from-locked-hint"
+                : undefined
+            }
             onChange={(e) => {
               setMailboxId(e.target.value);
               if (validationError) setValidationError(null);
@@ -531,6 +814,14 @@ export function ComposeEditor({
             <span className="text-xs text-muted-foreground">
               Delivered via HustleMail managed relay · Reply-To:{" "}
               {getMailboxEmailAddress(selectedMailbox)}
+            </span>
+          )}
+          {hasAnyAttachments && mailboxes.length > 1 && (
+            <span
+              id="compose-from-locked-hint"
+              className="text-xs text-muted-foreground"
+            >
+              (Remove attachments to switch sender mailbox)
             </span>
           )}
         </div>
@@ -767,6 +1058,7 @@ export function ComposeEditor({
           ref={fileInputRef}
           type="file"
           multiple
+          accept={ALLOWED_ATTACHMENT_ACCEPT}
           className="sr-only"
           aria-hidden="true"
           tabIndex={-1}
@@ -779,15 +1071,19 @@ export function ComposeEditor({
               variant="ghost"
               size="sm"
               className="h-8 gap-1.5 text-xs text-muted-foreground"
-              disabled={isLocked}
-              aria-label="Attach files (up to 10 files, 3 MB total)"
+              disabled={isLocked || isDomainInactive}
+              aria-label={`Attach files (up to 10 files, ${maxSingleMb} MB per file, 10 MB total)`}
               onClick={() => fileInputRef.current?.click()}
             >
               <Paperclip className="h-4 w-4" aria-hidden="true" />
-              <span className="hidden sm:inline">Attach (max 3 MB)</span>
+              <span className="hidden sm:inline">
+                Attach ({maxSingleMb} MB/file, 10 MB total)
+              </span>
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Attach files (up to 10 files, 3 MB total)</TooltipContent>
+          <TooltipContent>
+            Attach files (up to 10 files, {maxSingleMb} MB per file, 10 MB total)
+          </TooltipContent>
         </Tooltip>
       </div>
 
@@ -800,7 +1096,9 @@ export function ComposeEditor({
               e.preventDefault();
               setLinkPopoverOpen(false);
               setLinkUrlError(null);
-              requestAnimationFrame(() => linkTriggerButtonRef.current?.focus());
+              requestAnimationFrame(() =>
+                linkTriggerButtonRef.current?.focus()
+              );
             }
           }}
           noValidate
@@ -847,7 +1145,9 @@ export function ComposeEditor({
             onClick={() => {
               setLinkPopoverOpen(false);
               setLinkUrlError(null);
-              requestAnimationFrame(() => linkTriggerButtonRef.current?.focus());
+              requestAnimationFrame(() =>
+                linkTriggerButtonRef.current?.focus()
+              );
             }}
           >
             Cancel
@@ -865,34 +1165,78 @@ export function ComposeEditor({
         <EditorContent editor={editor} />
       </div>
 
-      {/* Attachments list */}
+      {/* Uploaded / Uploading Attachments list */}
       {attachments.length > 0 && (
-        <div className="border-t p-3 shrink-0">
+        <div className="border-t p-3 shrink-0 space-y-2">
           <div className="flex flex-wrap gap-2">
-            {attachments.map((file, i) => (
+            {attachments.map((item) => (
               <div
-                key={`${file.name}-${file.size}-${i}`}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-muted text-sm"
+                key={item.clientId}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm border ${
+                  item.status === "error"
+                    ? "bg-destructive/10 border-destructive/40 text-destructive"
+                    : "bg-muted border-border"
+                }`}
               >
-                <Paperclip className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate max-w-[160px]">{file.name}</span>
+                {item.status === "uploading" ? (
+                  <Loader2
+                    className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                ) : item.status === "ready" ? (
+                  <CheckCircle2
+                    className="h-3.5 w-3.5 shrink-0 text-emerald-500"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <AlertCircle
+                    className="h-3.5 w-3.5 shrink-0 text-destructive"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="truncate max-w-[160px]">{item.filename}</span>
                 <span className="text-xs text-muted-foreground shrink-0">
-                  ({formatFileSize(file.size)})
+                  {item.status === "uploading"
+                    ? "Uploading…"
+                    : `(${formatFileSize(item.size)})`}
                 </span>
+                {item.status === "error" && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={isLocked}
+                    className="h-6 px-1.5 text-xs"
+                    onClick={() => handleRetryAttachment(item.clientId)}
+                  >
+                    Retry
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   disabled={isLocked}
-                  aria-label={`Remove attachment ${file.name}`}
-                  className="h-5 w-5"
-                  onClick={() => removeAttachment(i)}
+                  aria-label={`Remove attachment ${item.filename}`}
+                  className="h-6 w-6 shrink-0"
+                  onClick={() => removeAttachment(item.clientId)}
                 >
-                  <X className="h-3 w-3" aria-hidden="true" />
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               </div>
             ))}
           </div>
+          {attachments.some((a) => a.status === "error" && a.error) && (
+            <div role="alert" className="text-xs text-destructive space-y-0.5">
+              {attachments
+                .filter((a) => a.status === "error" && a.error)
+                .map((a) => (
+                  <p key={a.clientId}>
+                    {a.filename}: {a.error}
+                  </p>
+                ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -901,7 +1245,13 @@ export function ComposeEditor({
         <Button
           type="button"
           onClick={() => void handleSend()}
-          disabled={!to.trim() || isLocked || isDomainInactive}
+          disabled={
+            !to.trim() ||
+            isLocked ||
+            isDomainInactive ||
+            hasUploadingAttachments ||
+            hasFailedAttachments
+          }
         >
           {isSending || isRedirecting ? (
             <>
@@ -910,6 +1260,14 @@ export function ComposeEditor({
                 aria-hidden="true"
               />
               {isRedirecting ? "Opening Sent…" : "Sending…"}
+            </>
+          ) : hasUploadingAttachments ? (
+            <>
+              <Loader2
+                className="mr-2 h-4 w-4 animate-spin"
+                aria-hidden="true"
+              />
+              Uploading…
             </>
           ) : (
             <>
@@ -939,7 +1297,7 @@ export function ComposeEditor({
           <DialogHeader>
             <DialogTitle>Discard this draft?</DialogTitle>
             <DialogDescription>
-              Your unsent message and attachments will be lost.
+              Your unsent message and uploaded attachments will be removed.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
@@ -955,6 +1313,7 @@ export function ComposeEditor({
               variant="destructive"
               onClick={() => {
                 setDiscardDialogOpen(false);
+                cleanupAllPendingAttachments();
                 onDiscard();
               }}
             >

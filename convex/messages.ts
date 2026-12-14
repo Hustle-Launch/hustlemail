@@ -75,7 +75,7 @@ export const get = query({
   args: { id: v.id("messages") },
   handler: async (ctx, args) => {
     const { message } = await requireMessageAccess(ctx, args.id);
-    return stripAuthHeaders(message);
+    return stripAuthHeaders(message, { includeDownloadPath: true });
   },
 });
 
@@ -87,7 +87,7 @@ export const getThread = query({
   handler: async (ctx, args) => {
     await requireMailboxAccess(ctx, args.mailboxId);
     const thread = await getThreadMessages(ctx, args.mailboxId, args.threadId);
-    return applyThreadBodyBudget(thread);
+    return applyThreadBodyBudget(thread, { includeDownloadPath: true });
   },
 });
 
@@ -147,6 +147,7 @@ export const create = internalMutation({
         size: v.number(),
         storageId: v.optional(v.id("_storage")),
         externalUrl: v.optional(v.string()),
+        skippedReason: v.optional(v.string()),
       })
     ),
     date: v.number(),

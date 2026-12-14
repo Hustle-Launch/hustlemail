@@ -13,14 +13,46 @@ import {
   MAX_THREAD_MESSAGES,
   MAX_UNREAD_SCAN,
   MESSAGE_DELETE_BATCH_SIZE,
+  STORAGE_DELETE_BATCH_SIZE,
   clampLimit,
+  sanitizePublicAttachments,
   sanitizeSenderDomain,
+  stripAuthHeaders,
   toMessageSummary,
   toSafeDomain,
   toSafeMember,
   truncateUtf8Safe,
   utf8ByteLength,
 } from "../convex/lib/limits";
+import {
+  applyDeliveryEventToMessage,
+  classifyResendBounce,
+  extractResendWebhookTags,
+  findSuppressedRecipientsForDomain,
+  listSuppressionsHandler,
+  processResendDeliveryEvent,
+  recordDeliveryEventHandler,
+  removeSuppressionHandler,
+} from "../convex/lib/delivery";
+import {
+  authorizeMessageAttachmentDownloadHandler,
+  buildAttachmentContentDisposition,
+  buildHardenedAttachmentDownloadHeaders,
+  claimPendingAttachmentForSendHandler,
+  deletePendingAttachmentHandler,
+  generateAttachmentUploadUrlHandler,
+  hasDisallowedActiveContentSignature,
+  isSafeAttachmentFetchUrl,
+  registerPendingAttachmentHandler,
+  validateAttachmentPolicy,
+} from "../convex/lib/attachments";
+import {
+  buildAttachmentContentDisposition as webBuildAttachmentContentDisposition,
+  buildHardenedAttachmentDownloadHeaders as webBuildHardenedAttachmentDownloadHeaders,
+  hasDisallowedActiveContentSignature as webHasDisallowedActiveContentSignature,
+  toSafeAttachmentDownloadPath,
+  validateAttachmentPolicy as webValidateAttachmentPolicy,
+} from "../apps/web/lib/attachments";
 import {
   applyDailySpamDelta,
   applyMessageCounterDelta,
@@ -64,7 +96,9 @@ import {
 } from "../convex/lib/inbound";
 import {
   backfillStatsStep,
+  pruneOldDeliveryEventsBatch,
   purgeDomainDataBatch,
+  purgeExpiredPendingAttachmentsBatch,
   purgeMailboxDataBatch,
 } from "../convex/lib/cleanup";
 import { handleResendWebhookRequest } from "../convex/lib/svix";
@@ -136,6 +170,8 @@ describe("Convex static egress & security invariants", () => {
     for (const file of files) {
       const code = stripComments(fs.readFileSync(file, "utf8"));
       expect(code).not.toMatch(/\.collect\s*\(/);
+      // Zero public Convex CDN URLs: ctx.storage.getUrl is banned across convex/**/*.ts
+      expect(code).not.toMatch(/storage\s*\??\.\s*getUrl\s*\(/);
 
       // Every ctx.db.query("messages") must chain .withIndex( or .withSearchIndex(
       const msgQueryMatches = [...code.matchAll(/ctx\.db\s*\.query\(\s*["']messages["']\s*\)/g)];
@@ -284,7 +320,7 @@ describe("Convex limit, projection, and sanitization helpers", () => {
  * In-memory fake Convex QueryCtx / MutationCtx whose .collect() ALWAYS throws.
  * Supports .take(), .first(), and .paginate() for complete handler testing.
  */
-function createFakeCtx(initialTables, identity = null) {
+function createFakeCtx(initialTables, identity = null, initialStorage = {}) {
   const tables = new Map();
   let seq = 1;
   for (const [name, docs] of Object.entries(initialTables)) {
@@ -293,6 +329,11 @@ function createFakeCtx(initialTables, identity = null) {
       docs.map((d) => ({ ...d }))
     );
   }
+  const storageBlobs = new Map();
+  for (const [sid, meta] of Object.entries(initialStorage)) {
+    storageBlobs.set(sid, { _id: sid, ...meta });
+  }
+  const deletedStorageIds = [];
   const scheduled = [];
   const readsByTable = new Map();
 
@@ -401,9 +442,29 @@ function createFakeCtx(initialTables, identity = null) {
     scheduled,
     tables,
     readsByTable,
+    storageBlobs,
+    deletedStorageIds,
     auth: {
       async getUserIdentity() {
         return identity;
+      },
+    },
+    storage: {
+      async getUrl() {
+        throw new Error("FORBIDDEN: ctx.storage.getUrl must never be called (no public URLs)!");
+      },
+      async generateUploadUrl() {
+        return `https://upload.convex.local/u_${seq++}`;
+      },
+      async delete(sid) {
+        if (!storageBlobs.has(sid)) {
+          throw new Error(`Storage blob not found: ${sid}`);
+        }
+        storageBlobs.delete(sid);
+        deletedStorageIds.push(sid);
+      },
+      async get(sid) {
+        return storageBlobs.get(sid)?.blob ?? null;
       },
     },
     scheduler: {
@@ -413,6 +474,18 @@ function createFakeCtx(initialTables, identity = null) {
     },
     db: {
       query: queryBuilder,
+      system: {
+        normalizeId(tableName, id) {
+          if (tableName !== "_storage" || typeof id !== "string" || !id.trim()) {
+            return null;
+          }
+          if (storageBlobs.has(id)) return id;
+          return id.startsWith("st_") || id.startsWith("_storage_") ? id : null;
+        },
+        async get(id) {
+          return storageBlobs.get(id) ?? null;
+        },
+      },
       normalizeId(tableName, id) {
         if (typeof id !== "string" || !id.trim()) return null;
         const rows = tables.get(tableName) ?? [];
@@ -2513,10 +2586,12 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
       role: "member",
       address: "support@acme.com",
       type: "shared",
+      domainId: "dom_1",
+      maxAttachmentSize: 5 * 1024 * 1024,
+      suppressedRecipients: [],
     });
 
-    // 4. getMessageHandler: normalizeId malformed ID -> null, mailboxRole, deduplicated storage URLs
-    let storageCalls = 0;
+    // 4. getMessageHandler: normalizeId malformed ID -> null, mailboxRole, auth-scoped downloadPath (ZERO public storage.getUrl calls!)
     const msgCtx = createFakeCtx(
       {
         ...sendAuthTables(),
@@ -2532,7 +2607,13 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
             subject: "Help",
             snippet: "Need help",
             attachments: [
-              { filename: "a.pdf", contentType: "application/pdf", size: 10, storageId: "st_1" },
+              {
+                filename: "a.pdf",
+                contentType: "application/pdf",
+                size: 10,
+                storageId: "st_1",
+                externalUrl: "https://public.evil.example/leak.pdf",
+              },
             ],
             labels: [],
             isRead: false,
@@ -2581,20 +2662,34 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
       },
       { subject: "clerk_ro" }
     );
-    msgCtx.storage = {
-      async getUrl(sid) {
-        storageCalls++;
-        return `https://storage.convex.cloud/${sid}`;
-      },
-    };
 
     expect(await getMessageHandler(msgCtx, { messageId: "invalid-id" })).toBeNull();
     const roDetail = await getMessageHandler(msgCtx, { messageId: "msg_1" });
     expect(roDetail?.mailboxRole).toBe("readonly");
     expect(roDetail?.mailboxAddress).toBe("support@acme.com");
-    expect(roDetail?.attachments[0].downloadUrl).toBe("https://storage.convex.cloud/st_1");
-    expect(roDetail?.thread[1].attachments[1].downloadUrl).toBe("https://storage.convex.cloud/st_2");
-    expect(storageCalls).toBe(2); // st_1 deduplicated across primary + thread!
+    expect(roDetail?.attachments[0]).toEqual({
+      filename: "a.pdf",
+      contentType: "application/pdf",
+      size: 10,
+      downloadPath: "/api/attachments/msg_1/0",
+    });
+    expect("storageId" in (roDetail?.attachments[0] ?? {})).toBe(false);
+    expect("externalUrl" in (roDetail?.attachments[0] ?? {})).toBe(false);
+    expect("downloadUrl" in (roDetail?.attachments[0] ?? {})).toBe(false);
+    expect(roDetail?.thread[1].attachments[1]).toEqual({
+      filename: "b.png",
+      contentType: "image/png",
+      size: 20,
+      downloadPath: "/api/attachments/msg_2/1",
+    });
+    // includeThread: false ALSO strips storageId & externalUrl
+    const quoteOnly = await getMessageHandler(msgCtx, {
+      messageId: "msg_1",
+      includeThread: false,
+    });
+    expect("storageId" in (quoteOnly?.attachments[0] ?? {})).toBe(false);
+    expect("externalUrl" in (quoteOnly?.attachments[0] ?? {})).toBe(false);
+    expect("downloadPath" in (quoteOnly?.attachments[0] ?? {})).toBe(false);
 
     // Readonly cannot unarchive, restore, or recordSentMessage
     await expect(unarchiveMessageHandler(msgCtx, { messageId: "msg_1" })).rejects.toThrow("Member access required");
@@ -3404,5 +3499,1043 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
       nowSec * 1000
     );
     expect(orphanRes).toEqual({ messageId: null, deduplicated: false, skipped: true });
+  });
+
+  test("Resend outbound delivery events: bounce classification, per-recipient vs aggregate state machine, BCC privacy, shared-account guard, race buffering, and workspace suppressions", async () => {
+    // 1. Bounce classification: Permanent/hard -> suppress; Temporary/Undetermined/MailboxFull/AttachmentRejected/4xx -> soft (no suppress)
+    expect(
+      classifyResendBounce({
+        type: "Permanent",
+        subType: "Suppressed",
+        message: "Mailbox does not exist",
+        diagnosticCode: ["smtp; 550 5.1.1 user unknown"],
+      })
+    ).toMatchObject({ bounceType: "hard", shouldSuppress: true });
+
+    for (const softCase of [
+      { type: "Temporary", subType: "General", message: "Try later" },
+      { type: "Undetermined", message: "Unknown bounce" },
+      { type: "Permanent", subType: "AttachmentRejected", message: "Attachment rejected" },
+      { subType: "MailboxFull", message: "Quota exceeded" },
+      { message: "Temporary issue", diagnosticCode: ["smtp; 452 4.2.2 mailbox full"] },
+    ]) {
+      expect(classifyResendBounce(softCase)).toMatchObject({
+        bounceType: "soft",
+        shouldSuppress: false,
+      });
+    }
+
+    // 2. Webhook tag parsing supports both object and array forms
+    expect(
+      extractResendWebhookTags({ app: "hustlemail", domain_id: "dom_1" })
+    ).toEqual({ app: "hustlemail", domain_id: "dom_1" });
+    expect(
+      extractResendWebhookTags([
+        { name: "app", value: "hustlemail" },
+        { name: "domain_id", value: "dom_2" },
+      ])
+    ).toEqual({ app: "hustlemail", domain_id: "dom_2" });
+
+    // 3. Per-recipient transitions vs aggregate worst-case severity + BCC privacy preservation
+    const multiMsg = {
+      to: [{ address: "alice@partner.test" }, { address: "bob@partner.test" }],
+      cc: [],
+      deliveryStatus: "sent",
+      deliveryUpdatedAt: 1000,
+    };
+    const afterAliceDelivered = applyDeliveryEventToMessage(multiMsg, {
+      eventType: "delivered",
+      recipient: "alice@partner.test",
+      occurredAt: 2000,
+    });
+    expect(afterAliceDelivered.deliveryStatus).toBe("delivered");
+
+    // Bob delayed -> aggregate shows worst-case "delayed" even though Alice delivered
+    const afterBobDelayed = applyDeliveryEventToMessage(
+      { ...multiMsg, ...afterAliceDelivered },
+      {
+        eventType: "delayed",
+        recipient: "bob@partner.test",
+        reason: "Greylisted",
+        occurredAt: 3000,
+      }
+    );
+    expect(afterBobDelayed.deliveryStatus).toBe("delayed");
+
+    // Bob recovers to delivered at newer timestamp -> aggregate advances to "delivered"
+    const afterBobDelivered = applyDeliveryEventToMessage(
+      { ...multiMsg, ...afterBobDelayed },
+      {
+        eventType: "delivered",
+        recipient: "bob@partner.test",
+        occurredAt: 4000,
+      }
+    );
+    expect(afterBobDelivered.deliveryStatus).toBe("delivered");
+
+    // Stale out-of-order delayed event for Bob (ts 2500 < 4000) does NOT downgrade delivered
+    const afterStaleDelayed = applyDeliveryEventToMessage(
+      { ...multiMsg, ...afterBobDelivered },
+      {
+        eventType: "delayed",
+        recipient: "bob@partner.test",
+        occurredAt: 2500,
+      }
+    );
+    expect(afterStaleDelayed.deliveryStatus).toBe("delivered");
+
+    // BCC hard bounce updates aggregate to bounced WITHOUT leaking BCC address or raw SMTP diagnostic
+    const afterBccBounce = applyDeliveryEventToMessage(
+      { ...multiMsg, ...afterStaleDelayed },
+      {
+        eventType: "bounced",
+        recipient: "secret-bcc@partner.test",
+        bounceType: "hard",
+        reason: "550 <secret-bcc@partner.test> user unknown",
+        occurredAt: 5000,
+      }
+    );
+    expect(afterBccBounce.deliveryStatus).toBe("bounced");
+    expect(afterBccBounce.deliveryBounceType).toBe("hard");
+    expect(afterBccBounce.deliveryDetails).not.toContain("secret-bcc@partner.test");
+    expect(
+      afterBccBounce.recipientDeliveries?.some((r) =>
+        r.address.includes("secret-bcc")
+      )
+    ).toBe(false);
+    // Later visible recipient delivery does NOT overwrite BCC hard bounce!
+    const afterLaterVisible = applyDeliveryEventToMessage(
+      { ...multiMsg, ...afterBccBounce },
+      {
+        eventType: "delivered",
+        recipient: "alice@partner.test",
+        occurredAt: 6000,
+      }
+    );
+    expect(afterLaterVisible.deliveryStatus).toBe("bounced");
+    expect(afterLaterVisible.deliveryBounceType).toBe("hard");
+
+    // 4. End-to-end signed Resend delivery webhooks -> recordDeliveryEventHandler -> suppressions -> send blocking
+    const secretBytes = crypto.randomBytes(24);
+    const webhookSecret = `whsec_${secretBytes.toString("base64")}`;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const fixedNow = nowSec * 1000;
+    const receiptSecret = "test-delivery-receipt-key";
+
+    const makeSignedDeliveryReq = (payloadObj, svixId) => {
+      const rawBody = JSON.stringify(payloadObj);
+      const mac = crypto
+        .createHmac("sha256", secretBytes)
+        .update(`${svixId}.${nowSec}.${rawBody}`)
+        .digest("base64");
+      return new Request("https://rare-swan-648.convex.site/webhooks/resend", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "svix-id": svixId,
+          "svix-timestamp": String(nowSec),
+          "svix-signature": `v1,${mac}`,
+        },
+        body: rawBody,
+      });
+    };
+
+    const ctx = createFakeCtx(
+      {
+        domains: [
+          {
+            _id: "dom_ws",
+            name: "workspace.test",
+            ownerId: "clerk_owner",
+            status: "active",
+            config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 5 * 1024 * 1024 },
+          },
+          {
+            _id: "dom_other",
+            name: "other.test",
+            ownerId: "clerk_other",
+            status: "active",
+            config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 5 * 1024 * 1024 },
+          },
+        ],
+        mailboxes: [
+          { _id: "mb_out", domainId: "dom_ws", name: "support", type: "shared" },
+        ],
+        users: [],
+        mailboxAccess: [],
+        messages: [
+          {
+            _id: "msg_sent_1",
+            domainId: "dom_ws",
+            mailboxId: "mb_out",
+            messageId: "<sent-em_1@workspace.test>",
+            providerMessageId: "sent:em_1",
+            from: { address: "support@workspace.test" },
+            to: [{ address: "ok@workspace.test" }, { address: "bad@workspace.test" }],
+            subject: "Order update",
+            snippet: "Hello",
+            attachments: [],
+            labels: [],
+            isRead: true,
+            isStarred: false,
+            isArchived: false,
+            isDraft: false,
+            isSent: true,
+            isSpam: false,
+            isTrashed: false,
+            deliveryStatus: "sent",
+            deliveryUpdatedAt: fixedNow - 10_000,
+            date: fixedNow - 10_000,
+            receivedAt: fixedNow - 10_000,
+            statsRecorded: true,
+          },
+        ],
+        deliveryEvents: [],
+        suppressions: [],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+        mailboxCounters: [],
+      },
+      { subject: "clerk_owner" }
+    );
+
+    const runSignedDelivery = (payloadObj, svixId) =>
+      handleResendWebhookRequest(makeSignedDeliveryReq(payloadObj, svixId), webhookSecret, {
+        nowSeconds: nowSec,
+        onEvent: (event) =>
+          processResendDeliveryEvent(event, {
+            nowMs: fixedNow,
+            recordDeliveryEvent: (args) =>
+              recordDeliveryEventHandler(ctx, args, fixedNow),
+          }),
+      });
+
+    // Shared Resend account isolation: sibling app event (no matching msg & no hustlemail tag) -> 200 ignored, 0 DB writes
+    const foreignRes = await runSignedDelivery(
+      {
+        type: "email.delivered",
+        created_at: new Date(fixedNow).toISOString(),
+        data: {
+          email_id: "foreign_app_email_99",
+          to: ["someone@external.test"],
+        },
+      },
+      "svix_foreign_1"
+    );
+    expect(foreignRes.status).toBe(200);
+    expect((await foreignRes.json()).ignored).toBe(true);
+    expect(ctx.tables.get("deliveryEvents")).toHaveLength(0);
+    expect(ctx.tables.get("suppressions")).toHaveLength(0);
+
+    // Malformed domain_id tag on unknown email -> ignored safely (no 500 throw)
+    const malformedTagRes = await runSignedDelivery(
+      {
+        type: "email.bounced",
+        created_at: new Date(fixedNow).toISOString(),
+        data: {
+          email_id: "unknown_em_bad_tag",
+          to: ["x@workspace.test"],
+          tags: { app: "hustlemail", domain_id: "not-a-valid-domain-id" },
+          bounce: { type: "Permanent", message: "Nope" },
+        },
+      },
+      "svix_bad_tag"
+    );
+    expect(malformedTagRes.status).toBe(200);
+    expect((await malformedTagRes.json()).ignored).toBe(true);
+
+    // Soft bounce updates message status to bounced(soft) WITHOUT suppressing recipient
+    const softRes = await runSignedDelivery(
+      {
+        type: "email.bounced",
+        created_at: new Date(fixedNow - 5000).toISOString(),
+        data: {
+          created_at: new Date(fixedNow - 10_000).toISOString(),
+          email_id: "em_1",
+          to: ["ok@workspace.test"],
+          bounce: { type: "Temporary", subType: "MailboxFull", message: "Mailbox full" },
+        },
+      },
+      "svix_soft_1"
+    );
+    expect(softRes.status).toBe(200);
+    expect((await softRes.json()).suppressed).toBe(false);
+    expect(ctx.tables.get("suppressions")).toHaveLength(0);
+    expect((await ctx.db.get("msg_sent_1")).deliveryStatus).toBe("bounced");
+    expect((await ctx.db.get("msg_sent_1")).deliveryBounceType).toBe("soft");
+
+    // Newer top-level payload.created_at delivered event supersedes soft bounce for ok@workspace.test
+    const deliveredRes = await runSignedDelivery(
+      {
+        type: "email.delivered",
+        created_at: new Date(fixedNow - 2000).toISOString(),
+        data: {
+          created_at: new Date(fixedNow - 10_000).toISOString(), // immutable creation time older than bounce!
+          email_id: "em_1",
+          to: ["ok@workspace.test"],
+        },
+      },
+      "svix_deliv_1"
+    );
+    expect(deliveredRes.status).toBe(200);
+    expect((await ctx.db.get("msg_sent_1")).deliveryStatus).toBe("delivered");
+
+    // Hard bounce for bad@workspace.test auto-suppresses for dom_ws ONLY
+    const hardRes = await runSignedDelivery(
+      {
+        type: "email.bounced",
+        created_at: new Date(fixedNow - 1000).toISOString(),
+        data: {
+          email_id: "em_1",
+          to: ["Bad <BAD@workspace.test>"],
+          bounce: {
+            type: "Permanent",
+            subType: "Suppressed",
+            message: "Hard bounce permanent failure",
+          },
+        },
+      },
+      "svix_hard_1"
+    );
+    expect(hardRes.status).toBe(200);
+    expect((await hardRes.json()).suppressed).toBe(true);
+    const updatedSent = await ctx.db.get("msg_sent_1");
+    expect(updatedSent.deliveryStatus).toBe("bounced");
+    expect(updatedSent.deliveryBounceType).toBe("hard");
+    expect(ctx.tables.get("suppressions")).toHaveLength(1);
+    expect(ctx.tables.get("suppressions")[0]).toMatchObject({
+      domainId: "dom_ws",
+      email: "bad@workspace.test",
+      reason: "hard_bounce",
+    });
+
+    // toMessageSummary keeps deliveryStatus/deliveryBounceType/deliveryUpdatedAt while stripping heavy recipientDeliveries/deliveryDetails
+    const summary = toMessageSummary(updatedSent);
+    expect(summary.deliveryStatus).toBe("bounced");
+    expect(summary.deliveryBounceType).toBe("hard");
+    expect("recipientDeliveries" in summary).toBe(false);
+    expect("deliveryDetails" in summary).toBe(false);
+    expect("hiddenDeliveryStatus" in summary).toBe(false);
+
+    // getWritableMailboxForSend detects suppressed recipient for dom_ws (and NOT for unauthorized caller)
+    const sendCheck = await getWritableMailboxForSendHandler(ctx, {
+      mailboxId: "mb_out",
+      recipients: ["ok@workspace.test", "BAD@workspace.test"],
+    });
+    expect(sendCheck.allowed).toBe(true);
+    expect(sendCheck.suppressedRecipients).toEqual(["bad@workspace.test"]);
+    expect(
+      await findSuppressedRecipientsForDomain(ctx, "dom_other", ["bad@workspace.test"])
+    ).toEqual([]);
+
+    // Owner listSuppressions & removeSuppression; cross-tenant denied with uniform Unauthorized
+    const ownerList = await listSuppressionsHandler(ctx, { domainId: "dom_ws" });
+    expect(ownerList).toHaveLength(1);
+    ctx.auth.getUserIdentity = async () => ({ subject: "clerk_other" });
+    expect(await listSuppressionsHandler(ctx, { domainId: "dom_ws" })).toEqual([]);
+    await expect(
+      removeSuppressionHandler(ctx, { suppressionId: ownerList[0]._id })
+    ).rejects.toThrow("Unauthorized: Suppression not found or access denied");
+
+    ctx.auth.getUserIdentity = async () => ({ subject: "clerk_owner" });
+    await removeSuppressionHandler(ctx, { suppressionId: ownerList[0]._id });
+    expect(ctx.tables.get("suppressions")).toHaveLength(0);
+
+    // Svix replay with same svix_hard_1 is deduplicated and does NOT re-add manually unsuppressed address
+    const replayRes = await runSignedDelivery(
+      {
+        type: "email.bounced",
+        created_at: new Date(fixedNow - 1000).toISOString(),
+        data: {
+          email_id: "em_1",
+          to: ["bad@workspace.test"],
+          bounce: { type: "Permanent", message: "Replayed" },
+        },
+      },
+      "svix_hard_1"
+    );
+    expect((await replayRes.json()).deduplicated).toBe(true);
+    expect(ctx.tables.get("suppressions")).toHaveLength(0);
+
+    // 5. Early-arrival race window: complaint arrives BEFORE recordSentMessage -> buffers & auto-suppresses, then folds atomically on insert!
+    const earlyComplaintRes = await runSignedDelivery(
+      {
+        type: "email.complained",
+        created_at: new Date(fixedNow).toISOString(),
+        data: {
+          email_id: "em_early_race",
+          to: ["complainer@workspace.test"],
+          tags: { app: "hustlemail", domain_id: "dom_ws" },
+        },
+      },
+      "svix_early_1"
+    );
+    expect(earlyComplaintRes.status).toBe(200);
+    expect(await earlyComplaintRes.json()).toMatchObject({
+      buffered: true,
+      suppressed: true,
+    });
+    expect(ctx.tables.get("suppressions")).toHaveLength(1);
+    expect(ctx.tables.get("suppressions")[0]).toMatchObject({
+      domainId: "dom_ws",
+      email: "complainer@workspace.test",
+      reason: "complaint",
+    });
+
+    const raceReceipt = await signSentDeliveryReceipt({
+      secret: receiptSecret,
+      nowMs: fixedNow,
+      payload: {
+        userId: "clerk_owner",
+        mailboxId: "mb_out",
+        providerMessageId: "em_early_race",
+        to: ["complainer@workspace.test"],
+        cc: [],
+        subject: "Race test",
+        bodyText: "Hello",
+      },
+    });
+    const sentInserted = await recordSentMessageHandler(
+      ctx,
+      {
+        mailboxId: "mb_out",
+        to: ["complainer@workspace.test"],
+        subject: "Race test",
+        bodyText: "Hello",
+        providerMessageId: "em_early_race",
+        deliveryReceipt: raceReceipt,
+      },
+      { receiptSecret, nowMs: fixedNow }
+    );
+    expect(sentInserted.deduplicated).toBe(false);
+    const foldedMsg = await ctx.db.get(sentInserted.messageId);
+    expect(foldedMsg.deliveryStatus).toBe("complained");
+    expect(
+      ctx.tables
+        .get("deliveryEvents")
+        .find((e) => e.svixId === "svix_early_1")?.applied
+    ).toBe(true);
+  });
+
+  test("Convex File Storage attachments: policy parity, upload/register anti-hijack, claim expiry bump, auth-scoped download, inbound SSRF/isolation, and bounded cleanup", async () => {
+    const fixedNow = 1_765_000_000_000;
+    const receiptSecret = "test-att-receipt-key";
+
+    // 1. Cross-runtime parity between convex/lib/attachments.ts and apps/web/lib/attachments.ts
+    const policyCases = [
+      { filename: "report.pdf", contentType: "application/pdf", size: 1024 },
+      { filename: "notes.md", contentType: "application/octet-stream", size: 500 },
+      { filename: "evil.exe", contentType: "application/octet-stream", size: 500 },
+      { filename: "invoice.pdf.exe. ", contentType: "application/pdf", size: 500 },
+      { filename: "xss.svg", contentType: "image/svg+xml", size: 200 },
+      { filename: "empty.pdf", contentType: "application/pdf", size: 0 },
+      { filename: "huge.pdf", contentType: "application/pdf", size: 6 * 1024 * 1024 },
+      { filename: "hdr.pdf", contentType: "application/pdf;\r\nX-Bad: 1", size: 100 },
+    ];
+    for (const c of policyCases) {
+      expect(validateAttachmentPolicy(c)).toEqual(webValidateAttachmentPolicy(c));
+    }
+
+    // Active-content magic-byte sniffing parity
+    const exeBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0x00]);
+    const htmlBytes = new TextEncoder().encode("  <!DOCTYPE html><script>alert(1)</script>");
+    const pdfBytes = new TextEncoder().encode("%PDF-1.7\n1 0 obj\n");
+    expect(hasDisallowedActiveContentSignature(exeBytes)).toBe(true);
+    expect(webHasDisallowedActiveContentSignature(exeBytes)).toBe(true);
+    expect(hasDisallowedActiveContentSignature(htmlBytes)).toBe(true);
+    expect(webHasDisallowedActiveContentSignature(htmlBytes)).toBe(true);
+    expect(hasDisallowedActiveContentSignature(pdfBytes)).toBe(false);
+    expect(webHasDisallowedActiveContentSignature(pdfBytes)).toBe(false);
+
+    // Content-Disposition BiDi/CRLF sanitization & hardened headers parity
+    const trickyName = 'a"\u202e\r\n;../report.pdf';
+    expect(buildAttachmentContentDisposition(trickyName)).toBe(
+      webBuildAttachmentContentDisposition(trickyName)
+    );
+    expect(buildAttachmentContentDisposition(trickyName)).not.toMatch(/[\r\n\u202e]/);
+    const hdrs = buildHardenedAttachmentDownloadHeaders({
+      filename: "x.html",
+      contentType: "text/html",
+      contentLength: 42,
+    });
+    expect(hdrs["Content-Type"]).toBe("application/octet-stream");
+    expect(hdrs["Content-Security-Policy"]).toBe("default-src 'none'; sandbox");
+    expect(hdrs["X-Content-Type-Options"]).toBe("nosniff");
+    expect(hdrs["X-Frame-Options"]).toBe("DENY");
+    expect(hdrs["Cache-Control"]).toBe("private, no-store");
+    expect(hdrs).toEqual(
+      webBuildHardenedAttachmentDownloadHeaders({
+        filename: "x.html",
+        contentType: "text/html",
+        contentLength: 42,
+      })
+    );
+
+    // Download path validator rejects external & traversal paths
+    expect(toSafeAttachmentDownloadPath("/api/attachments/msg_123/0")).toBe(
+      "/api/attachments/msg_123/0"
+    );
+    expect(toSafeAttachmentDownloadPath("https://evil.com/api/attachments/m/0")).toBeNull();
+    expect(toSafeAttachmentDownloadPath("//evil.com/api/attachments/m/0")).toBeNull();
+    expect(toSafeAttachmentDownloadPath("/api/attachments/msg_123/-1")).toBeNull();
+
+    // Cross-runtime sent_receipt parity WITH storageId
+    const receiptPayload = {
+      userId: "clerk_owner",
+      mailboxId: "mb_1",
+      providerMessageId: "resend_att_1",
+      to: ["dest@workspace.test"],
+      cc: [],
+      subject: "With attachment",
+      bodyText: "See attached",
+      attachments: [
+        { filename: "doc.pdf", contentType: "application/pdf", size: 2048, storageId: "st_fresh_1" },
+      ],
+    };
+    const webReceipt = await webSignSentDeliveryReceipt({
+      secret: receiptSecret,
+      payload: receiptPayload,
+      nowMs: fixedNow,
+    });
+    expect(
+      (
+        await verifySentDeliveryReceipt({
+          secret: receiptSecret,
+          receipt: webReceipt,
+          payload: receiptPayload,
+          nowMs: fixedNow,
+        })
+      ).ok
+    ).toBe(true);
+    // Tampering storageId MUST invalidate receipt!
+    expect(
+      (
+        await verifySentDeliveryReceipt({
+          secret: receiptSecret,
+          receipt: webReceipt,
+          payload: {
+            ...receiptPayload,
+            attachments: [{ ...receiptPayload.attachments[0], storageId: "st_other" }],
+          },
+          nowMs: fixedNow,
+        })
+      ).ok
+    ).toBe(false);
+
+    // 2. Upload, registerPendingAttachment anti-hijack & stale-blob protection, claim expiry bump, recordSentMessage, and download authZ
+    const ctx = createFakeCtx(
+      {
+        domains: [
+          {
+            _id: "dom_1",
+            name: "workspace.test",
+            ownerId: "clerk_owner",
+            status: "active",
+            config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 50 * 1024 * 1024 },
+          },
+          {
+            _id: "dom_2",
+            name: "victim.test",
+            ownerId: "clerk_victim",
+            status: "active",
+            config: { spamThreshold: 0.7, largeFileStrategy: "store", maxAttachmentSize: 2 * 1024 * 1024 },
+          },
+        ],
+        mailboxes: [
+          { _id: "mb_1", domainId: "dom_1", name: "hello", type: "personal" },
+          { _id: "mb_alias", domainId: "dom_1", name: "sales", type: "alias", forwardTo: ["hello@workspace.test"] },
+          { _id: "mb_victim", domainId: "dom_2", name: "ceo", type: "personal" },
+        ],
+        users: [{ _id: "u_ro", clerkId: "clerk_ro", email: "ro@workspace.test", name: "RO" }],
+        mailboxAccess: [{ _id: "ma_ro", userId: "u_ro", mailboxId: "mb_1", role: "readonly" }],
+        messages: [],
+        storedAttachments: [
+          {
+            _id: "sa_victim_existing",
+            domainId: "dom_2",
+            mailboxId: "mb_victim",
+            storageId: "st_victim_blob",
+            uploadedByClerkId: "clerk_victim",
+            direction: "outbound",
+            filename: "secret.pdf",
+            contentType: "application/pdf",
+            size: 1000,
+            status: "attached",
+            createdAt: fixedNow - 1000,
+          },
+        ],
+        deliveryEvents: [],
+        suppressions: [],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+        mailboxCounters: [],
+      },
+      { subject: "clerk_owner" },
+      {
+        st_victim_blob: { size: 1000, contentType: "application/pdf", _creationTime: fixedNow - 1000 },
+        st_legacy_stale: { size: 1000, contentType: "application/pdf", _creationTime: fixedNow - 3 * 60 * 60 * 1000 },
+        st_fresh_bad_exe: { size: 512, contentType: "application/octet-stream", _creationTime: fixedNow - 5000 },
+        st_fresh_oversize: { size: 6 * 1024 * 1024, contentType: "application/pdf", _creationTime: fixedNow - 5000 },
+        st_fresh_1: { size: 2048, contentType: "application/pdf", _creationTime: fixedNow - 5000 },
+        st_fresh_delete: { size: 512, contentType: "text/plain", _creationTime: fixedNow - 5000 },
+      }
+    );
+
+    // Alias mailbox cannot generate upload URL; active personal mailbox gets clamped 5 MB max (despite 50 MB domain config)
+    await expect(
+      generateAttachmentUploadUrlHandler(ctx, { mailboxId: "mb_alias" })
+    ).rejects.toThrow("Alias mailboxes cannot upload attachments");
+    const uploadMeta = await generateAttachmentUploadUrlHandler(ctx, { mailboxId: "mb_1" });
+    expect(uploadMeta.maxSingleBytes).toBe(5 * 1024 * 1024);
+
+    // Anti-hijack: attempting to register an already-registered storageId with invalid filename MUST NOT delete victim blob!
+    await expect(
+      registerPendingAttachmentHandler(
+        ctx,
+        { mailboxId: "mb_1", storageId: "st_victim_blob", filename: "evil.exe", contentType: "application/octet-stream" },
+        fixedNow
+      )
+    ).rejects.toThrow("already registered");
+    expect(ctx.storageBlobs.has("st_victim_blob")).toBe(true);
+
+    // Anti-delete-oracle: stale blob outside 1h registration window MUST be rejected WITHOUT deleting!
+    await expect(
+      registerPendingAttachmentHandler(
+        ctx,
+        { mailboxId: "mb_1", storageId: "st_legacy_stale", filename: "ok.pdf", contentType: "application/pdf" },
+        fixedNow
+      )
+    ).rejects.toThrow("Upload session expired");
+    expect(ctx.storageBlobs.has("st_legacy_stale")).toBe(true);
+
+    // Fresh disallowed/oversized upload IS rejected AND immediately deleted from storage
+    await expect(
+      registerPendingAttachmentHandler(
+        ctx,
+        { mailboxId: "mb_1", storageId: "st_fresh_bad_exe", filename: "malware.exe", contentType: "application/octet-stream" },
+        fixedNow
+      )
+    ).rejects.toThrow(".exe is not allowed");
+    expect(ctx.storageBlobs.has("st_fresh_bad_exe")).toBe(false);
+
+    await expect(
+      registerPendingAttachmentHandler(
+        ctx,
+        { mailboxId: "mb_1", storageId: "st_fresh_oversize", filename: "big.pdf", contentType: "application/pdf" },
+        fixedNow
+      )
+    ).rejects.toThrow("5 MB per-file limit");
+    expect(ctx.storageBlobs.has("st_fresh_oversize")).toBe(false);
+
+    // Valid fresh upload registers cleanly and can be claimed (with +30m expiry bump), sent, and downloaded
+    const regOk = await registerPendingAttachmentHandler(
+      ctx,
+      { mailboxId: "mb_1", storageId: "st_fresh_1", filename: "doc.pdf", contentType: "application/pdf" },
+      fixedNow
+    );
+    expect(regOk).toEqual({
+      storageId: "st_fresh_1",
+      filename: "doc.pdf",
+      contentType: "application/pdf",
+      size: 2048,
+    });
+
+    // Claiming pending attachment bumps expiresAt by +30 min; wrong user returns null uniformly
+    expect(
+      await claimPendingAttachmentForSendHandler(
+        ctx,
+        { clerkId: "clerk_victim", mailboxId: "mb_1", storageId: "st_fresh_1" },
+        fixedNow + 1000
+      )
+    ).toBeNull();
+    const nearExpiry = fixedNow + 2 * 60 * 60 * 1000 - 60_000;
+    const claimed = await claimPendingAttachmentForSendHandler(
+      ctx,
+      { clerkId: "clerk_owner", mailboxId: "mb_1", storageId: "st_fresh_1" },
+      nearExpiry
+    );
+    expect(claimed?.filename).toBe("doc.pdf");
+    const pendingRow = ctx.tables
+      .get("storedAttachments")
+      .find((r) => r.storageId === "st_fresh_1");
+    expect(pendingRow.expiresAt).toBeGreaterThanOrEqual(nearExpiry + 30 * 60 * 1000);
+
+    // deletePendingAttachment removes user's own pending upload & blob
+    await registerPendingAttachmentHandler(
+      ctx,
+      { mailboxId: "mb_1", storageId: "st_fresh_delete", filename: "tmp.txt", contentType: "text/plain" },
+      fixedNow
+    );
+    await deletePendingAttachmentHandler(ctx, { storageId: "st_fresh_delete" });
+    expect(ctx.storageBlobs.has("st_fresh_delete")).toBe(false);
+
+    // recordSentMessage binds st_fresh_1 -> status: "attached"; idempotent retry succeeds AFTER attached!
+    const sentRes = await recordSentMessageHandler(
+      ctx,
+      {
+        mailboxId: "mb_1",
+        to: ["dest@workspace.test"],
+        subject: "With attachment",
+        bodyText: "See attached",
+        providerMessageId: "resend_att_1",
+        deliveryReceipt: webReceipt,
+        attachments: [
+          { filename: "doc.pdf", contentType: "application/pdf", size: 2048, storageId: "st_fresh_1" },
+        ],
+      },
+      { receiptSecret, nowMs: fixedNow }
+    );
+    expect(sentRes.deduplicated).toBe(false);
+    expect(pendingRow.status).toBe("attached");
+    expect(pendingRow.messageId).toBe(sentRes.messageId);
+    // Retry with same receipt succeeds via idempotency check (does NOT fail because status is already "attached")
+    const retryRes = await recordSentMessageHandler(
+      ctx,
+      {
+        mailboxId: "mb_1",
+        to: ["dest@workspace.test"],
+        subject: "With attachment",
+        bodyText: "See attached",
+        providerMessageId: "resend_att_1",
+        deliveryReceipt: webReceipt,
+        attachments: [
+          { filename: "doc.pdf", contentType: "application/pdf", size: 2048, storageId: "st_fresh_1" },
+        ],
+      },
+      { receiptSecret, nowMs: fixedNow }
+    );
+    expect(retryRes.deduplicated).toBe(true);
+
+    // Already-attached blob can no longer be claimed for a second send
+    expect(
+      await claimPendingAttachmentForSendHandler(
+        ctx,
+        { clerkId: "clerk_owner", mailboxId: "mb_1", storageId: "st_fresh_1" },
+        fixedNow + 5000
+      )
+    ).toBeNull();
+
+    // Auth-scoped download authorization: owner & readonly member allowed; cross-tenant victim & bad index -> null
+    expect(
+      await authorizeMessageAttachmentDownloadHandler(ctx, {
+        clerkId: "clerk_owner",
+        messageId: sentRes.messageId,
+        index: 0,
+      })
+    ).toMatchObject({ storageId: "st_fresh_1", filename: "doc.pdf" });
+    expect(
+      await authorizeMessageAttachmentDownloadHandler(ctx, {
+        clerkId: "clerk_ro",
+        messageId: sentRes.messageId,
+        index: 0,
+      })
+    ).toMatchObject({ storageId: "st_fresh_1", filename: "doc.pdf" });
+    expect(
+      await authorizeMessageAttachmentDownloadHandler(ctx, {
+        clerkId: "clerk_victim",
+        messageId: sentRes.messageId,
+        index: 0,
+      })
+    ).toBeNull();
+    expect(
+      await authorizeMessageAttachmentDownloadHandler(ctx, {
+        clerkId: "clerk_owner",
+        messageId: sentRes.messageId,
+        index: 9,
+      })
+    ).toBeNull();
+
+    // 3. Inbound attachment SSRF guard, inline-body hydration, per-mailbox isolated blobs, and retry pre-filtering
+    expect(isSafeAttachmentFetchUrl("https://cdn.resend.app/emails/1/att/2?sig=abc")).toBe(true);
+    expect(isSafeAttachmentFetchUrl("http://cdn.resend.app/file.pdf")).toBe(false);
+    expect(isSafeAttachmentFetchUrl("https://169.254.169.254/latest/meta-data")).toBe(false);
+    expect(isSafeAttachmentFetchUrl("https://localhost/secret")).toBe(false);
+    expect(isSafeAttachmentFetchUrl("https://metadata.goog/computeMetadata")).toBe(false);
+    expect(isSafeAttachmentFetchUrl("https://user:pass@cdn.resend.app/file.pdf")).toBe(false);
+    expect(isSafeAttachmentFetchUrl("https://cdn.resend.app:8443/file.pdf")).toBe(false);
+
+    let storeSeq = 0;
+    const storedCalls = [];
+    const authHeadersSentToDownload = [];
+    const inboundFetch = async (url, init) => {
+      if (String(url).includes("/attachments")) {
+        return new Response(
+          JSON.stringify({
+            object: "list",
+            data: [
+              {
+                id: "att_ok",
+                filename: "invoice.pdf",
+                content_type: "application/pdf",
+                size: 16,
+                download_url: "https://cdn.resend.app/dl/invoice.pdf?sig=1",
+              },
+              {
+                id: "att_evil",
+                filename: "dropper.exe",
+                content_type: "application/octet-stream",
+                size: 100,
+                download_url: "https://cdn.resend.app/dl/dropper.exe",
+              },
+              {
+                id: "att_ssrf",
+                filename: "meta.txt",
+                content_type: "text/plain",
+                size: 100,
+                download_url: "https://169.254.169.254/latest/meta-data",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      authHeadersSentToDownload.push(init?.headers?.Authorization ?? null);
+      return new Response(new Uint8Array(pdfBytes), {
+        status: 200,
+        headers: { "content-type": "application/pdf" },
+      });
+    };
+
+    const inboundRes = await processResendInboundEvent(
+      {
+        svixId: "svix_in_att_1",
+        eventType: "email.received",
+        payload: {
+          type: "email.received",
+          data: {
+            email_id: "em_in_att_1",
+            from: "billing@partner.test",
+            to: ["hello@workspace.test", "ceo@victim.test"],
+            subject: "Multi-tenant invoice",
+            // Inline body present — attachments MUST STILL be hydrated!
+            text: "Attached invoice.",
+            attachments: [{ filename: "invoice.pdf", content_type: "application/pdf" }],
+          },
+        },
+      },
+      {
+        resendApiKey: "re_test_key",
+        fetchImpl: inboundFetch,
+        nowMs: fixedNow,
+        resolveTargets: (recipients, providerMessageId) =>
+          resolveInboundTargetsHandler(ctx, { recipients, providerMessageId }),
+        storeAttachmentBlob: async (_chunks, contentType) => {
+          const sid = `st_in_${++storeSeq}`;
+          ctx.storageBlobs.set(sid, { _id: sid, size: pdfBytes.byteLength, contentType, _creationTime: fixedNow });
+          storedCalls.push(sid);
+          return sid;
+        },
+        registerInboundPendingBlob: async (args) => {
+          await ctx.db.insert("storedAttachments", {
+            ...args,
+            direction: "inbound",
+            status: "pending",
+            createdAt: fixedNow,
+            expiresAt: fixedNow + 2 * 60 * 60 * 1000,
+          });
+        },
+        createMessage: (args) => createInboundMessageHandler(ctx, args, fixedNow),
+      }
+    );
+    expect(inboundRes.status).toBe(200);
+    expect((await inboundRes.json()).ingested).toBe(2);
+    // Isolated storageId per target mailbox (never shared across tenants/mailboxes!)
+    expect(storedCalls).toEqual(["st_in_1", "st_in_2"]);
+    // NEVER sent RESEND_API_KEY Authorization header to presigned download_url
+    expect(authHeadersSentToDownload).toEqual([null]);
+    const inMsgs = ctx.tables
+      .get("messages")
+      .filter((m) => m.providerMessageId === "resend:em_in_att_1");
+    expect(inMsgs).toHaveLength(2);
+    expect(inMsgs[0].attachments[0].storageId).not.toBe(
+      inMsgs[1].attachments[0].storageId
+    );
+    expect(inMsgs[0].attachments[1].skippedReason).toBe("disallowed_type");
+    expect(inMsgs[0].attachments[2].skippedReason).toBe("download_failed");
+
+    // Pre-filtered retry: resolveInboundTargetsHandler returns [] -> 0 Resend calls and 0 storage writes!
+    let retryFetchCalls = 0;
+    const retryInbound = await processResendInboundEvent(
+      {
+        svixId: "svix_in_att_1",
+        eventType: "email.received",
+        payload: {
+          type: "email.received",
+          data: {
+            email_id: "em_in_att_1",
+            from: "billing@partner.test",
+            to: ["hello@workspace.test", "ceo@victim.test"],
+            subject: "Multi-tenant invoice",
+            text: "Attached invoice.",
+          },
+        },
+      },
+      {
+        resendApiKey: "re_test_key",
+        fetchImpl: async () => {
+          retryFetchCalls++;
+          throw new Error("Should not call Resend on already-ingested retry");
+        },
+        resolveTargets: (recipients, providerMessageId) =>
+          resolveInboundTargetsHandler(ctx, { recipients, providerMessageId }),
+        createMessage: (args) => createInboundMessageHandler(ctx, args, fixedNow),
+      }
+    );
+    expect(retryInbound.status).toBe(200);
+    expect(retryFetchCalls).toBe(0);
+
+    // 4. Bounded cleanup: purgeMailboxDataBatch (deleteMessages: false keeps attached, deletes pending)
+    //    + purgeExpiredPendingAttachmentsBatch + pruneOldDeliveryEventsBatch
+    const cleanupCtx = createFakeCtx(
+      {
+        domains: [{ _id: "dom_c", name: "c.test", ownerId: "o", status: "active" }],
+        mailboxes: [{ _id: "mb_c", domainId: "dom_c", name: "a", type: "personal" }],
+        messages: [],
+        outboundQueue: [],
+        mailboxDailyStats: [],
+        mailboxCounters: [],
+        mailboxInvitations: [],
+        mailboxAccess: [],
+        storedAttachments: [
+          {
+            _id: "sa_p1",
+            domainId: "dom_c",
+            mailboxId: "mb_c",
+            storageId: "st_p1",
+            direction: "outbound",
+            filename: "p.pdf",
+            contentType: "application/pdf",
+            size: 10,
+            status: "pending",
+            createdAt: fixedNow - 10_000,
+            expiresAt: fixedNow - 1000,
+          },
+          {
+            _id: "sa_a1",
+            domainId: "dom_c",
+            mailboxId: "mb_c",
+            messageId: "msg_keep",
+            storageId: "st_a1",
+            direction: "outbound",
+            filename: "a.pdf",
+            contentType: "application/pdf",
+            size: 10,
+            status: "attached",
+            createdAt: fixedNow - 10_000,
+          },
+        ],
+        suppressions: [
+          { _id: "sup_1", domainId: "dom_c", email: "x@y.test", reason: "hard_bounce", createdAt: 1, updatedAt: 1 },
+        ],
+        deliveryEvents: [
+          {
+            _id: "de_old_unapplied",
+            domainId: "dom_c",
+            providerMessageId: "sent:1",
+            svixId: "sv_1",
+            eventType: "bounced",
+            occurredAt: fixedNow - 48 * 3600_000,
+            applied: false,
+            createdAt: fixedNow - 48 * 3600_000,
+          },
+          {
+            _id: "de_old_applied",
+            domainId: "dom_c",
+            providerMessageId: "sent:2",
+            svixId: "sv_2",
+            eventType: "delivered",
+            occurredAt: fixedNow - 40 * 86_400_000,
+            applied: true,
+            createdAt: fixedNow - 40 * 86_400_000,
+          },
+          {
+            _id: "de_recent_applied",
+            domainId: "dom_c",
+            providerMessageId: "sent:3",
+            svixId: "sv_3",
+            eventType: "delivered",
+            occurredAt: fixedNow - 1000,
+            applied: true,
+            createdAt: fixedNow - 1000,
+          },
+        ],
+      },
+      null,
+      {
+        st_p1: { size: 10, contentType: "application/pdf" },
+        st_a1: { size: 10, contentType: "application/pdf" },
+      }
+    );
+
+    // deleteMessages: false drains pending storage blob while preserving attached blob
+    const mbStep = await purgeMailboxDataBatch(
+      cleanupCtx,
+      { mailboxId: "mb_c", deleteMessages: false },
+      "cleanup:purgeMailboxData"
+    );
+    expect(mbStep.stage).toBe("storedAttachments_pending");
+    expect(cleanupCtx.storageBlobs.has("st_p1")).toBe(false);
+    expect(cleanupCtx.storageBlobs.has("st_a1")).toBe(true);
+
+    // Hourly cron: pruneOldDeliveryEventsBatch deletes >24h unapplied then >30d applied while keeping recent
+    const prune1 = await pruneOldDeliveryEventsBatch(
+      cleanupCtx,
+      { depth: 0 },
+      "cleanup:pruneOldDeliveryEvents",
+      fixedNow
+    );
+    expect(prune1).toMatchObject({ stage: "unapplied", deleted: 1 });
+    const prune2 = await pruneOldDeliveryEventsBatch(
+      cleanupCtx,
+      { depth: 1 },
+      "cleanup:pruneOldDeliveryEvents",
+      fixedNow
+    );
+    expect(prune2).toMatchObject({ stage: "applied", deleted: 1 });
+    expect(cleanupCtx.tables.get("deliveryEvents").map((e) => e._id)).toEqual([
+      "de_recent_applied",
+    ]);
+
+    // Hourly cron: purgeExpiredPendingAttachmentsBatch deletes expired pending blobs in bounded batches (<= 20)
+    const cronCtx = createFakeCtx(
+      {
+        storedAttachments: Array.from({ length: STORAGE_DELETE_BATCH_SIZE + 3 }, (_, i) => ({
+          _id: `exp_${i}`,
+          domainId: "dom_c",
+          mailboxId: "mb_c",
+          storageId: `st_exp_${i}`,
+          direction: "outbound",
+          filename: `f${i}.pdf`,
+          contentType: "application/pdf",
+          size: 10,
+          status: "pending",
+          createdAt: fixedNow - 10_000,
+          expiresAt: fixedNow - 500,
+        })),
+      },
+      null,
+      Object.fromEntries(
+        Array.from({ length: STORAGE_DELETE_BATCH_SIZE + 3 }, (_, i) => [
+          `st_exp_${i}`,
+          { size: 10, contentType: "application/pdf" },
+        ])
+      )
+    );
+    const cronStep1 = await purgeExpiredPendingAttachmentsBatch(
+      cronCtx,
+      { depth: 0 },
+      "cleanup:purgeExpiredPendingAttachments",
+      fixedNow
+    );
+    expect(cronStep1).toEqual({ done: false, deleted: STORAGE_DELETE_BATCH_SIZE });
+    expect(cronCtx.scheduled).toHaveLength(1);
+    const cronStep2 = await purgeExpiredPendingAttachmentsBatch(
+      cronCtx,
+      { depth: 1 },
+      "cleanup:purgeExpiredPendingAttachments",
+      fixedNow
+    );
+    expect(cronStep2).toEqual({ done: true, deleted: 3 });
+    expect(cronCtx.storageBlobs.size).toBe(0);
   });
 });

@@ -12,7 +12,9 @@ import {
   DELETE_BATCH_SIZE,
   MESSAGE_DELETE_BATCH_SIZE,
   SPAM_EVAL_DELETE_BATCH,
+  STORAGE_DELETE_BATCH_SIZE,
 } from "./limits";
+import { deleteStorageBlobIfUnreferenced } from "./attachments";
 import {
   incrementMailboxCounterForMessage,
   recordDailyMessageStat,
@@ -62,6 +64,50 @@ export async function purgeDomainDataBatch(
     for (const item of outbound) await ctx.db.delete(item._id);
     await ctx.scheduler.runAfter(0, nextRef, args);
     return { done: false, stage: "outboundQueue", deleted: outbound.length };
+  }
+
+  // Stage 2b: Drain storedAttachments via by_domain (<= 20 per invocation, refcounted blob deletion)
+  const storedAtts = await ctx.db
+    .query("storedAttachments")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(STORAGE_DELETE_BATCH_SIZE);
+  if (storedAtts.length > 0) {
+    const sids = new Set<Id<"_storage">>();
+    for (const row of storedAtts) {
+      sids.add(row.storageId);
+      await ctx.db.delete(row._id);
+    }
+    for (const sid of sids) {
+      await deleteStorageBlobIfUnreferenced(ctx, sid);
+    }
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "storedAttachments", deleted: storedAtts.length };
+  }
+
+  // Stage 2c: Drain suppressions via by_domain_created
+  const suppressions = await ctx.db
+    .query("suppressions")
+    .withIndex("by_domain_created", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (suppressions.length > 0) {
+    for (const s of suppressions) await ctx.db.delete(s._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return { done: false, stage: "suppressions", deleted: suppressions.length };
+  }
+
+  // Stage 2d: Drain deliveryEvents via by_domain
+  const deliveryEvents = await ctx.db
+    .query("deliveryEvents")
+    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+    .take(DELETE_BATCH_SIZE);
+  if (deliveryEvents.length > 0) {
+    for (const ev of deliveryEvents) await ctx.db.delete(ev._id);
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "deliveryEvents",
+      deleted: deliveryEvents.length,
+    };
   }
 
   // Stage 3: Drain activityLog via by_domain
@@ -210,6 +256,56 @@ export async function purgeMailboxDataBatch(
     for (const item of outbound) await ctx.db.delete(item._id);
     await ctx.scheduler.runAfter(0, nextRef, args);
     return { done: false, stage: "outboundQueue", deleted: outbound.length };
+  }
+
+  // Stage 2b: Drain pending storedAttachments ALWAYS (even when deleteMessages === false)
+  const pendingAtts = await ctx.db
+    .query("storedAttachments")
+    .withIndex("by_mailbox_status", (q) =>
+      q.eq("mailboxId", args.mailboxId).eq("status", "pending")
+    )
+    .take(STORAGE_DELETE_BATCH_SIZE);
+  if (pendingAtts.length > 0) {
+    const sids = new Set<Id<"_storage">>();
+    for (const row of pendingAtts) {
+      sids.add(row.storageId);
+      await ctx.db.delete(row._id);
+    }
+    for (const sid of sids) {
+      await deleteStorageBlobIfUnreferenced(ctx, sid);
+    }
+    await ctx.scheduler.runAfter(0, nextRef, args);
+    return {
+      done: false,
+      stage: "storedAttachments_pending",
+      deleted: pendingAtts.length,
+    };
+  }
+
+  // Stage 2c: Drain attached storedAttachments ONLY when deleteMessages === true
+  if (args.deleteMessages) {
+    const attachedAtts = await ctx.db
+      .query("storedAttachments")
+      .withIndex("by_mailbox_status", (q) =>
+        q.eq("mailboxId", args.mailboxId).eq("status", "attached")
+      )
+      .take(STORAGE_DELETE_BATCH_SIZE);
+    if (attachedAtts.length > 0) {
+      const sids = new Set<Id<"_storage">>();
+      for (const row of attachedAtts) {
+        sids.add(row.storageId);
+        await ctx.db.delete(row._id);
+      }
+      for (const sid of sids) {
+        await deleteStorageBlobIfUnreferenced(ctx, sid);
+      }
+      await ctx.scheduler.runAfter(0, nextRef, args);
+      return {
+        done: false,
+        stage: "storedAttachments_attached",
+        deleted: attachedAtts.length,
+      };
+    }
   }
 
   // Stage 3: Drain mailboxDailyStats
@@ -428,4 +524,109 @@ export async function backfillStatsStep(
   }
 
   return { stage: "finalize", processed: finalized, isDone: page.isDone };
+}
+
+export const MAX_CRON_CHAIN_DEPTH = 10;
+export const UNAPPLIED_DELIVERY_EVENT_TTL_MS = 24 * 60 * 60 * 1000;
+export const APPLIED_DELIVERY_EVENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Bounded hourly cleanup draining expired `status === "pending"` `storedAttachments`
+ * via `by_status_expires` (<= 20 per invocation to stay safely inside Convex's 1s mutation
+ * budget), self-scheduling up to `MAX_CRON_CHAIN_DEPTH` when full.
+ */
+export async function purgeExpiredPendingAttachmentsBatch(
+  ctx: MutationCtx,
+  args: { depth?: number },
+  nextRef: FunctionReference<"mutation", "internal", { depth?: number }>,
+  nowMs: number = Date.now()
+): Promise<{ done: boolean; deleted: number }> {
+  const depth = Math.max(0, Math.floor(args.depth ?? 0));
+  const expired = await ctx.db
+    .query("storedAttachments")
+    .withIndex("by_status_expires", (q) =>
+      q.eq("status", "pending").lt("expiresAt", nowMs)
+    )
+    .take(STORAGE_DELETE_BATCH_SIZE);
+
+  if (expired.length === 0) {
+    return { done: true, deleted: 0 };
+  }
+
+  const sids = new Set<Id<"_storage">>();
+  for (const row of expired) {
+    sids.add(row.storageId);
+    await ctx.db.delete(row._id);
+  }
+  for (const sid of sids) {
+    await deleteStorageBlobIfUnreferenced(ctx, sid);
+  }
+
+  const hasMore = expired.length === STORAGE_DELETE_BATCH_SIZE;
+  if (hasMore && depth + 1 < MAX_CRON_CHAIN_DEPTH) {
+    await ctx.scheduler.runAfter(0, nextRef, { depth: depth + 1 });
+    return { done: false, deleted: expired.length };
+  }
+
+  return { done: !hasMore, deleted: expired.length };
+}
+
+/**
+ * Bounded hourly cleanup pruning old `deliveryEvents` via zero-filter `by_applied_created_at`:
+ * - Unapplied (`applied: false`) older than 24h (abandoned early webhooks)
+ * - Applied (`applied: true`) older than 30 days
+ * Self-schedules up to `MAX_CRON_CHAIN_DEPTH`.
+ */
+export async function pruneOldDeliveryEventsBatch(
+  ctx: MutationCtx,
+  args: { depth?: number },
+  nextRef: FunctionReference<"mutation", "internal", { depth?: number }>,
+  nowMs: number = Date.now()
+): Promise<{ done: boolean; stage: string; deleted: number }> {
+  const depth = Math.max(0, Math.floor(args.depth ?? 0));
+  const unappliedCutoff = nowMs - UNAPPLIED_DELIVERY_EVENT_TTL_MS;
+  const appliedCutoff = nowMs - APPLIED_DELIVERY_EVENT_TTL_MS;
+
+  const staleUnapplied = await ctx.db
+    .query("deliveryEvents")
+    .withIndex("by_applied_created_at", (q) =>
+      q.eq("applied", false).lt("createdAt", unappliedCutoff)
+    )
+    .take(DELETE_BATCH_SIZE);
+
+  if (staleUnapplied.length > 0) {
+    for (const row of staleUnapplied) {
+      await ctx.db.delete(row._id);
+    }
+    const continueChain = depth + 1 < MAX_CRON_CHAIN_DEPTH;
+    if (continueChain) {
+      await ctx.scheduler.runAfter(0, nextRef, { depth: depth + 1 });
+    }
+    return {
+      done: !continueChain,
+      stage: "unapplied",
+      deleted: staleUnapplied.length,
+    };
+  }
+
+  const staleApplied = await ctx.db
+    .query("deliveryEvents")
+    .withIndex("by_applied_created_at", (q) =>
+      q.eq("applied", true).lt("createdAt", appliedCutoff)
+    )
+    .take(DELETE_BATCH_SIZE);
+
+  if (staleApplied.length > 0) {
+    for (const row of staleApplied) {
+      await ctx.db.delete(row._id);
+    }
+    const hasMore = staleApplied.length === DELETE_BATCH_SIZE;
+    if (hasMore && depth + 1 < MAX_CRON_CHAIN_DEPTH) {
+      await ctx.scheduler.runAfter(0, nextRef, { depth: depth + 1 });
+      return { done: false, stage: "applied", deleted: staleApplied.length };
+    }
+    return { done: !hasMore, stage: "applied", deleted: staleApplied.length };
+  }
+
+  return { done: true, stage: "complete", deleted: 0 };
 }

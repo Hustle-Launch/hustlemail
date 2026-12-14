@@ -16,6 +16,7 @@ import {
 import {
   applyMessageCounterDelta,
 } from "./lib/stats";
+import { deleteStorageBlobIfUnreferenced } from "./lib/attachments";
 import { createDomainHandler, markDomainVerifiedHandler } from "./lib/domains";
 import { createMailboxHandler, removeMailboxHandler } from "./lib/mailboxes";
 import {
@@ -163,6 +164,7 @@ export const recordSentMessage = mutation({
           filename: v.string(),
           contentType: v.string(),
           size: v.number(),
+          storageId: v.optional(v.id("_storage")),
         })
       )
     ),
@@ -181,7 +183,29 @@ export const deleteMessage = mutation({
       throw new Error("Message must be in trash to delete permanently");
     }
 
+    const storageIdsToCheck = new Set<typeof message.attachments[number]["storageId"]>();
+    for (const att of message.attachments ?? []) {
+      if (att.storageId) storageIdsToCheck.add(att.storageId);
+    }
+
+    const storedRows = await ctx.db
+      .query("storedAttachments")
+      .withIndex("by_message", (q) => q.eq("messageId", args.messageId))
+      .take(50);
+
+    for (const row of storedRows) {
+      storageIdsToCheck.add(row.storageId);
+      await ctx.db.delete(row._id);
+    }
+
     await ctx.db.delete(args.messageId);
+
+    for (const sid of storageIdsToCheck) {
+      if (sid) {
+        await deleteStorageBlobIfUnreferenced(ctx, sid);
+      }
+    }
+
     await applyMessageCounterDelta(ctx, message, null);
     return { success: true };
   },

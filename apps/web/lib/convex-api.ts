@@ -43,6 +43,9 @@ export interface WritableMailboxForSendResult {
   role: MailboxRole | null;
   address: string | null;
   type: MailboxType | null;
+  domainId?: string;
+  maxAttachmentSize?: number;
+  suppressedRecipients?: string[];
   reason?: "unauthorized" | "alias" | "domain_inactive";
 }
 
@@ -51,13 +54,41 @@ export interface MailAddress {
   address: string;
 }
 
+export type DeliveryStatus =
+  | "sent"
+  | "delivered"
+  | "delayed"
+  | "bounced"
+  | "complained";
+
+export type DeliveryBounceType = "hard" | "soft";
+export type SuppressionReason = "hard_bounce" | "complaint" | "manual";
+
+export interface RecipientDeliveryEntry {
+  address: string;
+  status: DeliveryStatus;
+  bounceType?: DeliveryBounceType;
+  reason?: string;
+  updatedAt: number;
+}
+
+export interface SuppressionItem {
+  _id: string;
+  domainId: string;
+  email: string;
+  reason: SuppressionReason;
+  sourceProviderMessageId?: string;
+  diagnostic?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface MessageAttachment {
   filename: string;
   contentType: string;
   size: number;
-  storageId?: string;
-  externalUrl?: string;
-  downloadUrl?: string;
+  skippedReason?: string;
+  downloadPath?: string;
 }
 
 export type MailFolder =
@@ -96,6 +127,9 @@ export interface MessageSummaryItem {
   spamReason?: string;
   spfResult?: string;
   dkimResult?: string;
+  deliveryStatus?: DeliveryStatus;
+  deliveryUpdatedAt?: number;
+  deliveryBounceType?: DeliveryBounceType;
   date: number;
   receivedAt: number;
 }
@@ -105,6 +139,8 @@ export interface MessageFullItem extends MessageSummaryItem {
   bodyHtml?: string;
   references?: string[];
   bodyTruncated?: boolean;
+  deliveryDetails?: string;
+  recipientDeliveries?: RecipientDeliveryEntry[];
 }
 
 export interface MessageDetailItem extends MessageFullItem {
@@ -402,7 +438,7 @@ export const queriesListAccessibleMailboxesRef = makeFunctionReference<
 
 export const queriesGetWritableMailboxForSendRef = makeFunctionReference<
   "query",
-  { mailboxId: string },
+  { mailboxId: string; recipients?: string[] },
   WritableMailboxForSendResult
 >("queries:getWritableMailboxForSend");
 
@@ -523,10 +559,51 @@ export const mutationsRecordSentMessageRef = makeFunctionReference<
       filename: string;
       contentType: string;
       size: number;
+      storageId?: string;
     }>;
   },
   RecordSentMessageResult
 >("mutations:recordSentMessage");
+
+export const deliveryListSuppressionsRef = makeFunctionReference<
+  "query",
+  { domainId: string; limit?: number },
+  SuppressionItem[]
+>("delivery:listSuppressions");
+
+export const deliveryRemoveSuppressionRef = makeFunctionReference<
+  "mutation",
+  { suppressionId: string },
+  { success: boolean }
+>("delivery:removeSuppression");
+
+export const attachmentsGenerateUploadUrlRef = makeFunctionReference<
+  "mutation",
+  { mailboxId: string },
+  { uploadUrl: string; maxSingleBytes: number; maxTotalBytes: number }
+>("attachments:generateUploadUrl");
+
+export const attachmentsRegisterPendingRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    storageId: string;
+    filename: string;
+    contentType?: string;
+  },
+  {
+    storageId: string;
+    filename: string;
+    contentType: string;
+    size: number;
+  }
+>("attachments:registerPendingAttachment");
+
+export const attachmentsDeletePendingRef = makeFunctionReference<
+  "mutation",
+  { storageId: string },
+  { success: boolean }
+>("attachments:deletePendingAttachment");
 
 export const queriesListUsersRef = makeFunctionReference<
   "query",

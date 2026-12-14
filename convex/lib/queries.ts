@@ -13,7 +13,6 @@ import {
   MAX_MAILBOXES_PER_DOMAIN,
   MAX_MEMBERS_PER_MAILBOX,
   MAX_SECURITY_SPAM_LIST,
-  MAX_STORAGE_URLS_PER_QUERY,
   MAX_USERS_PER_DOMAIN,
   getRecentUtcDayRange,
   stripAuthHeaders,
@@ -21,6 +20,8 @@ import {
   toSafeDomain,
   toSafeMember,
 } from "./limits";
+import { clampEffectiveSingleAttachmentMax } from "./attachments";
+import { findSuppressedRecipientsForDomain } from "./delivery";
 import {
   applyThreadBodyBudget,
   countMailboxUnread,
@@ -283,12 +284,15 @@ export async function listMessagesHandler(
 
 export async function getWritableMailboxForSendHandler(
   ctx: QueryCtx,
-  args: { mailboxId: string }
+  args: { mailboxId: string; recipients?: string[] }
 ): Promise<{
   allowed: boolean;
   role: MailboxRole | null;
   address: string | null;
   type: "personal" | "shared" | "alias" | null;
+  domainId?: Id<"domains">;
+  maxAttachmentSize?: number;
+  suppressedRecipients?: string[];
   reason?: "unauthorized" | "alias" | "domain_inactive";
 }> {
   const denied = (
@@ -339,11 +343,26 @@ export async function getWritableMailboxForSendHandler(
     };
   }
 
+  // Only check workspace suppressions AFTER full RBAC + non-alias + active-domain checks pass
+  const suppressedRecipients =
+    args.recipients && args.recipients.length > 0
+      ? await findSuppressedRecipientsForDomain(
+          ctx,
+          access.domain._id,
+          args.recipients
+        )
+      : [];
+
   return {
     allowed: true,
     role: access.role,
     address: `${access.mailbox.name}@${access.domain.name}`,
     type: access.mailbox.type,
+    domainId: access.domain._id,
+    maxAttachmentSize: clampEffectiveSingleAttachmentMax(
+      access.domain.config?.maxAttachmentSize
+    ),
+    suppressedRecipients,
   };
 }
 
@@ -375,81 +394,40 @@ export async function getMessageHandler(
 
   const mailboxAddress = `${access.mailbox.name}@${access.domain.name}`;
   const includeThread = args.includeThread !== false;
-  const safePrimary = stripAuthHeaders(message);
 
-  // Compose quote path skips thread fetch and attachment storage URL resolution
+  // Compose quote path skips thread fetch and downloadPath generation, while STILL stripping
+  // raw storageId, externalUrl, authHeaders, and internal hidden-BCC tracking fields.
   if (!includeThread) {
+    const safePrimary = stripAuthHeaders(message, {
+      includeDownloadPath: false,
+    });
     return {
       ...safePrimary,
-      attachments: safePrimary.attachments ?? [],
       thread: [],
       mailboxRole: access.role,
       mailboxAddress,
     };
   }
 
+  const safePrimary = stripAuthHeaders(message, {
+    includeDownloadPath: true,
+  });
+
   const rawThread = message.threadId
     ? await getThreadMessages(ctx, message.mailboxId, message.threadId)
     : [];
 
-  // Apply newest-first cumulative body budget and omit duplicate primary message body
+  // Apply newest-first cumulative body budget, omit duplicate primary body, strip storageId/externalUrl,
+  // and emit per-message auth-scoped downloadPath (`/api/attachments/<msg._id>/<index>`). Zero public URLs!
   const budgetedThread = applyThreadBodyBudget(rawThread, {
     primaryMessage: message,
     deduplicatePrimaryId: message._id,
+    includeDownloadPath: true,
   });
-
-  // Deduplicate & cap Convex storage download URLs ONLY after mailbox access passes.
-  // Reserve primary message attachments first, then traverse thread newest-to-oldest.
-  const uniqueStorageIds = new Set<Id<"_storage">>();
-  for (const att of message.attachments ?? []) {
-    if (uniqueStorageIds.size >= MAX_STORAGE_URLS_PER_QUERY) break;
-    if (att.storageId) uniqueStorageIds.add(att.storageId);
-  }
-  for (
-    let i = budgetedThread.length - 1;
-    i >= 0 && uniqueStorageIds.size < MAX_STORAGE_URLS_PER_QUERY;
-    i--
-  ) {
-    for (const att of budgetedThread[i].attachments ?? []) {
-      if (uniqueStorageIds.size >= MAX_STORAGE_URLS_PER_QUERY) break;
-      if (att.storageId) uniqueStorageIds.add(att.storageId);
-    }
-  }
-
-  const storageUrlMap = new Map<Id<"_storage">, string | null>();
-  if (uniqueStorageIds.size > 0 && ctx.storage?.getUrl) {
-    const entries = await Promise.all(
-      Array.from(uniqueStorageIds).map(async (sid) => {
-        try {
-          const url = await ctx.storage.getUrl(sid);
-          return [sid, url] as const;
-        } catch {
-          return [sid, null] as const;
-        }
-      })
-    );
-    for (const [sid, url] of entries) {
-      storageUrlMap.set(sid, url);
-    }
-  }
-
-  const enrichAttachments = (
-    attachments: Doc<"messages">["attachments"] | undefined
-  ) =>
-    (attachments ?? []).map((att) => {
-      const downloadUrl = att.storageId
-        ? (storageUrlMap.get(att.storageId) ?? undefined)
-        : undefined;
-      return downloadUrl ? { ...att, downloadUrl } : att;
-    });
 
   return {
     ...safePrimary,
-    attachments: enrichAttachments(safePrimary.attachments),
-    thread: budgetedThread.map((threadMsg) => ({
-      ...threadMsg,
-      attachments: enrichAttachments(threadMsg.attachments),
-    })),
+    thread: budgetedThread,
     mailboxRole: access.role,
     mailboxAddress,
   };

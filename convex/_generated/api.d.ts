@@ -8,15 +8,20 @@
  * @module
  */
 
+import type * as attachments from "../attachments.js";
 import type * as cleanup from "../cleanup.js";
+import type * as crons from "../crons.js";
+import type * as delivery from "../delivery.js";
 import type * as dkimActions from "../dkimActions.js";
 import type * as domainActions from "../domainActions.js";
 import type * as domains from "../domains.js";
 import type * as http from "../http.js";
 import type * as inbound from "../inbound.js";
+import type * as lib_attachments from "../lib/attachments.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_auth_config from "../lib/auth_config.js";
 import type * as lib_cleanup from "../lib/cleanup.js";
+import type * as lib_delivery from "../lib/delivery.js";
 import type * as lib_dkim_stub from "../lib/dkim_stub.js";
 import type * as lib_dns_verify from "../lib/dns_verify.js";
 import type * as lib_domains from "../lib/domains.js";
@@ -42,15 +47,20 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  attachments: typeof attachments;
   cleanup: typeof cleanup;
+  crons: typeof crons;
+  delivery: typeof delivery;
   dkimActions: typeof dkimActions;
   domainActions: typeof domainActions;
   domains: typeof domains;
   http: typeof http;
   inbound: typeof inbound;
+  "lib/attachments": typeof lib_attachments;
   "lib/auth": typeof lib_auth;
   "lib/auth_config": typeof lib_auth_config;
   "lib/cleanup": typeof lib_cleanup;
+  "lib/delivery": typeof lib_delivery;
   "lib/dkim_stub": typeof lib_dkim_stub;
   "lib/dns_verify": typeof lib_dns_verify;
   "lib/domains": typeof lib_domains;

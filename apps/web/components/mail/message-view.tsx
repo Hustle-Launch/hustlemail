@@ -37,6 +37,10 @@ import {
   Printer,
   FileText,
   Eye,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  Send,
 } from "lucide-react";
 import { cn, formatDate, formatFileSize, getInitials } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -56,12 +60,20 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useMailShortcuts } from "@/hooks/use-keyboard-shortcuts";
-import type { MessageAttachment, MessageFullItem } from "@/lib/convex-api";
+import type {
+  DeliveryStatus,
+  MessageAttachment,
+  MessageFullItem,
+} from "@/lib/convex-api";
+import {
+  formatAttachmentSkippedReason,
+  toSafeAttachmentDownloadPath,
+} from "@/lib/attachments";
 import {
   buildMailRouteHref,
   buildSafeEmailSrcDoc,
+  getDeliveryStatusMeta,
   stripHtmlToPlainText,
-  toSafeHttpUrl,
 } from "@/lib/mail";
 
 export interface MessageViewProps {
@@ -70,6 +82,7 @@ export interface MessageViewProps {
   backHref: string;
   canMutate: boolean;
   canReply: boolean;
+  isDomainOwner?: boolean;
   isBusy?: boolean;
   onStar?: () => void;
   onArchive?: () => void;
@@ -84,14 +97,38 @@ export interface MessageViewProps {
   onForward?: () => void;
 }
 
+function DeliveryStatusIcon({
+  status,
+  className,
+}: {
+  status: DeliveryStatus;
+  className?: string;
+}) {
+  switch (status) {
+    case "delivered":
+      return <CheckCircle2 className={className} aria-hidden="true" />;
+    case "delayed":
+      return <Clock className={className} aria-hidden="true" />;
+    case "bounced":
+      return <AlertTriangle className={className} aria-hidden="true" />;
+    case "complained":
+      return <ShieldAlert className={className} aria-hidden="true" />;
+    case "sent":
+    default:
+      return <Send className={className} aria-hidden="true" />;
+  }
+}
+
 function AttachmentItem({ attachment }: { attachment: MessageAttachment }) {
   const isImage = attachment.contentType.startsWith("image/");
-  const safeUrl =
-    toSafeHttpUrl(attachment.downloadUrl) ??
-    toSafeHttpUrl(attachment.externalUrl);
+  // Strictly allow auth-scoped relative `/api/attachments/<messageId>/<index>` paths ONLY (zero public URLs)
+  const safeDownloadPath = toSafeAttachmentDownloadPath(attachment.downloadPath);
+  const nonStoredLabel = !safeDownloadPath
+    ? formatAttachmentSkippedReason(attachment.skippedReason)
+    : null;
 
   return (
-    <div className="flex items-center gap-3 p-3 rounded-md border bg-muted/30 hover:bg-muted/50 transition-colors group">
+    <div className="flex items-center gap-3 p-3 rounded-md border bg-muted/30 hover:bg-muted/50 transition-colors">
       <div className="h-10 w-10 rounded bg-muted flex items-center justify-center shrink-0">
         {isImage ? (
           <div
@@ -113,22 +150,21 @@ function AttachmentItem({ attachment }: { attachment: MessageAttachment }) {
         </div>
         <div className="text-xs text-muted-foreground">
           {formatFileSize(attachment.size)}
-          {!safeUrl && " · Metadata only"}
+          {nonStoredLabel && ` · ${nonStoredLabel}`}
         </div>
       </div>
-      {safeUrl && (
+      {safeDownloadPath && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
               asChild
               variant="ghost"
               size="icon"
-              className="h-8 w-8 shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity print:hidden"
+              className="h-8 w-8 shrink-0 opacity-100 print:hidden"
             >
               <a
-                href={safeUrl}
-                target="_blank"
-                rel="noopener noreferrer nofollow"
+                href={safeDownloadPath}
+                download={attachment.filename}
                 aria-label={`Download ${attachment.filename}`}
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
@@ -142,13 +178,126 @@ function AttachmentItem({ attachment }: { attachment: MessageAttachment }) {
   );
 }
 
+function SentDeliveryDetailsPanel({
+  message,
+  isDomainOwner,
+}: {
+  message: MessageFullItem;
+  isDomainOwner: boolean;
+}) {
+  if (!message.isSent) return null;
+  const meta = getDeliveryStatusMeta(
+    message.deliveryStatus,
+    message.deliveryBounceType
+  );
+  const hasPerRecipient =
+    Array.isArray(message.recipientDeliveries) &&
+    message.recipientDeliveries.length > 0;
+  const securityHref = message.domainId
+    ? `/dashboard/security?domainId=${encodeURIComponent(message.domainId)}`
+    : "/dashboard/security";
+
+  return (
+    <div
+      data-testid="message-delivery-status-panel"
+      className="rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs space-y-2"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge
+          variant="outline"
+          className={cn(
+            "inline-flex items-center gap-1 text-xs font-medium",
+            meta.badgeClassName
+          )}
+        >
+          <DeliveryStatusIcon status={meta.status} className="h-3.5 w-3.5" />
+          <span>{meta.label}</span>
+        </Badge>
+        <span className="text-muted-foreground">{meta.description}</span>
+        {message.deliveryUpdatedAt && (
+          <span className="text-muted-foreground font-mono sm:ml-auto">
+            Updated {formatDate(message.deliveryUpdatedAt)}
+          </span>
+        )}
+      </div>
+
+      {message.deliveryDetails && (
+        <p className="text-muted-foreground break-words">
+          <span className="font-medium text-foreground">Detail: </span>
+          {message.deliveryDetails}
+        </p>
+      )}
+
+      {meta.isAutoSuppressed && (
+        <p className="text-muted-foreground">
+          {isDomainOwner ? (
+            <>
+              Future sends to suppressed recipients are blocked automatically.{" "}
+              <Link
+                href={securityHref}
+                className="underline font-medium text-foreground hover:text-primary"
+              >
+                Manage suppressions in Security
+              </Link>
+              .
+            </>
+          ) : (
+            "Future sends to affected recipients are automatically suppressed for this domain. Ask the domain owner to review Security suppressions if needed."
+          )}
+        </p>
+      )}
+
+      {hasPerRecipient && (
+        <ul className="space-y-1 border-t border-border/60 pt-2">
+          {message.recipientDeliveries!.map((entry) => {
+            const entryMeta = getDeliveryStatusMeta(
+              entry.status,
+              entry.bounceType
+            );
+            return (
+              <li
+                key={entry.address}
+                className="flex flex-wrap items-center gap-x-2 gap-y-1"
+              >
+                <span className="font-mono text-foreground break-all">
+                  {entry.address}
+                </span>
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "inline-flex items-center gap-1 text-[11px] h-5 px-1.5 py-0",
+                    entryMeta.badgeClassName
+                  )}
+                >
+                  <DeliveryStatusIcon
+                    status={entryMeta.status}
+                    className="h-3 w-3"
+                  />
+                  <span>{entryMeta.label}</span>
+                </Badge>
+                {entry.reason && (
+                  <span className="text-muted-foreground break-words">
+                    {entry.reason}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function ThreadMessageItem({
   message,
   isExpanded,
+  isDomainOwner,
   onToggle,
 }: {
   message: MessageFullItem;
   isExpanded: boolean;
+  isDomainOwner: boolean;
   onToggle: () => void;
 }) {
   const [preferPlainText, setPreferPlainText] = useState(false);
@@ -265,6 +414,12 @@ function ThreadMessageItem({
               )}
             </div>
 
+            {/* Outbound delivery status & per-recipient details */}
+            <SentDeliveryDetailsPanel
+              message={message}
+              isDomainOwner={isDomainOwner}
+            />
+
             {/* Budget-truncated older thread sibling notice + full-message link */}
             {message.bodyTruncated ? (
               <div className="rounded-md border border-border bg-muted/20 p-4 space-y-2">
@@ -338,6 +493,12 @@ export function mergeThreadWithPrimaryMessage(
       ...item,
       bodyText: item.bodyText ?? message.bodyText,
       bodyHtml: item.bodyHtml ?? message.bodyHtml,
+      deliveryStatus: item.deliveryStatus ?? message.deliveryStatus,
+      deliveryBounceType: item.deliveryBounceType ?? message.deliveryBounceType,
+      deliveryUpdatedAt: item.deliveryUpdatedAt ?? message.deliveryUpdatedAt,
+      deliveryDetails: item.deliveryDetails ?? message.deliveryDetails,
+      recipientDeliveries:
+        item.recipientDeliveries ?? message.recipientDeliveries,
       bodyTruncated: false,
     };
   });
@@ -350,6 +511,7 @@ export function MessageView({
   backHref,
   canMutate,
   canReply,
+  isDomainOwner = false,
   isBusy = false,
   onStar,
   onArchive,
@@ -649,11 +811,28 @@ export function MessageView({
           {message.subject || "(no subject)"}
         </h1>
         <div className="flex flex-wrap items-center gap-2 mt-2">
-          {message.isSent && (
-            <Badge variant="outline" className="text-xs">
-              Sent
-            </Badge>
-          )}
+          {message.isSent &&
+            (() => {
+              const deliveryMeta = getDeliveryStatusMeta(
+                message.deliveryStatus,
+                message.deliveryBounceType
+              );
+              return (
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "inline-flex items-center gap-1 text-xs font-medium",
+                    deliveryMeta.badgeClassName
+                  )}
+                >
+                  <DeliveryStatusIcon
+                    status={deliveryMeta.status}
+                    className="h-3.5 w-3.5"
+                  />
+                  <span>{deliveryMeta.label}</span>
+                </Badge>
+              );
+            })()}
           {message.isArchived && (
             <Badge variant="outline" className="text-xs">
               Archived
@@ -690,6 +869,7 @@ export function MessageView({
               key={msg._id}
               message={msg}
               isExpanded={expandedMessages.has(msg._id)}
+              isDomainOwner={isDomainOwner}
               onToggle={() => toggleMessage(msg._id)}
             />
           ))}

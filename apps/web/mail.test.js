@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   EMAIL_IFRAME_CSP,
   MAX_COMPOSE_ATTACHMENT_BYTES,
+  MAX_COMPOSE_SINGLE_ATTACHMENT_BYTES,
   MAX_COMPOSE_BODY_BYTES,
   arrayBufferToBase64,
   buildForwardHtml,
@@ -19,6 +20,7 @@ import {
   escapeHtml,
   filterMessageSummaries,
   formatMailSendApiError,
+  getDeliveryStatusMeta,
   isSafeHttpUrl,
   isSafeMailHref,
   parseComposeRecipients,
@@ -33,6 +35,7 @@ import {
   validateAttachmentFiles,
   validateComposeDraft,
 } from "./lib/mail";
+import { toSafeAttachmentDownloadPath } from "./lib/attachments";
 import { formatConvexError } from "./lib/domains";
 import { ConvexEnabledContext } from "./components/convex-provider";
 import { ClerkEnabledContext } from "./components/clerk-provider";
@@ -41,10 +44,12 @@ import {
   MailWorkspaceContext,
   createMailWorkspaceLoadingFallbackValue,
 } from "./components/mail/mail-workspace-provider";
+import { MessageList } from "./components/mail/message-list";
 import {
   MessageView,
   mergeThreadWithPrimaryMessage,
 } from "./components/mail/message-view";
+import { SuppressedRecipientsSection } from "./components/dashboard/suppressed-recipients-section";
 import InboxPage from "./app/(app)/(private)/mail/inbox/page";
 import SentPage from "./app/(app)/(private)/mail/sent/page";
 import StarredPage from "./app/(app)/(private)/mail/starred/page";
@@ -252,7 +257,7 @@ describe("Compose validation, reply/forward builders, mailbox selection & search
     });
   });
 
-  test("validateComposeDraft enforces recipients (including bcc), subject, non-empty visible body, UTF-8 byte cap, and 3 MB attachment cap", () => {
+  test("validateComposeDraft enforces recipients (including bcc), subject, non-empty visible body, UTF-8 byte cap, and 5 MB/file + 10 MB total + MIME/extension attachment caps", () => {
     expect(parseComposeRecipients(" Alice@Test.com; alice@test.com, bob@test.com ")).toEqual({
       valid: true,
       addresses: ["alice@test.com", "bob@test.com"],
@@ -298,7 +303,7 @@ describe("Compose validation, reply/forward builders, mailbox selection & search
       }).valid
     ).toBe(false);
 
-    // Attachment filename safety & 3 MB Vercel ceiling
+    // Attachment filename safety, 5 MB/file & 10 MB total caps, 0-byte reject, and MIME/extension policy
     expect(
       validateAttachmentFiles([
         { name: "../bad.txt", size: 10, type: "text/plain" },
@@ -306,9 +311,41 @@ describe("Compose validation, reply/forward builders, mailbox selection & search
     ).toBe(false);
     expect(
       validateAttachmentFiles([
-        { name: "large.bin", size: MAX_COMPOSE_ATTACHMENT_BYTES + 1, type: "" },
+        { name: "empty.pdf", size: 0, type: "application/pdf" },
       ]).valid
     ).toBe(false);
+    expect(
+      validateAttachmentFiles([
+        { name: "malware.exe", size: 100, type: "application/octet-stream" },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateAttachmentFiles([
+        { name: "vector.svg", size: 100, type: "image/svg+xml" },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateAttachmentFiles([
+        {
+          name: "too-big.pdf",
+          size: MAX_COMPOSE_SINGLE_ATTACHMENT_BYTES + 1,
+          type: "application/pdf",
+        },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateAttachmentFiles([
+        { name: "a.pdf", size: 4 * 1024 * 1024, type: "application/pdf" },
+        { name: "b.pdf", size: 4 * 1024 * 1024, type: "application/pdf" },
+        { name: "c.pdf", size: 3 * 1024 * 1024, type: "application/pdf" },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateAttachmentFiles([
+        { name: "a.pdf", size: 5 * 1024 * 1024, type: "application/pdf" },
+        { name: "b.pdf", size: 5 * 1024 * 1024, type: "application/pdf" },
+      ]).valid
+    ).toBe(true);
     expect(
       validateAttachmentFiles([
         { name: "report.pdf", size: 1024, type: "application/pdf; charset=utf-8" },
@@ -436,7 +473,7 @@ describe("Compose validation, reply/forward builders, mailbox selection & search
     expect(filterMessageSummaries(sample, q3).map((m) => m._id)).toEqual(["m2"]);
   });
 
-  test("formatMailSendApiError & formatConvexError map 403 Pro upgrade, 413, 503, and message errors cleanly", () => {
+  test("formatMailSendApiError & formatConvexError map 403 Pro upgrade, 422 suppressions (owner vs member), 413, 503, and attachment/delivery errors cleanly", () => {
     expect(
       formatMailSendApiError(403, {
         error: "Pro plan required",
@@ -445,6 +482,8 @@ describe("Compose validation, reply/forward builders, mailbox selection & search
     ).toEqual({
       message: "HustleMail Pro is required to send managed outbound email.",
       upgradeUrl: "/dashboard/billing",
+      actionUrl: "/dashboard/billing",
+      actionLabel: "Upgrade to Pro",
     });
     // Protocol-relative upgradeUrl must be rejected (not treated as an internal link)
     expect(
@@ -455,7 +494,31 @@ describe("Compose validation, reply/forward builders, mailbox selection & search
     ).toEqual({
       message: "Forbidden",
     });
-    expect(formatMailSendApiError(413, null).message).toContain("3 MB");
+    const owner422 = formatMailSendApiError(
+      422,
+      {
+        error: "Cannot send to suppressed recipient(s): bounced@test.invalid",
+        suppressedRecipients: ["bounced@test.invalid"],
+      },
+      { isDomainOwner: true, domainId: "dom_1" }
+    );
+    expect(owner422.message).toContain("bounced@test.invalid");
+    expect(owner422.actionUrl).toBe("/dashboard/security?domainId=dom_1");
+    expect(owner422.actionLabel).toBe("Review Suppressions");
+
+    const member422 = formatMailSendApiError(
+      422,
+      {
+        error: "Cannot send to suppressed recipient(s): bounced@test.invalid",
+        suppressedRecipients: ["bounced@test.invalid"],
+      },
+      { isDomainOwner: false, domainId: "dom_1" }
+    );
+    expect(member422.message).toContain("ask your domain owner");
+    expect(member422.actionUrl).toBeUndefined();
+
+    expect(formatMailSendApiError(413, null).message).toContain("5 MB");
+    expect(formatMailSendApiError(413, null).message).toContain("10 MB");
     expect(formatMailSendApiError(503, { error: "Live outbound email sending is disabled in billing test mode" }).message).toContain("billing test mode");
     expect(
       formatConvexError(new Error("Unauthorized: Message not found or access denied"))
@@ -463,6 +526,15 @@ describe("Compose validation, reply/forward builders, mailbox selection & search
     expect(
       formatConvexError(new Error("Alias mailboxes cannot send email"))
     ).toContain("Forwarding alias mailboxes cannot send email");
+    expect(
+      formatConvexError(new Error("File type .exe is not allowed for security reasons"))
+    ).toContain(".exe is not allowed");
+    expect(
+      formatConvexError(new Error("Too many pending attachments (maximum 25 per mailbox)"))
+    ).toContain("Too many pending attachments");
+    expect(
+      formatConvexError(new Error("Unauthorized: Suppression not found or access denied"))
+    ).toContain("suppression entry was not found");
     expect(
       buildMailRouteHref("/mail/compose", "mb_1", { replyTo: "msg_9" })
     ).toBe("/mail/compose?mailboxId=mb_1&replyTo=msg_9");
@@ -686,5 +758,239 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
     const activePosture = buildDomainSecurityChecks(activeDomain, null);
     expect(activePosture.grade).toBe("A");
     expect(activePosture.passedCount).toBe(4);
+  });
+
+  test("MessageList (/mail/sent), MessageView (auth-scoped attachments + delivery details), and SuppressedRecipientsSection render accessible UI with zero public URLs", () => {
+    // 1. Delivery status metadata helper
+    expect(getDeliveryStatusMeta("delivered").label).toBe("Delivered");
+    expect(getDeliveryStatusMeta("bounced", "hard").isAutoSuppressed).toBe(true);
+    expect(getDeliveryStatusMeta("bounced", "soft").isAutoSuppressed).toBe(false);
+    expect(getDeliveryStatusMeta("complained").isAutoSuppressed).toBe(true);
+    expect(toSafeAttachmentDownloadPath("/api/attachments/msg_1/0")).toBe(
+      "/api/attachments/msg_1/0"
+    );
+    expect(toSafeAttachmentDownloadPath("https://public.convex.cloud/x")).toBeNull();
+
+    // 2. MessageList folder="sent" renders delivery status badges with sr-only context; inbox rows do NOT
+    const sentHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageList, {
+          folder: "sent",
+          showRecipients: true,
+          mailboxId: "mb_1",
+          messages: [
+            {
+              _id: "m_deliv",
+              from: { address: "me@acme.test" },
+              to: [{ address: "a@acme.test" }],
+              subject: "Delivered mail",
+              snippet: "Hi",
+              date: 2000,
+              isRead: true,
+              isStarred: false,
+              isSent: true,
+              deliveryStatus: "delivered",
+              labels: [],
+              attachments: [],
+            },
+            {
+              _id: "m_bounce",
+              from: { address: "me@acme.test" },
+              to: [{ address: "bad@acme.test" }],
+              subject: "Bounced mail",
+              snippet: "Hi",
+              date: 1000,
+              isRead: true,
+              isStarred: false,
+              isSent: true,
+              deliveryStatus: "bounced",
+              deliveryBounceType: "hard",
+              labels: [],
+              attachments: [],
+            },
+          ],
+        })
+      )
+    );
+    expect(sentHtml).toContain("Delivery status:");
+    expect(sentHtml).toContain("Delivered");
+    expect(sentHtml).toContain("Bounced");
+    expect(sentHtml).toContain('aria-hidden="true"');
+
+    const inboxHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageList, {
+          folder: "inbox",
+          mailboxId: "mb_1",
+          messages: [
+            {
+              _id: "m_in",
+              from: { address: "sender@partner.test" },
+              to: [{ address: "me@acme.test" }],
+              subject: "Inbound mail",
+              snippet: "Hello",
+              date: 3000,
+              isRead: false,
+              isStarred: false,
+              isSent: false,
+              labels: [],
+              attachments: [],
+            },
+          ],
+        })
+      )
+    );
+    expect(inboxHtml).not.toContain("Delivery status:");
+
+    // 3. MessageView renders auth-scoped downloadPath (no target="_blank", no sm:opacity-0, NEVER externalUrl/public CDN)
+    //    and renders sent delivery details + per-recipient list + owner security link
+    const sentWithAtts = {
+      _id: "m_sent_detail",
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      messageId: "<s1@acme.test>",
+      from: { address: "me@acme.test" },
+      to: [{ address: "bad@acme.test" }],
+      subject: "Invoice",
+      snippet: "Attached",
+      bodyText: "See attached invoice.",
+      attachments: [
+        {
+          filename: "invoice.pdf",
+          contentType: "application/pdf",
+          size: 4096,
+          downloadPath: "/api/attachments/m_sent_detail/0",
+          // Ensure even if untrusted extra fields existed they are ignored
+          externalUrl: "https://public.evil.example/leak.pdf",
+        },
+        {
+          filename: "dropper.exe",
+          contentType: "application/octet-stream",
+          size: 1024,
+          skippedReason: "disallowed_type",
+        },
+      ],
+      labels: [],
+      isRead: true,
+      isStarred: false,
+      isArchived: false,
+      isDraft: false,
+      isSent: true,
+      isSpam: false,
+      isTrashed: false,
+      deliveryStatus: "bounced",
+      deliveryBounceType: "hard",
+      deliveryUpdatedAt: 5000,
+      deliveryDetails: "550 5.1.1 user unknown",
+      recipientDeliveries: [
+        {
+          address: "bad@acme.test",
+          status: "bounced",
+          bounceType: "hard",
+          reason: "550 5.1.1 user unknown",
+          updatedAt: 5000,
+        },
+      ],
+      date: 4000,
+      receivedAt: 4000,
+    };
+    const ownerViewHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageView, {
+          message: sentWithAtts,
+          backHref: "/mail/sent",
+          canMutate: true,
+          canReply: true,
+          isDomainOwner: true,
+        })
+      )
+    );
+    expect(ownerViewHtml).toContain('href="/api/attachments/m_sent_detail/0"');
+    expect(ownerViewHtml).toContain('download="invoice.pdf"');
+    expect(ownerViewHtml).not.toContain('target="_blank"');
+    expect(ownerViewHtml).not.toContain("https://public.evil.example/leak.pdf");
+    expect(ownerViewHtml).not.toContain("sm:opacity-0");
+    expect(ownerViewHtml).toContain("Blocked file type");
+    expect(ownerViewHtml).toContain("Hard bounced");
+    expect(ownerViewHtml).toContain("550 5.1.1 user unknown");
+    expect(ownerViewHtml).toContain("/dashboard/security?domainId=dom_1");
+
+    // Non-owner member sees suppression notice WITHOUT owner-only /dashboard/security link
+    const memberViewHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(MessageView, {
+          message: sentWithAtts,
+          backHref: "/mail/sent",
+          canMutate: true,
+          canReply: true,
+          isDomainOwner: false,
+        })
+      )
+    );
+    expect(memberViewHtml).not.toContain("/dashboard/security");
+    expect(memberViewHtml).toContain("Ask the domain owner");
+
+    // 4. SuppressedRecipientsSection renders loading, empty, populated, and error states cleanly
+    const noopRemove = async () => {};
+    const loadingHtml = renderToStaticMarkup(
+      React.createElement(SuppressedRecipientsSection, {
+        domainName: "acme.test",
+        suppressions: undefined,
+        onRemoveSuppression: noopRemove,
+      })
+    );
+    expect(loadingHtml).toContain("security-suppressions-loading");
+
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(SuppressedRecipientsSection, {
+        domainName: "acme.test",
+        suppressions: [],
+        onRemoveSuppression: noopRemove,
+      })
+    );
+    expect(emptyHtml).toContain("security-suppressions-empty");
+
+    const populatedHtml = renderToStaticMarkup(
+      React.createElement(SuppressedRecipientsSection, {
+        domainName: "acme.test",
+        suppressions: [
+          {
+            _id: "sup_1",
+            domainId: "dom_1",
+            email: "hard@partner.test",
+            reason: "hard_bounce",
+            diagnostic: "550 User unknown",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          {
+            _id: "sup_2",
+            domainId: "dom_1",
+            email: "spam@partner.test",
+            reason: "complaint",
+            diagnostic: "Spam complaint",
+            createdAt: 3000,
+            updatedAt: 4000,
+          },
+        ],
+        errorMessage: "Temporary removal failure",
+        onRemoveSuppression: noopRemove,
+      })
+    );
+    expect(populatedHtml).toContain("Hard bounce");
+    expect(populatedHtml).toContain("Complaint");
+    expect(populatedHtml).toContain("550 User unknown");
+    expect(populatedHtml).toContain('aria-label="Unsuppress hard@partner.test"');
+    expect(populatedHtml).toContain('aria-label="Unsuppress spam@partner.test"');
+    expect(populatedHtml).toContain('role="alert"');
+    expect(populatedHtml).toContain("Temporary removal failure");
   });
 });

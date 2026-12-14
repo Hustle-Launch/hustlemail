@@ -23,6 +23,11 @@ import {
   Trash,
   Mail,
   MailOpen,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  ShieldAlert,
+  Send,
 } from "lucide-react";
 import { cn, formatDate, truncate, getInitials } from "@/lib/utils";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -41,8 +46,13 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useMailShortcuts } from "@/hooks/use-keyboard-shortcuts";
-import type { MailFolder, MailAddress } from "@/lib/convex-api";
-import { buildMailRouteHref } from "@/lib/mail";
+import type {
+  DeliveryBounceType,
+  DeliveryStatus,
+  MailFolder,
+  MailAddress,
+} from "@/lib/convex-api";
+import { buildMailRouteHref, getDeliveryStatusMeta } from "@/lib/mail";
 
 export interface MessageListItem {
   _id: string;
@@ -57,6 +67,9 @@ export interface MessageListItem {
   isTrashed?: boolean;
   isSent?: boolean;
   isSpam?: boolean;
+  deliveryStatus?: DeliveryStatus;
+  deliveryBounceType?: DeliveryBounceType;
+  deliveryUpdatedAt?: number;
   labels: string[];
   attachments: { filename: string }[];
 }
@@ -92,6 +105,28 @@ const labelColors: Record<string, string> = {
   important: "bg-red-500/20 text-red-300 border-red-500/40",
   updates: "bg-yellow-500/20 text-yellow-300 border-yellow-500/40",
 };
+
+function DeliveryStatusIcon({
+  status,
+  className,
+}: {
+  status: DeliveryStatus;
+  className?: string;
+}) {
+  switch (status) {
+    case "delivered":
+      return <CheckCircle2 className={className} aria-hidden="true" />;
+    case "delayed":
+      return <Clock className={className} aria-hidden="true" />;
+    case "bounced":
+      return <AlertTriangle className={className} aria-hidden="true" />;
+    case "complained":
+      return <ShieldAlert className={className} aria-hidden="true" />;
+    case "sent":
+    default:
+      return <Send className={className} aria-hidden="true" />;
+  }
+}
 
 function getRowDisplayName(
   message: MessageListItem,
@@ -336,19 +371,6 @@ export function MessageList({
                     {displayName}
                   </span>
 
-                  {message.labels.slice(0, 2).map((label) => (
-                    <Badge
-                      key={label}
-                      variant="outline"
-                      className={cn(
-                        "text-[10px] px-1.5 py-0 h-4 shrink-0",
-                        labelColors[label.toLowerCase()] || "border-border"
-                      )}
-                    >
-                      {label}
-                    </Badge>
-                  ))}
-
                   <div className="flex-1" />
 
                   {message.attachments.length > 0 && (
@@ -363,15 +385,55 @@ export function MessageList({
                   </span>
                 </div>
 
-                <div
-                  className={cn(
-                    "text-sm truncate mt-0.5",
-                    !message.isRead
-                      ? "text-foreground font-medium"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  {subjectText}
+                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                  <span
+                    className={cn(
+                      "text-sm truncate min-w-0",
+                      !message.isRead
+                        ? "text-foreground font-medium"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    {subjectText}
+                  </span>
+
+                  {isSentRow &&
+                    (() => {
+                      const deliveryMeta = getDeliveryStatusMeta(
+                        message.deliveryStatus,
+                        message.deliveryBounceType
+                      );
+                      return (
+                        <Badge
+                          variant="outline"
+                          data-testid={`delivery-badge-${deliveryMeta.status}`}
+                          className={cn(
+                            "inline-flex items-center gap-1 text-[11px] px-1.5 py-0 h-5 shrink-0 font-medium",
+                            deliveryMeta.badgeClassName
+                          )}
+                        >
+                          <DeliveryStatusIcon
+                            status={deliveryMeta.status}
+                            className="h-3 w-3 shrink-0"
+                          />
+                          <span className="sr-only">Delivery status: </span>
+                          <span>{deliveryMeta.shortLabel}</span>
+                        </Badge>
+                      );
+                    })()}
+
+                  {message.labels.slice(0, 2).map((label) => (
+                    <Badge
+                      key={label}
+                      variant="outline"
+                      className={cn(
+                        "text-[10px] px-1.5 py-0 h-4 shrink-0",
+                        labelColors[label.toLowerCase()] || "border-border"
+                      )}
+                    >
+                      {label}
+                    </Badge>
+                  ))}
                 </div>
 
                 {!isCompact && (

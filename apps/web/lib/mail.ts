@@ -12,25 +12,31 @@
 
 import type {
   AccessibleMailboxItem,
+  DeliveryBounceType,
+  DeliveryStatus,
   MailAddress,
   MessageFullItem,
   MessageSummaryItem,
 } from "@/lib/convex-api";
+import {
+  MAX_ATTACHMENT_FILENAME_CHARS,
+  MAX_OUTBOUND_ATTACHMENTS,
+  MAX_SINGLE_ATTACHMENT_BYTES,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  clampEffectiveSingleAttachmentMax,
+  validateAttachmentPolicy,
+} from "@/lib/attachments";
 import { validateEmailAddress } from "@/lib/domains";
 
 export const MAX_COMPOSE_RECIPIENTS = 50;
 export const MAX_COMPOSE_SUBJECT_CHARS = 998;
 export const MAX_COMPOSE_BODY_BYTES = 256 * 1024;
-export const MAX_COMPOSE_ATTACHMENTS = 10;
-/**
- * 3 MB raw attachment cap keeps JSON + base64 (~4 MB) + body safely under
- * Vercel's 4.5 MB Serverless Function request payload ceiling.
- */
-export const MAX_COMPOSE_ATTACHMENT_BYTES = 3 * 1024 * 1024;
-export const MAX_ATTACHMENT_FILENAME_CHARS = 255;
+export const MAX_COMPOSE_ATTACHMENTS = MAX_OUTBOUND_ATTACHMENTS;
+export const MAX_COMPOSE_SINGLE_ATTACHMENT_BYTES = MAX_SINGLE_ATTACHMENT_BYTES;
+export const MAX_COMPOSE_ATTACHMENT_BYTES = MAX_TOTAL_ATTACHMENT_BYTES;
+export { MAX_ATTACHMENT_FILENAME_CHARS };
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const UNSAFE_FILENAME_RE = /[\u0000-\u001f\u007f"\\/;]/;
 const MIME_TYPE_RE =
   /^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,64}$/i;
 
@@ -789,7 +795,8 @@ export interface ComposeAttachmentLike {
 }
 
 export function validateAttachmentFiles(
-  files: readonly ComposeAttachmentLike[]
+  files: readonly ComposeAttachmentLike[],
+  options?: { maxSingleBytes?: number }
 ): { valid: boolean; error: string | null } {
   if (files.length > MAX_COMPOSE_ATTACHMENTS) {
     return {
@@ -798,30 +805,30 @@ export function validateAttachmentFiles(
     };
   }
 
+  const effectiveSingle = clampEffectiveSingleAttachmentMax(
+    options?.maxSingleBytes
+  );
   let totalBytes = 0;
+
   for (const file of files) {
-    const cleanName = file.name.trim();
-    if (
-      !cleanName ||
-      cleanName.length > MAX_ATTACHMENT_FILENAME_CHARS ||
-      UNSAFE_FILENAME_RE.test(cleanName)
-    ) {
+    const policy = validateAttachmentPolicy({
+      filename: file.name,
+      contentType: file.type,
+      size: file.size,
+      maxSingleBytes: effectiveSingle,
+      allowZeroBytes: false,
+    });
+    if (!policy.ok) {
       return {
         valid: false,
-        error: `Attachment filename "${file.name}" contains unsupported characters.`,
+        error: `${policy.error} ("${file.name}").`,
       };
     }
-    if (!Number.isFinite(file.size) || file.size < 0) {
-      return {
-        valid: false,
-        error: `Attachment "${cleanName}" has an invalid size.`,
-      };
-    }
-    totalBytes += file.size;
+    totalBytes += policy.size;
     if (totalBytes > MAX_COMPOSE_ATTACHMENT_BYTES) {
       return {
         valid: false,
-        error: "Total attachment size cannot exceed 3 MB.",
+        error: "Total attachment size cannot exceed 10 MB.",
       };
     }
   }
@@ -1253,10 +1260,119 @@ export function filterMessageSummaries(
   });
 }
 
+export interface DeliveryStatusMeta {
+  status: DeliveryStatus;
+  label: string;
+  shortLabel: string;
+  badgeClassName: string;
+  description: string;
+  isFailure: boolean;
+  isAutoSuppressed: boolean;
+}
+
+/**
+ * Returns accessible AA-contrast badge styling & copy for outbound delivery status.
+ */
+export function getDeliveryStatusMeta(
+  status?: DeliveryStatus,
+  bounceType?: DeliveryBounceType
+): DeliveryStatusMeta {
+  switch (status) {
+    case "delivered":
+      return {
+        status: "delivered",
+        label: "Delivered",
+        shortLabel: "Delivered",
+        badgeClassName:
+          "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+        description: "Accepted by the recipient mail server.",
+        isFailure: false,
+        isAutoSuppressed: false,
+      };
+    case "delayed":
+      return {
+        status: "delayed",
+        label: "Delayed",
+        shortLabel: "Delayed",
+        badgeClassName:
+          "bg-amber-500/15 text-amber-200 border-amber-500/40",
+        description:
+          "Delivery was temporarily delayed; the relay will keep retrying automatically.",
+        isFailure: false,
+        isAutoSuppressed: false,
+      };
+    case "bounced":
+      if (bounceType === "soft") {
+        return {
+          status: "bounced",
+          label: "Soft bounced",
+          shortLabel: "Soft bounced",
+          badgeClassName:
+            "bg-amber-500/15 text-amber-200 border-amber-500/40",
+          description:
+            "Temporary delivery bounce. Recipient was not auto-suppressed.",
+          isFailure: true,
+          isAutoSuppressed: false,
+        };
+      }
+      return {
+        status: "bounced",
+        label: "Hard bounced",
+        shortLabel: "Bounced",
+        badgeClassName:
+          "bg-red-500/15 text-red-200 border-red-500/40",
+        description:
+          "Permanent bounce. Affected recipient was automatically suppressed for this domain.",
+        isFailure: true,
+        isAutoSuppressed: true,
+      };
+    case "complained":
+      return {
+        status: "complained",
+        label: "Spam complaint",
+        shortLabel: "Complained",
+        badgeClassName:
+          "bg-red-500/15 text-red-200 border-red-500/40",
+        description:
+          "Recipient reported this email as spam and was automatically suppressed for this domain.",
+        isFailure: true,
+        isAutoSuppressed: true,
+      };
+    case "sent":
+    default:
+      return {
+        status: "sent",
+        label: "Sent",
+        shortLabel: "Sent",
+        badgeClassName:
+          "bg-muted/60 text-muted-foreground border-border",
+        description: "Handed off to the outbound relay; awaiting delivery confirmation.",
+        isFailure: false,
+        isAutoSuppressed: false,
+      };
+  }
+}
+
+export interface FormattedSendApiError {
+  message: string;
+  upgradeUrl?: string;
+  actionUrl?: string;
+  actionLabel?: string;
+  suppressedRecipients?: string[];
+}
+
 export function formatMailSendApiError(
   status: number,
-  body: { error?: unknown; upgradeUrl?: unknown } | null
-): { message: string; upgradeUrl?: string } {
+  body: {
+    error?: unknown;
+    upgradeUrl?: unknown;
+    suppressedRecipients?: unknown;
+  } | null,
+  options?: {
+    isDomainOwner?: boolean;
+    domainId?: string | null;
+  }
+): FormattedSendApiError {
   const serverError =
     body && typeof body.error === "string" ? body.error.trim() : "";
 
@@ -1276,6 +1392,8 @@ export function formatMailSendApiError(
         message:
           "HustleMail Pro is required to send managed outbound email.",
         upgradeUrl: body.upgradeUrl,
+        actionUrl: body.upgradeUrl,
+        actionLabel: "Upgrade to Pro",
       };
     }
     return {
@@ -1284,10 +1402,40 @@ export function formatMailSendApiError(
         "You do not have permission to send email from this mailbox.",
     };
   }
+  if (status === 422) {
+    const suppressed = Array.isArray(body?.suppressedRecipients)
+      ? body!.suppressedRecipients
+          .filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+          .map((a) => a.trim().toLowerCase())
+      : [];
+    const listText =
+      suppressed.length > 0
+        ? suppressed.join(", ")
+        : "one or more recipients";
+    const ownerGuidance = options?.isDomainOwner
+      ? "Remove the suppressed address or manage suppressions in Security."
+      : "Remove the suppressed address or ask your domain owner to review Security suppressions.";
+    const securityUrl =
+      options?.isDomainOwner && options.domainId
+        ? `/dashboard/security?domainId=${encodeURIComponent(options.domainId)}`
+        : options?.isDomainOwner
+          ? "/dashboard/security"
+          : undefined;
+    return {
+      message: `Cannot send to suppressed recipient(s) (${listText}) due to a prior hard bounce or spam complaint. ${ownerGuidance}`,
+      suppressedRecipients: suppressed.length > 0 ? suppressed : undefined,
+      ...(securityUrl
+        ? {
+            actionUrl: securityUrl,
+            actionLabel: "Review Suppressions",
+          }
+        : {}),
+    };
+  }
   if (status === 413) {
     return {
       message:
-        "Message and attachments are too large for delivery. Reduce attachments below 3 MB total and try again.",
+        "Message and attachments are too large for delivery. Keep files under 5 MB each and 10 MB total.",
     };
   }
   if (status === 400) {

@@ -10,6 +10,7 @@ import { resolveInboundTargetsHandler } from "./lib/inbound";
 export const resolveRecipientTargets = internalQuery({
   args: {
     recipients: v.array(v.string()),
+    providerMessageId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     return await resolveInboundTargetsHandler(ctx, args);

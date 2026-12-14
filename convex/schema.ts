@@ -142,6 +142,7 @@ export default defineSchema({
         size: v.number(),
         storageId: v.optional(v.id("_storage")),
         externalUrl: v.optional(v.string()),
+        skippedReason: v.optional(v.string()),
       })
     ),
     // State
@@ -160,6 +161,54 @@ export default defineSchema({
     spfResult: v.optional(v.string()),
     dkimResult: v.optional(v.string()),
     authHeaders: v.optional(v.string()),
+    // Outbound delivery tracking (populated via signed Resend webhooks)
+    deliveryStatus: v.optional(
+      v.union(
+        v.literal("sent"),
+        v.literal("delivered"),
+        v.literal("delayed"),
+        v.literal("bounced"),
+        v.literal("complained")
+      )
+    ),
+    deliveryUpdatedAt: v.optional(v.number()),
+    deliveryBounceType: v.optional(
+      v.union(v.literal("hard"), v.literal("soft"))
+    ),
+    deliveryDetails: v.optional(v.string()),
+    recipientDeliveries: v.optional(
+      v.array(
+        v.object({
+          address: v.string(),
+          status: v.union(
+            v.literal("sent"),
+            v.literal("delivered"),
+            v.literal("delayed"),
+            v.literal("bounced"),
+            v.literal("complained")
+          ),
+          bounceType: v.optional(
+            v.union(v.literal("hard"), v.literal("soft"))
+          ),
+          reason: v.optional(v.string()),
+          updatedAt: v.number(),
+        })
+      )
+    ),
+    // Non-PII aggregate state for undisclosed/BCC recipients (never stores addresses or raw diagnostics)
+    hiddenDeliveryStatus: v.optional(
+      v.union(
+        v.literal("sent"),
+        v.literal("delivered"),
+        v.literal("delayed"),
+        v.literal("bounced"),
+        v.literal("complained")
+      )
+    ),
+    hiddenDeliveryBounceType: v.optional(
+      v.union(v.literal("hard"), v.literal("soft"))
+    ),
+    hiddenDeliveryUpdatedAt: v.optional(v.number()),
     // Timestamps
     date: v.number(), // Email Date header
     receivedAt: v.number(), // When we received it
@@ -170,7 +219,7 @@ export default defineSchema({
     .index("by_mailbox_unread", ["mailboxId", "isRead", "receivedAt"])
     .index("by_thread", ["threadId", "receivedAt"])
     .index("by_domain", ["domainId", "receivedAt"])
-    // Zero-filter mailbox-scoped composite indexes (15 total, well under 32 limit)
+    // Zero-filter mailbox-scoped composite indexes (18 total, well under 32 limit)
     .index("by_mailbox_inbox", [
       "mailboxId",
       "isArchived",
@@ -220,6 +269,7 @@ export default defineSchema({
     .index("by_mailbox_thread", ["mailboxId", "threadId", "receivedAt"])
     .index("by_mailbox_message_id", ["mailboxId", "messageId"])
     .index("by_mailbox_provider_message_id", ["mailboxId", "providerMessageId"])
+    .index("by_provider_message_id", ["providerMessageId"])
     .index("by_domain_spam", ["domainId", "isSpam", "isTrashed", "receivedAt"])
     .searchIndex("search_messages", {
       searchField: "subject",
@@ -324,4 +374,66 @@ export default defineSchema({
   })
     .index("by_domain", ["domainId", "createdAt"])
     .index("by_user", ["userId", "createdAt"]),
+
+  /** Idempotent log & early-arrival buffer for Resend outbound delivery webhooks. */
+  deliveryEvents: defineTable({
+    domainId: v.id("domains"),
+    providerMessageId: v.string(), // "sent:<resendEmailId>"
+    svixId: v.string(),
+    eventType: v.union(
+      v.literal("sent"),
+      v.literal("delivered"),
+      v.literal("delayed"),
+      v.literal("bounced"),
+      v.literal("complained")
+    ),
+    recipient: v.optional(v.string()),
+    bounceType: v.optional(v.union(v.literal("hard"), v.literal("soft"))),
+    reason: v.optional(v.string()),
+    occurredAt: v.number(),
+    applied: v.boolean(),
+    createdAt: v.number(),
+  })
+    .index("by_svix_id", ["svixId"])
+    .index("by_provider_message_id", ["providerMessageId", "occurredAt"])
+    .index("by_domain", ["domainId", "createdAt"])
+    .index("by_applied_created_at", ["applied", "createdAt"]),
+
+  /** Workspace/domain-scoped recipient suppression list (auto-populated on hard bounce & complaint). */
+  suppressions: defineTable({
+    domainId: v.id("domains"),
+    email: v.string(), // normalized lowercase email
+    reason: v.union(
+      v.literal("hard_bounce"),
+      v.literal("complaint"),
+      v.literal("manual")
+    ),
+    sourceProviderMessageId: v.optional(v.string()),
+    diagnostic: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_domain_email", ["domainId", "email"])
+    .index("by_domain_created", ["domainId", "createdAt"]),
+
+  /** Tracks Convex File Storage attachments for ownership binding, TTL expiry, and refcounted deletion. */
+  storedAttachments: defineTable({
+    domainId: v.id("domains"),
+    mailboxId: v.id("mailboxes"),
+    messageId: v.optional(v.id("messages")),
+    storageId: v.id("_storage"),
+    uploadedByClerkId: v.optional(v.string()),
+    direction: v.union(v.literal("inbound"), v.literal("outbound")),
+    filename: v.string(),
+    contentType: v.string(),
+    size: v.number(),
+    status: v.union(v.literal("pending"), v.literal("attached")),
+    createdAt: v.number(),
+    expiresAt: v.optional(v.number()),
+  })
+    .index("by_storage_id", ["storageId"])
+    .index("by_message", ["messageId"])
+    .index("by_domain", ["domainId", "createdAt"])
+    .index("by_mailbox_status", ["mailboxId", "status", "createdAt"])
+    .index("by_status_expires", ["status", "expiresAt"]),
 });

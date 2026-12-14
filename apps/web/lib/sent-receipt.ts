@@ -15,6 +15,7 @@ export interface SentReceiptAttachment {
   filename: string;
   contentType?: string;
   size: number;
+  storageId?: string;
 }
 
 export interface SentReceiptPayloadInput {
@@ -76,14 +77,28 @@ function canonicalizeRecipientList(list: string[] | undefined): string[] {
 
 function canonicalizeAttachments(
   attachments: SentReceiptAttachment[] | undefined
-): Array<{ filename: string; contentType: string; size: number }> {
+): Array<{
+  filename: string;
+  contentType: string;
+  size: number;
+  storageId?: string;
+}> {
   if (!attachments || attachments.length === 0) return [];
   return attachments.map((att) => {
     const rawMime =
       typeof att.contentType === "string"
         ? att.contentType.split(";")[0].trim().toLowerCase()
         : "";
-    return {
+    const cleanStorageId =
+      typeof att.storageId === "string" && att.storageId.trim().length > 0
+        ? att.storageId.trim()
+        : undefined;
+    const base: {
+      filename: string;
+      contentType: string;
+      size: number;
+      storageId?: string;
+    } = {
       filename: typeof att.filename === "string" ? att.filename.trim() : "",
       contentType: rawMime || "application/octet-stream",
       size:
@@ -91,6 +106,10 @@ function canonicalizeAttachments(
           ? Math.max(0, Math.floor(att.size))
           : 0,
     };
+    if (cleanStorageId) {
+      base.storageId = cleanStorageId;
+    }
+    return base;
   });
 }
 

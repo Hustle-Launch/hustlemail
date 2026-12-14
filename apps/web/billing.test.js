@@ -19,8 +19,12 @@ import {
   getServerBillingEntitlement,
   isBillingNotEnabledError,
 } from "./lib/billing-server";
-import { normalizeConvexDeploymentUrl } from "./lib/convex-url";
+import {
+  normalizeConvexDeploymentUrl,
+  normalizeConvexSiteUrl,
+} from "./lib/convex-url";
 import { createPageMetadata } from "./lib/seo";
+import { handleAttachmentDownloadGet } from "./lib/api/attachments";
 import { handleEntitlementGet } from "./lib/api/entitlement";
 import { handleSendPost } from "./lib/api/send";
 import { verifySentDeliveryReceipt } from "./lib/sent-receipt";
@@ -1774,5 +1778,343 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     const okJson = await okRes.json();
     expect(okJson.id).toBe("resend_msg_42");
     expect(typeof okJson.deliveryReceipt).toBe("string");
+  });
+
+  test("normalizeConvexSiteUrl derives .convex.site safely and rejects unsafe URLs", () => {
+    expect(
+      normalizeConvexSiteUrl("https://rare-swan-648.convex.cloud")
+    ).toBe("https://rare-swan-648.convex.site");
+    expect(
+      normalizeConvexSiteUrl(
+        "https://rare-swan-648.convex.cloud",
+        "https://custom-123.convex.site/"
+      )
+    ).toBe("https://custom-123.convex.site");
+    expect(normalizeConvexSiteUrl("https://evil.example.com")).toBeNull();
+    expect(
+      normalizeConvexSiteUrl(
+        "https://rare-swan-648.convex.cloud",
+        "https://user:pass@rare-swan-648.convex.site"
+      )
+    ).toBeNull();
+    expect(
+      normalizeConvexSiteUrl(
+        "https://rare-swan-648.convex.cloud",
+        "http://rare-swan-648.convex.site"
+      )
+    ).toBeNull();
+  });
+
+  test("POST /api/send blocks suppressed recipients (422 across to/cc/bcc), enforces storageId & inline attachment policy, and attaches HustleMail Resend tags", async () => {
+    const proAuth = async () => ({
+      userId: "user_pro",
+      has: ({ feature }) => feature === "managed_outbound",
+      getToken: async () => "jwt_convex_token",
+    });
+    const liveEnv = () => ({
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+      NEXT_PUBLIC_CONVEX_URL: "https://rare-swan-648.convex.cloud",
+      RESEND_API_KEY: "re_live_secret_key",
+      HUSTLEMAIL_DOMAIN: "mail.hustlelaunch.com",
+    });
+    const makeReq = (body) =>
+      new NextRequest("https://mail.hustlelaunch.com/api/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    // 1. Suppressed recipient in BCC blocks send with HTTP 422 before calling Resend
+    let sendCalled = false;
+    let passedRecipients = [];
+    const suppressedRes = await handleSendPost(
+      makeReq({
+        mailboxId: "mb_1",
+        to: ["ok@workspace.test"],
+        cc: ["cc@workspace.test"],
+        bcc: ["suppressed@workspace.test"],
+        subject: "Test",
+        text: "Hello",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async ({ recipients }) => {
+          passedRecipients = recipients;
+          return {
+            allowed: true,
+            role: "owner",
+            address: "support@workspace.test",
+            type: "shared",
+            domainId: "dom_ws_1",
+            maxAttachmentSize: 5 * 1024 * 1024,
+            suppressedRecipients: ["suppressed@workspace.test"],
+          };
+        },
+        sendEmail: async () => {
+          sendCalled = true;
+          return { data: { id: "should_not_send" }, error: null };
+        },
+      }
+    );
+    expect(passedRecipients).toEqual([
+      "ok@workspace.test",
+      "cc@workspace.test",
+      "suppressed@workspace.test",
+    ]);
+    expect(suppressedRes.status).toBe(422);
+    expect(suppressedRes.headers.get("cache-control")).toBe("no-store, private");
+    expect(sendCalled).toBe(false);
+    expect(await suppressedRes.json()).toMatchObject({
+      suppressedRecipients: ["suppressed@workspace.test"],
+    });
+
+    // 2. Rejects duplicate storageId, disallowed inline .exe / .svg / 0-byte / active HTML payload
+    for (const badAttPayload of [
+      {
+        mailboxId: "mb_1",
+        to: "ok@workspace.test",
+        subject: "Dup",
+        text: "Hi",
+        attachments: [{ storageId: "st_1" }, { storageId: "st_1" }],
+      },
+      {
+        mailboxId: "mb_1",
+        to: "ok@workspace.test",
+        subject: "Exe",
+        text: "Hi",
+        attachments: [
+          { filename: "run.exe", content: Buffer.from("abc").toString("base64"), contentType: "application/octet-stream" },
+        ],
+      },
+      {
+        mailboxId: "mb_1",
+        to: "ok@workspace.test",
+        subject: "Zero",
+        text: "Hi",
+        attachments: [
+          { filename: "empty.pdf", content: "", contentType: "application/pdf" },
+        ],
+      },
+      {
+        mailboxId: "mb_1",
+        to: "ok@workspace.test",
+        subject: "Disguised HTML",
+        text: "Hi",
+        attachments: [
+          {
+            filename: "notes.txt",
+            content: Buffer.from("<!DOCTYPE html><script>alert(1)</script>").toString("base64"),
+            contentType: "text/plain",
+          },
+        ],
+      },
+      {
+        mailboxId: "mb_1",
+        to: "ok@workspace.test",
+        subject: "CRLF MIME",
+        text: "Hi",
+        attachments: [
+          {
+            filename: "doc.pdf",
+            content: Buffer.from("%PDF-1.7").toString("base64"),
+            contentType: "application/pdf;\r\nX-Injected: 1",
+          },
+        ],
+      },
+    ]) {
+      const badRes = await handleSendPost(makeReq(badAttPayload), {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "support@workspace.test",
+          type: "shared",
+          domainId: "dom_ws_1",
+          maxAttachmentSize: 5 * 1024 * 1024,
+          suppressedRecipients: [],
+        }),
+      });
+      expect(badRes.status).toBe(400);
+    }
+
+    // 3. Stored attachment ({ storageId }) flow: fetches authoritative bytes, binds storageId in HMAC deliveryReceipt, sends HustleMail tags
+    let capturedPayload = null;
+    const storedOkRes = await handleSendPost(
+      makeReq({
+        mailboxId: "mb_1",
+        to: ["ok@workspace.test"],
+        subject: "Stored file",
+        text: "See attached",
+        attachments: [{ storageId: "st_pending_42" }],
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "support@workspace.test",
+          type: "shared",
+          domainId: "dom_ws_1",
+          maxAttachmentSize: 5 * 1024 * 1024,
+          suppressedRecipients: [],
+        }),
+        fetchPendingAttachment: async ({ mailboxId, storageId }) => {
+          expect(mailboxId).toBe("mb_1");
+          expect(storageId).toBe("st_pending_42");
+          return {
+            ok: true,
+            attachment: {
+              storageId: "st_pending_42",
+              filename: "contract.pdf",
+              contentType: "application/pdf",
+              content: Buffer.from("%PDF-1.7 test"),
+            },
+          };
+        },
+        sendEmail: async (_apiKey, payload) => {
+          capturedPayload = payload;
+          return { data: { id: "resend_stored_1" }, error: null };
+        },
+      }
+    );
+    expect(storedOkRes.status).toBe(200);
+    expect(capturedPayload.tags).toEqual([
+      { name: "app", value: "hustlemail" },
+      { name: "domain_id", value: "dom_ws_1" },
+    ]);
+    expect(capturedPayload.attachments[0].filename).toBe("contract.pdf");
+    const storedJson = await storedOkRes.json();
+    expect(storedJson.attachments).toEqual([
+      {
+        filename: "contract.pdf",
+        contentType: "application/pdf",
+        size: 13,
+        storageId: "st_pending_42",
+      },
+    ]);
+    const verified = await verifySentDeliveryReceipt({
+      secret: "re_live_secret_key",
+      receipt: storedJson.deliveryReceipt,
+      payload: {
+        userId: "user_pro",
+        mailboxId: "mb_1",
+        providerMessageId: "resend_stored_1",
+        to: ["ok@workspace.test"],
+        subject: "Stored file",
+        bodyText: "See attached",
+        attachments: [
+          {
+            filename: "contract.pdf",
+            contentType: "application/pdf",
+            size: 13,
+            storageId: "st_pending_42",
+          },
+        ],
+      },
+    });
+    expect(verified.ok).toBe(true);
+  });
+
+  test("GET /api/attachments/[messageId]/[index] enforces Clerk auth, param validation, .convex.site Bearer forwarding, streaming, and hardened download headers", async () => {
+    const makeGetReq = (path) =>
+      new NextRequest(`https://mail.hustlelaunch.com${path}`, { method: "GET" });
+    const env = () => ({
+      NEXT_PUBLIC_CONVEX_URL: "https://rare-swan-648.convex.cloud",
+    });
+
+    // 1. Unauthenticated -> 401 with private no-store
+    const unauthRes = await handleAttachmentDownloadGet(
+      makeGetReq("/api/attachments/msg_1/0"),
+      { messageId: "msg_1", index: "0" },
+      {
+        getAuth: async () => ({ userId: null }),
+        getEnv: env,
+      }
+    );
+    expect(unauthRes.status).toBe(401);
+    expect(unauthRes.headers.get("cache-control")).toBe("private, no-store");
+    expect(unauthRes.headers.get("vary")).toBe("Cookie, Authorization");
+
+    // 2. Invalid index or messageId -> 400 (never calls upstream)
+    const authed = async () => ({
+      userId: "user_1",
+      getToken: async () => "convex_jwt_abc",
+    });
+    for (const bad of [
+      { messageId: "../etc", index: "0" },
+      { messageId: "msg_1", index: "-1" },
+      { messageId: "msg_1", index: "abc" },
+      { messageId: "msg_1", index: "50" },
+    ]) {
+      const badRes = await handleAttachmentDownloadGet(
+        makeGetReq("/api/attachments/bad/0"),
+        bad,
+        {
+          getAuth: authed,
+          getEnv: env,
+          fetchImpl: async () => {
+            throw new Error("Should not fetch upstream on invalid params");
+          },
+        }
+      );
+      expect(badRes.status).toBe(400);
+    }
+
+    // 3. Upstream 404 (unauthorized/missing) -> 404
+    const notFoundRes = await handleAttachmentDownloadGet(
+      makeGetReq("/api/attachments/msg_other/0"),
+      { messageId: "msg_other", index: "0" },
+      {
+        getAuth: authed,
+        getEnv: env,
+        fetchImpl: async () => new Response(null, { status: 404 }),
+      }
+    );
+    expect(notFoundRes.status).toBe(404);
+
+    // 4. Authorized 200 streams body directly with hardened headers & forces octet-stream on unsafe MIME
+    let capturedUrl = "";
+    let capturedInit = null;
+    const okRes = await handleAttachmentDownloadGet(
+      makeGetReq("/api/attachments/msg_1/0"),
+      { messageId: "msg_1", index: "0" },
+      {
+        getAuth: authed,
+        getEnv: env,
+        fetchImpl: async (url, init) => {
+          capturedUrl = String(url);
+          capturedInit = init;
+          return new Response("PDF_BYTES", {
+            status: 200,
+            headers: {
+              "content-type": "text/html",
+              "content-disposition":
+                "attachment; filename=\"evil_.pdf\"; filename*=UTF-8''evil%E2%80%AE.pdf",
+              "content-length": "9",
+            },
+          });
+        },
+      }
+    );
+    expect(okRes.status).toBe(200);
+    expect(capturedUrl).toBe(
+      "https://rare-swan-648.convex.site/attachments/download?messageId=msg_1&index=0"
+    );
+    expect(capturedInit.headers.Authorization).toBe("Bearer convex_jwt_abc");
+    expect(capturedInit.redirect).toBe("error");
+    expect(okRes.headers.get("content-type")).toBe("application/octet-stream");
+    expect(okRes.headers.get("content-disposition")).toContain("attachment;");
+    expect(okRes.headers.get("content-disposition")).not.toContain("\u202e");
+    expect(okRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(okRes.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; sandbox"
+    );
+    expect(okRes.headers.get("cache-control")).toBe("private, no-store");
+    expect(okRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(okRes.headers.get("vary")).toBe("Cookie, Authorization");
+    expect(await okRes.text()).toBe("PDF_BYTES");
   });
 });

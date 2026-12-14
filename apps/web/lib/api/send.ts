@@ -4,17 +4,31 @@
  *   1. Clerk auth (401)
  *   2. Feature entitlement `managed_outbound` (403)
  *   3. JSON parse + mandatory `mailboxId` + recipient/subject/body/header/attachment validation (400) + locked server `from`
- *   4. Server-side Convex mailbox RBAC (`owner`/`member`, non-alias, `active` verified domain) + locked `replyTo` (403/503)
+ *   4. Server-side Convex mailbox RBAC (`owner`/`member`, non-alias, `active` verified domain) +
+ *      workspace suppression check (422 before Resend) + locked `replyTo` (403/503)
  *   5. Billing test-mode live-relay guard (503 unless ALLOW_TEST_BILLING_SEND=true)
  *   6. RESEND_API_KEY + receipt signing secret availability (503)
- *   7. Resend send (with validated `In-Reply-To`/`References` headers) + short-lived HMAC-SHA256 `deliveryReceipt`
+ *   7. Resolve authorized Convex File Storage pending attachments (`{ storageId }`, bounded concurrency,
+ *      active-content sniff, clamped single/total caps) + Resend send (with validated `In-Reply-To`/
+ *      `References` headers and server-derived `tags`) + short-lived HMAC-SHA256 `deliveryReceipt`
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { ConvexHttpClient } from "convex/browser";
 import { Resend } from "resend";
-import { normalizeConvexDeploymentUrl } from "@/lib/convex-url";
+import {
+  MAX_OUTBOUND_ATTACHMENTS,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  clampEffectiveSingleAttachmentMax,
+  hasDisallowedActiveContentSignature,
+  readBoundedChunks,
+  validateAttachmentPolicy,
+} from "@/lib/attachments";
+import {
+  normalizeConvexDeploymentUrl,
+  normalizeConvexSiteUrl,
+} from "@/lib/convex-url";
 import {
   queriesGetWritableMailboxForSendRef,
   type WritableMailboxForSendResult,
@@ -27,24 +41,22 @@ import {
 const EMAIL_RE =
   /^[^\s@<>()[\]\\,;:"\u0000-\u001f\u007f]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const UNSAFE_FILENAME_RE = /[\u0000-\u001f\u007f"\\/;]/;
-const MIME_TYPE_RE =
-  /^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,64}$/i;
 const HEADER_MESSAGE_ID_RE = /^[\x21-\x7e]{1,998}$/;
 const PROVIDER_MSG_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+const STORAGE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const RESEND_TAG_VAL_RE = /^[a-zA-Z0-9_-]{1,256}$/;
 const BASE64_BODY_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const MAX_EMAIL_CHARS = 254;
-const MAX_FILENAME_CHARS = 255;
 const MAX_TOTAL_RECIPIENTS = 50;
 const MAX_SUBJECT_CHARS = 998;
 const MAX_BODY_BYTES = 256 * 1024;
-const MAX_ATTACHMENTS = 10;
-const MAX_TOTAL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BASE64_CHARS =
-  Math.ceil((MAX_TOTAL_ATTACHMENT_BYTES * 4) / 3) + MAX_ATTACHMENTS * 4;
+  Math.ceil((MAX_TOTAL_ATTACHMENT_BYTES * 4) / 3) + MAX_OUTBOUND_ATTACHMENTS * 4;
 const MAX_REFERENCES_COUNT = 20;
 const MAX_REFERENCES_HEADER_CHARS = 4096;
+const PENDING_ATTACHMENT_FETCH_TIMEOUT_MS = 8000;
+const PENDING_ATTACHMENT_CONCURRENCY = 2;
 
 const PRIVATE_HEADERS = {
   "Cache-Control": "no-store, private",
@@ -58,9 +70,17 @@ export interface SendAuthContext {
 }
 
 export interface SendAttachmentInput {
-  filename: string;
-  content: string;
+  filename?: string;
+  content?: string;
   contentType?: string;
+  storageId?: string;
+}
+
+export interface ResolvedStoredAttachment {
+  storageId: string;
+  filename: string;
+  contentType: string;
+  content: Buffer;
 }
 
 export interface SendPayload {
@@ -73,6 +93,7 @@ export interface SendPayload {
   html?: string;
   replyTo?: string;
   headers?: Record<string, string>;
+  tags?: Array<{ name: string; value: string }>;
   attachments?: Array<{
     filename: string;
     content: Buffer;
@@ -88,11 +109,24 @@ export interface SendHandlerDeps {
     mailboxId: string;
     userId: string;
     token: string | null;
+    recipients: string[];
   }) => Promise<WritableMailboxForSendResult | null>;
+  fetchPendingAttachment?: (args: {
+    mailboxId: string;
+    storageId: string;
+    token: string | null;
+    maxSingleBytes: number;
+  }) => Promise<
+    | { ok: true; attachment: ResolvedStoredAttachment }
+    | { ok: false; status: 400 | 404 | 502 | 503; error: string }
+  >;
   sendEmail?: (
     apiKey: string,
     payload: SendPayload
-  ) => Promise<{ data?: { id?: string } | null; error?: { message?: string } | null }>;
+  ) => Promise<{
+    data?: { id?: string } | null;
+    error?: { message?: string } | null;
+  }>;
 }
 
 function normalizeEmailList(input: unknown): string[] | null {
@@ -114,7 +148,12 @@ function normalizeEmailList(input: unknown): string[] | null {
     }
     const atIdx = normalized.indexOf("@");
     const local = atIdx > 0 ? normalized.slice(0, atIdx) : "";
-    if (!local || local.startsWith(".") || local.endsWith(".") || local.includes("..")) {
+    if (
+      !local ||
+      local.startsWith(".") ||
+      local.endsWith(".") ||
+      local.includes("..")
+    ) {
       return null;
     }
     if (!seen.has(normalized)) {
@@ -126,7 +165,7 @@ function normalizeEmailList(input: unknown): string[] | null {
 }
 
 function isValidStrictBase64(raw: string): boolean {
-  if (raw.length === 0) return true;
+  if (raw.length === 0) return false; // 0-byte empty attachments are disallowed
   if (raw.length % 4 !== 0) return false;
   if (!BASE64_BODY_RE.test(raw)) return false;
   const firstPad = raw.indexOf("=");
@@ -142,7 +181,120 @@ function isClerkTestMode(env: Record<string, string | undefined>): boolean {
 
 async function defaultSendEmail(apiKey: string, payload: SendPayload) {
   const resend = new Resend(apiKey);
-  return await resend.emails.send(payload as Parameters<Resend["emails"]["send"]>[0]);
+  return await resend.emails.send(
+    payload as Parameters<Resend["emails"]["send"]>[0]
+  );
+}
+
+async function defaultFetchPendingAttachment(params: {
+  siteUrl: string;
+  mailboxId: string;
+  storageId: string;
+  token: string;
+  maxSingleBytes: number;
+}): Promise<
+  | { ok: true; attachment: ResolvedStoredAttachment }
+  | { ok: false; status: 400 | 404 | 502 | 503; error: string }
+> {
+  const url = `${params.siteUrl}/attachments/pending?mailboxId=${encodeURIComponent(params.mailboxId)}&storageId=${encodeURIComponent(params.storageId)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    PENDING_ATTACHMENT_FETCH_TIMEOUT_MS
+  );
+
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+      },
+      redirect: "error",
+      signal: controller.signal,
+    });
+
+    if (res.status === 404 || res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        status: 404,
+        error: "One or more uploaded attachments are missing or expired",
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: 502,
+        error: "Failed to load uploaded attachment from storage",
+      };
+    }
+
+    const rawFilenameHeader = res.headers.get("x-attachment-filename");
+    let filename = "attachment";
+    if (rawFilenameHeader) {
+      try {
+        filename = decodeURIComponent(rawFilenameHeader);
+      } catch {
+        filename = rawFilenameHeader;
+      }
+    }
+    const contentType =
+      res.headers.get("x-attachment-content-type") ??
+      res.headers.get("content-type") ??
+      "application/octet-stream";
+
+    const bounded = await readBoundedChunks(res, params.maxSingleBytes);
+    if (!bounded.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Attachment exceeds per-file size limit",
+      };
+    }
+    if (bounded.totalBytes <= 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Empty attachments are not allowed",
+      };
+    }
+
+    const buffer = Buffer.concat(bounded.chunks.map((c) => Buffer.from(c)));
+    const policy = validateAttachmentPolicy({
+      filename,
+      contentType,
+      size: buffer.byteLength,
+      maxSingleBytes: params.maxSingleBytes,
+      allowZeroBytes: false,
+    });
+    if (!policy.ok) {
+      return { ok: false, status: 400, error: policy.error };
+    }
+    if (hasDisallowedActiveContentSignature(buffer)) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Attachment file content is not allowed for security reasons",
+      };
+    }
+
+    return {
+      ok: true,
+      attachment: {
+        storageId: params.storageId,
+        filename: policy.filename,
+        contentType: policy.contentType,
+        content: buffer,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      error: "Failed to load uploaded attachment from storage",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function handleSendPost(
@@ -199,7 +351,6 @@ export async function handleSendPost(
     );
   }
 
-  // Require an explicit mailboxId so every send passes server-side Convex mailbox RBAC
   if (
     typeof body.mailboxId !== "string" ||
     body.mailboxId.trim().length === 0 ||
@@ -231,8 +382,11 @@ export async function handleSendPost(
     );
   }
 
-  // Never allow unverified client-supplied replyTo overrides (prevents cross-tenant spoofing).
-  if (body.replyTo !== undefined && body.replyTo !== null && body.replyTo !== "") {
+  if (
+    body.replyTo !== undefined &&
+    body.replyTo !== null &&
+    body.replyTo !== ""
+  ) {
     return NextResponse.json(
       { error: "replyTo is derived from the selected mailbox" },
       { status: 400, headers: PRIVATE_HEADERS }
@@ -262,7 +416,8 @@ export async function handleSendPost(
   }
 
   const bodyBytes =
-    Buffer.byteLength(text ?? "", "utf8") + Buffer.byteLength(html ?? "", "utf8");
+    Buffer.byteLength(text ?? "", "utf8") +
+    Buffer.byteLength(html ?? "", "utf8");
   if (bodyBytes > MAX_BODY_BYTES) {
     return NextResponse.json(
       { error: "Message body exceeds 256 KB limit" },
@@ -270,9 +425,12 @@ export async function handleSendPost(
     );
   }
 
-  // Optional RFC 5322 threading headers (`In-Reply-To`, `References`)
   let cleanInReplyTo: string | undefined;
-  if (body.inReplyTo !== undefined && body.inReplyTo !== null && body.inReplyTo !== "") {
+  if (
+    body.inReplyTo !== undefined &&
+    body.inReplyTo !== null &&
+    body.inReplyTo !== ""
+  ) {
     if (typeof body.inReplyTo !== "string") {
       return NextResponse.json(
         { error: "Invalid inReplyTo header" },
@@ -291,7 +449,10 @@ export async function handleSendPost(
 
   let cleanReferences: string[] | undefined;
   if (body.references !== undefined && body.references !== null) {
-    if (!Array.isArray(body.references) || body.references.length > MAX_REFERENCES_COUNT) {
+    if (
+      !Array.isArray(body.references) ||
+      body.references.length > MAX_REFERENCES_COUNT
+    ) {
       return NextResponse.json(
         { error: "Invalid references header" },
         { status: 400, headers: PRIVATE_HEADERS }
@@ -330,12 +491,16 @@ export async function handleSendPost(
     }
   }
 
-  let parsedAttachments: SendPayload["attachments"];
-  const receiptAttachments: Array<{
+  // Pre-validate attachment array shape (supports Convex `{ storageId }` and strict inline base64)
+  type PendingStorageRefItem = { kind: "storage"; storageId: string };
+  type InlineParsedItem = {
+    kind: "inline";
     filename: string;
     contentType: string;
-    size: number;
-  }> = [];
+    content: Buffer;
+  };
+  const attachmentItems: Array<PendingStorageRefItem | InlineParsedItem> = [];
+  const seenStorageIds = new Set<string>();
 
   if (body.attachments !== undefined) {
     if (!Array.isArray(body.attachments)) {
@@ -344,24 +509,50 @@ export async function handleSendPost(
         { status: 400, headers: PRIVATE_HEADERS }
       );
     }
-    if (body.attachments.length > MAX_ATTACHMENTS) {
+    if (body.attachments.length > MAX_OUTBOUND_ATTACHMENTS) {
       return NextResponse.json(
-        { error: `Maximum ${MAX_ATTACHMENTS} attachments allowed` },
+        { error: `Maximum ${MAX_OUTBOUND_ATTACHMENTS} attachments allowed` },
         { status: 400, headers: PRIVATE_HEADERS }
       );
     }
 
     let totalBase64Chars = 0;
-    let totalAttachmentBytes = 0;
-    parsedAttachments = [];
+    let totalInlineBytes = 0;
+
     for (const rawAtt of body.attachments) {
+      if (!rawAtt || typeof rawAtt !== "object" || Array.isArray(rawAtt)) {
+        return NextResponse.json(
+          { error: "Invalid attachment item" },
+          { status: 400, headers: PRIVATE_HEADERS }
+        );
+      }
       const att = rawAtt as Partial<SendAttachmentInput>;
+
+      if (att.storageId !== undefined) {
+        if (
+          typeof att.storageId !== "string" ||
+          !STORAGE_ID_RE.test(att.storageId.trim())
+        ) {
+          return NextResponse.json(
+            { error: "Invalid attachment storageId" },
+            { status: 400, headers: PRIVATE_HEADERS }
+          );
+        }
+        const cleanSid = att.storageId.trim();
+        if (seenStorageIds.has(cleanSid)) {
+          return NextResponse.json(
+            { error: "Duplicate attachment storageId" },
+            { status: 400, headers: PRIVATE_HEADERS }
+          );
+        }
+        seenStorageIds.add(cleanSid);
+        attachmentItems.push({ kind: "storage", storageId: cleanSid });
+        continue;
+      }
+
+      // Legacy inline base64 path: enforce the EXACT same strict MIME/extension/>0-byte/cap policy
       if (
-        !att ||
         typeof att.filename !== "string" ||
-        att.filename.trim().length === 0 ||
-        att.filename.trim().length > MAX_FILENAME_CHARS ||
-        UNSAFE_FILENAME_RE.test(att.filename) ||
         typeof att.content !== "string"
       ) {
         return NextResponse.json(
@@ -369,58 +560,66 @@ export async function handleSendPost(
           { status: 400, headers: PRIVATE_HEADERS }
         );
       }
-
       const rawBase64 = att.content.trim();
       totalBase64Chars += rawBase64.length;
-      if (totalBase64Chars > MAX_TOTAL_BASE64_CHARS || !isValidStrictBase64(rawBase64)) {
+      if (
+        totalBase64Chars > MAX_TOTAL_BASE64_CHARS ||
+        !isValidStrictBase64(rawBase64)
+      ) {
         return NextResponse.json(
           { error: "Invalid or oversized attachment encoding" },
           { status: 400, headers: PRIVATE_HEADERS }
         );
       }
 
-      let canonicalContentType = "application/octet-stream";
-      if (att.contentType !== undefined && att.contentType !== "") {
-        if (typeof att.contentType !== "string") {
-          return NextResponse.json(
-            { error: "Invalid attachment contentType" },
-            { status: 400, headers: PRIVATE_HEADERS }
-          );
-        }
-        const cleanedMime = att.contentType.split(";")[0].trim().toLowerCase();
-        if (!MIME_TYPE_RE.test(cleanedMime)) {
-          return NextResponse.json(
-            { error: "Invalid attachment contentType" },
-            { status: 400, headers: PRIVATE_HEADERS }
-          );
-        }
-        canonicalContentType = cleanedMime;
+      if (
+        att.contentType !== undefined &&
+        att.contentType !== "" &&
+        typeof att.contentType !== "string"
+      ) {
+        return NextResponse.json(
+          { error: "Invalid attachment contentType" },
+          { status: 400, headers: PRIVATE_HEADERS }
+        );
       }
 
       const decoded = Buffer.from(rawBase64, "base64");
-      totalAttachmentBytes += decoded.byteLength;
-      if (totalAttachmentBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+      const policy = validateAttachmentPolicy({
+        filename: att.filename,
+        contentType: att.contentType,
+        size: decoded.byteLength,
+        allowZeroBytes: false,
+      });
+      if (!policy.ok) {
+        return NextResponse.json(
+          { error: policy.error },
+          { status: 400, headers: PRIVATE_HEADERS }
+        );
+      }
+      if (hasDisallowedActiveContentSignature(decoded)) {
+        return NextResponse.json(
+          { error: "Attachment file content is not allowed for security reasons" },
+          { status: 400, headers: PRIVATE_HEADERS }
+        );
+      }
+
+      totalInlineBytes += decoded.byteLength;
+      if (totalInlineBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
         return NextResponse.json(
           { error: "Total attachment size exceeds 10 MB limit" },
           { status: 400, headers: PRIVATE_HEADERS }
         );
       }
 
-      const cleanFilename = att.filename.trim();
-      parsedAttachments.push({
-        filename: cleanFilename,
+      attachmentItems.push({
+        kind: "inline",
+        filename: policy.filename,
+        contentType: policy.contentType,
         content: decoded,
-        contentType: canonicalContentType,
-      });
-      receiptAttachments.push({
-        filename: cleanFilename,
-        contentType: canonicalContentType,
-        size: decoded.byteLength,
       });
     }
   }
 
-  // Reject client attempts to spoof an arbitrary `from` address on the shared Resend key
   if (body.from !== undefined && body.from !== null && body.from !== "") {
     return NextResponse.json(
       { error: "Custom sender addresses require verified domain configuration" },
@@ -428,8 +627,7 @@ export async function handleSendPost(
     );
   }
 
-  // 4. Enforce server-side Convex mailbox RBAC (`owner`/`member`, non-alias, `active` domain)
-  // and lock `replyTo` strictly to the authorized mailbox address.
+  // 4. Server-side Convex mailbox RBAC + workspace suppression check in a SINGLE Convex query
   let token: string | null = null;
   if (getToken) {
     try {
@@ -439,15 +637,19 @@ export async function handleSendPost(
     }
   }
 
+  const allRecipients = Array.from(new Set([...to, ...cc, ...bcc]));
+
   const resolveMailboxFn =
     deps.resolveAuthorizedMailbox ??
     (async ({
       mailboxId: targetId,
       token: convexToken,
+      recipients: recipientList,
     }: {
       mailboxId: string;
       userId: string;
       token: string | null;
+      recipients: string[];
     }): Promise<WritableMailboxForSendResult | null> => {
       const convexUrl = normalizeConvexDeploymentUrl(
         env.NEXT_PUBLIC_CONVEX_URL
@@ -457,12 +659,18 @@ export async function handleSendPost(
       client.setAuth(convexToken);
       return await client.query(queriesGetWritableMailboxForSendRef, {
         mailboxId: targetId,
+        recipients: recipientList,
       });
     });
 
   let authz: WritableMailboxForSendResult | null;
   try {
-    authz = await resolveMailboxFn({ mailboxId, userId, token });
+    authz = await resolveMailboxFn({
+      mailboxId,
+      userId,
+      token,
+      recipients: allRecipients,
+    });
   } catch {
     return NextResponse.json(
       { error: "Mailbox authorization service unavailable" },
@@ -500,9 +708,41 @@ export async function handleSendPost(
     );
   }
 
-  const replyTo = authz.address;
+  // Fail closed with HTTP 422 if any recipient in To/Cc/Bcc is suppressed for this workspace
+  const suppressedRecipients = Array.isArray(authz.suppressedRecipients)
+    ? authz.suppressedRecipients.filter(
+        (addr): addr is string => typeof addr === "string" && addr.trim().length > 0
+      )
+    : [];
+  if (suppressedRecipients.length > 0) {
+    return NextResponse.json(
+      {
+        error: `Cannot send to suppressed recipient(s): ${suppressedRecipients.join(", ")}`,
+        suppressedRecipients,
+      },
+      { status: 422, headers: PRIVATE_HEADERS }
+    );
+  }
 
-  // 5. Prevent live Resend relay abuse when Clerk billing runs on test keys (4242 test card)
+  const replyTo = authz.address;
+  const effectiveMaxSingleBytes = clampEffectiveSingleAttachmentMax(
+    authz.maxAttachmentSize
+  );
+
+  // Enforce domain-clamped per-file cap on inline attachments too
+  for (const item of attachmentItems) {
+    if (
+      item.kind === "inline" &&
+      item.content.byteLength > effectiveMaxSingleBytes
+    ) {
+      return NextResponse.json(
+        { error: "Attachment exceeds per-file size limit" },
+        { status: 400, headers: PRIVATE_HEADERS }
+      );
+    }
+  }
+
+  // 5. Prevent live Resend relay abuse when Clerk billing runs on test keys
   if (isClerkTestMode(env) && env.ALLOW_TEST_BILLING_SEND !== "true") {
     return NextResponse.json(
       { error: "Live outbound email sending is disabled in billing test mode" },
@@ -520,8 +760,141 @@ export async function handleSendPost(
     );
   }
 
-  // 7. Lock `from` to server-configured sender domain, forward validated threading headers,
-  // send via Resend, and mint a short-lived HMAC-SHA256 delivery receipt for Sent persistence.
+  // 7. Hydrate Convex File Storage pending attachments with bounded concurrency (2)
+  const storageItems = attachmentItems.filter(
+    (item): item is PendingStorageRefItem => item.kind === "storage"
+  );
+  const resolvedByStorageId = new Map<string, ResolvedStoredAttachment>();
+
+  if (storageItems.length > 0) {
+    let fetchPendingFn = deps.fetchPendingAttachment;
+    if (!fetchPendingFn) {
+      const siteUrl = normalizeConvexSiteUrl(
+        env.NEXT_PUBLIC_CONVEX_URL,
+        env.CONVEX_SITE_URL
+      );
+      if (!siteUrl || !token) {
+        return NextResponse.json(
+          { error: "Attachment storage service unavailable" },
+          { status: 503, headers: PRIVATE_HEADERS }
+        );
+      }
+      const convexToken = token;
+      fetchPendingFn = ({ mailboxId: mbId, storageId: sid, maxSingleBytes }) =>
+        defaultFetchPendingAttachment({
+          siteUrl,
+          mailboxId: mbId,
+          storageId: sid,
+          token: convexToken,
+          maxSingleBytes,
+        });
+    }
+
+    let cursor = 0;
+    let firstFailure: { status: 400 | 404 | 502 | 503; error: string } | null =
+      null;
+
+    const worker = async () => {
+      while (cursor < storageItems.length && !firstFailure) {
+        const current = storageItems[cursor++];
+        const res = await fetchPendingFn!({
+          mailboxId,
+          storageId: current.storageId,
+          token,
+          maxSingleBytes: effectiveMaxSingleBytes,
+        });
+        if (!res.ok) {
+          if (!firstFailure) {
+            firstFailure = { status: res.status, error: res.error };
+          }
+          return;
+        }
+        resolvedByStorageId.set(current.storageId, res.attachment);
+      }
+    };
+
+    const workers = Array.from(
+      { length: Math.min(PENDING_ATTACHMENT_CONCURRENCY, storageItems.length) },
+      () => worker()
+    );
+    await Promise.all(workers);
+
+    if (firstFailure) {
+      const failure = firstFailure as {
+        status: 400 | 404 | 502 | 503;
+        error: string;
+      };
+      return NextResponse.json(
+        { error: failure.error },
+        { status: failure.status, headers: PRIVATE_HEADERS }
+      );
+    }
+  }
+
+  // Assemble final Resend attachments + receipt metadata preserving original order & checking combined 10 MB cap
+  let parsedAttachments: SendPayload["attachments"];
+  const receiptAttachments: Array<{
+    filename: string;
+    contentType: string;
+    size: number;
+    storageId?: string;
+  }> = [];
+
+  if (attachmentItems.length > 0) {
+    parsedAttachments = [];
+    let combinedBytes = 0;
+
+    for (const item of attachmentItems) {
+      if (item.kind === "storage") {
+        const resolved = resolvedByStorageId.get(item.storageId);
+        if (!resolved) {
+          return NextResponse.json(
+            { error: "Failed to load uploaded attachment from storage" },
+            { status: 502, headers: PRIVATE_HEADERS }
+          );
+        }
+        combinedBytes += resolved.content.byteLength;
+        if (combinedBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+          return NextResponse.json(
+            { error: "Total attachment size exceeds 10 MB limit" },
+            { status: 400, headers: PRIVATE_HEADERS }
+          );
+        }
+        parsedAttachments.push({
+          filename: resolved.filename,
+          content: resolved.content,
+          contentType: resolved.contentType,
+        });
+        receiptAttachments.push({
+          filename: resolved.filename,
+          contentType: resolved.contentType,
+          size: resolved.content.byteLength,
+          storageId: resolved.storageId,
+        });
+      } else {
+        combinedBytes += item.content.byteLength;
+        if (combinedBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+          return NextResponse.json(
+            { error: "Total attachment size exceeds 10 MB limit" },
+            { status: 400, headers: PRIVATE_HEADERS }
+          );
+        }
+        parsedAttachments.push({
+          filename: item.filename,
+          content: item.content,
+          contentType: item.contentType,
+        });
+        receiptAttachments.push({
+          filename: item.filename,
+          contentType: item.contentType,
+          size: item.content.byteLength,
+        });
+      }
+    }
+  }
+
+  // 8. Lock `from` to server-configured sender domain, attach HustleMail Resend tags,
+  // forward validated threading headers, send via Resend, and mint HMAC deliveryReceipt.
   const senderDomain =
     env.HUSTLEMAIL_DOMAIN?.trim() ||
     env.hustlemail_DOMAIN?.trim() ||
@@ -538,6 +911,16 @@ export async function handleSendPost(
     outboundHeaders["References"] = cleanInReplyTo;
   }
 
+  const outboundTags: Array<{ name: string; value: string }> = [
+    { name: "app", value: "hustlemail" },
+  ];
+  if (
+    typeof authz.domainId === "string" &&
+    RESEND_TAG_VAL_RE.test(authz.domainId.trim())
+  ) {
+    outboundTags.push({ name: "domain_id", value: authz.domainId.trim() });
+  }
+
   try {
     const sendEmailFn = deps.sendEmail ?? defaultSendEmail;
     const { data, error } = await sendEmailFn(resendApiKey, {
@@ -551,6 +934,7 @@ export async function handleSendPost(
       replyTo,
       headers:
         Object.keys(outboundHeaders).length > 0 ? outboundHeaders : undefined,
+      tags: outboundTags,
       attachments: parsedAttachments,
     });
 

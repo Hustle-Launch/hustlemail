@@ -596,6 +596,53 @@ export function formatConvexError(
   if (/Delivery receipt/i.test(raw)) {
     return "Could not verify the outbound delivery receipt. Please contact support if this persists.";
   }
+  if (/Too many pending attachments/i.test(raw)) {
+    return "Too many pending attachments in this mailbox. Remove unused attachments or send your draft first.";
+  }
+  if (/Alias mailboxes cannot upload attachments/i.test(raw)) {
+    return "Forwarding alias mailboxes cannot upload attachments.";
+  }
+  if (/Domain must be active and verified before uploading attachments/i.test(raw)) {
+    return "Verify your domain DNS records before uploading attachments.";
+  }
+  if (/Attachment storage identifier is already registered/i.test(raw)) {
+    return "That uploaded file was already attached. Please select the file again.";
+  }
+  if (/Uploaded attachment not found in storage/i.test(raw)) {
+    return "The uploaded file could not be found. Please re-attach it and try again.";
+  }
+  if (/Upload session expired/i.test(raw)) {
+    return "Your attachment upload expired. Please re-attach the file and try again.";
+  }
+  if (/Empty attachments are not allowed/i.test(raw)) {
+    return "Empty (0-byte) files cannot be attached.";
+  }
+  if (/Attachment exceeds [0-9.]+ MB per-file limit/i.test(raw)) {
+    const match = raw.match(/Attachment exceeds ([0-9.]+) MB per-file limit/i);
+    return `Attachment exceeds the ${match?.[1] ?? "5"} MB per-file limit.`;
+  }
+  if (/Total attachment size exceeds 10 MB limit/i.test(raw)) {
+    return "Total attachment size cannot exceed 10 MB.";
+  }
+  if (/File type \.[a-z0-9]+ is not allowed/i.test(raw)) {
+    const match = raw.match(/File type (\.[a-z0-9]+) is not allowed/i);
+    return `File type ${match?.[1] ?? ""} is not allowed for security reasons.`;
+  }
+  if (/Attachment content type .+ is not allowed|Unsupported attachment file type/i.test(raw)) {
+    return "That attachment file type is not supported.";
+  }
+  if (/Invalid attachment filename/i.test(raw)) {
+    return "Attachment filename contains unsupported characters.";
+  }
+  if (/Unauthorized: Pending attachment not found or access denied/i.test(raw)) {
+    return "That pending attachment could not be found or was already removed.";
+  }
+  if (/Unauthorized: Invalid or already-attached file reference/i.test(raw)) {
+    return "One or more attachments are no longer valid. Please re-attach and try again.";
+  }
+  if (/Unauthorized: Suppression not found or access denied/i.test(raw)) {
+    return "This suppression entry was not found or you do not have access.";
+  }
   if (/Unauthorized: Member access required/i.test(raw)) {
     return "This mailbox is read-only for your account.";
   }

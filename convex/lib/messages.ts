@@ -15,18 +15,30 @@ import {
   DEFAULT_MESSAGES_PAGE,
   DEFAULT_SEARCH_PAGE,
   MAX_AUTH_HEADERS_BYTES,
+  MAX_BUFFERED_DELIVERY_EVENTS,
   MAX_INBOUND_ATTACHMENTS,
   MAX_MESSAGE_BODY_BYTES,
   MAX_MESSAGES_PAGE,
   MAX_SEARCH_PAGE,
   MAX_THREAD_BODY_BYTES,
   MAX_THREAD_MESSAGES,
+  type PublicAttachmentProjection,
   clampLimit,
   stripAuthHeaders,
   toMessageSummary,
   truncateUtf8Safe,
   utf8ByteLength,
 } from "./limits";
+import {
+  applyDeliveryEventToMessage,
+  type MessageDeliveryPatch,
+} from "./delivery";
+import {
+  MAX_OUTBOUND_ATTACHMENTS,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  clampEffectiveSingleAttachmentMax,
+  validateAttachmentPolicy,
+} from "./attachments";
 import { isValidEmailAddress } from "./mailboxes";
 import {
   resolveSentReceiptSecret,
@@ -241,14 +253,20 @@ export async function getThreadMessages(
 
 export type ThreadMessageWithBudget<T extends Doc<"messages">> = Omit<
   T,
-  "authHeaders"
+  | "authHeaders"
+  | "hiddenDeliveryStatus"
+  | "hiddenDeliveryBounceType"
+  | "hiddenDeliveryUpdatedAt"
+  | "attachments"
 > & {
+  attachments: PublicAttachmentProjection[];
   bodyTruncated?: boolean;
 };
 
 /**
- * Strips `authHeaders` and enforces a cumulative UTF-8 body byte budget across
- * thread messages, allocating budget newest-to-oldest (reserving `primaryMessageId`
+ * Strips `authHeaders`, internal hidden-BCC fields, and raw attachment storageId/externalUrl,
+ * emits auth-scoped `downloadPath` when requested, and enforces a cumulative UTF-8 body byte
+ * budget across thread messages, allocating budget newest-to-oldest (reserving `primaryMessageId`
  * first when provided) so newest messages are never starved by older large HTML emails.
  * When `deduplicatePrimaryId` is set, omits duplicate `bodyHtml`/`bodyText` on that
  * entry because the caller already includes them on the top-level primary message.
@@ -259,6 +277,7 @@ export function applyThreadBodyBudget<T extends Doc<"messages">>(
     primaryMessage?: T | null;
     deduplicatePrimaryId?: Id<"messages">;
     maxBodyBytes?: number;
+    includeDownloadPath?: boolean;
   } = {}
 ): ThreadMessageWithBudget<T>[] {
   const budget = options.maxBodyBytes ?? MAX_THREAD_BODY_BYTES;
@@ -276,7 +295,9 @@ export function applyThreadBodyBudget<T extends Doc<"messages">>(
 
   // Traverse newest-to-oldest so recent messages always retain full bodies
   for (let i = thread.length - 1; i >= 0; i--) {
-    const raw = stripAuthHeaders(thread[i]);
+    const raw = stripAuthHeaders(thread[i], {
+      includeDownloadPath: Boolean(options.includeDownloadPath),
+    });
     if (
       options.deduplicatePrimaryId &&
       thread[i]._id === options.deduplicatePrimaryId
@@ -292,7 +313,7 @@ export function applyThreadBodyBudget<T extends Doc<"messages">>(
 
     if (msgBytes === 0 || usedBytes + msgBytes <= budget) {
       usedBytes += msgBytes;
-      out[i] = raw;
+      out[i] = raw as ThreadMessageWithBudget<T>;
     } else {
       const { bodyHtml: _h, bodyText: _t, ...withoutBodies } = raw;
       out[i] = {
@@ -519,6 +540,7 @@ export interface SentAttachmentMetaInput {
   filename: string;
   contentType: string;
   size: number;
+  storageId?: Id<"_storage">;
 }
 
 export interface RecordSentDeps {
@@ -530,10 +552,12 @@ export interface RecordSentDeps {
  * Persists an outbound message in the caller's authorized mailbox Sent folder.
  * - Requires "member" or "owner" role on a non-alias mailbox on an active verified domain.
  * - Verifies a server-minted HMAC-SHA256 `deliveryReceipt` BEFORE idempotency or insert
- *   (preventing Free-tier or member Sent-folder forgery & stats inflation).
+ *   (binding `storageId` when stored attachments were sent).
  * - Derives `from` and `replyTo` strictly server-side from the mailbox + domain.
  * - Omits BCC (never stored on shared mailbox messages).
- * - Accepts metadata-only attachments (never `storageId` or `externalUrl`).
+ * - Binds verified pending `storedAttachments` rows to the new Sent message (degrading
+ *   gracefully to metadata `skippedReason: "expired"` on late retry if a verified blob expired).
+ * - Folds up to 64 early-arriving buffered `deliveryEvents` atomically on insert.
  * - Idempotent via O(1) `by_mailbox_provider_message_id` (`sent:<providerMessageId>`)
  *   plus bounded legacy fallback on `by_mailbox_message_id`.
  */
@@ -639,13 +663,49 @@ export async function recordSentMessageHandler(
     filename: string;
     contentType: string;
     size: number;
+    storageId?: Id<"_storage">;
   }> = [];
+  const seenStorageIds = new Set<string>();
+  const effectiveMaxSingle = clampEffectiveSingleAttachmentMax(
+    domain.config?.maxAttachmentSize
+  );
+
   if (args.attachments !== undefined) {
-    if (args.attachments.length > MAX_SENT_ATTACHMENTS) {
-      throw new Error(`Maximum ${MAX_SENT_ATTACHMENTS} attachments allowed`);
+    if (args.attachments.length > MAX_OUTBOUND_ATTACHMENTS) {
+      throw new Error(`Maximum ${MAX_OUTBOUND_ATTACHMENTS} attachments allowed`);
     }
     let totalAttBytes = 0;
     for (const att of args.attachments) {
+      if (att.storageId) {
+        const sidStr = String(att.storageId).trim();
+        if (!sidStr || seenStorageIds.has(sidStr)) {
+          throw new Error("Duplicate or invalid attachment storage identifier");
+        }
+        seenStorageIds.add(sidStr);
+
+        const policy = validateAttachmentPolicy({
+          filename: att.filename,
+          contentType: att.contentType,
+          size: att.size,
+          maxSingleBytes: effectiveMaxSingle,
+          allowZeroBytes: false,
+        });
+        if (!policy.ok) {
+          throw new Error(policy.error);
+        }
+        totalAttBytes += policy.size;
+        if (totalAttBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+          throw new Error("Total attachment size exceeds 10 MB limit");
+        }
+        normalizedAttachments.push({
+          filename: policy.filename,
+          contentType: policy.contentType,
+          size: policy.size,
+          storageId: att.storageId,
+        });
+        continue;
+      }
+
       const cleanName = typeof att.filename === "string" ? att.filename.trim() : "";
       if (
         !cleanName ||
@@ -656,7 +716,7 @@ export async function recordSentMessageHandler(
       }
 
       const rawMime =
-        typeof att.contentType === "string"
+        typeof att.contentType === "string" && !CONTROL_CHAR_RE.test(att.contentType)
           ? att.contentType.split(";")[0].trim().toLowerCase()
           : "";
       const contentType = rawMime || "application/octet-stream";
@@ -704,7 +764,12 @@ export async function recordSentMessageHandler(
       bodyText,
       bodyHtml,
       inReplyTo: cleanInReplyTo ?? null,
-      attachments: normalizedAttachments,
+      attachments: normalizedAttachments.map((att) => ({
+        filename: att.filename,
+        contentType: att.contentType,
+        size: att.size,
+        ...(att.storageId ? { storageId: String(att.storageId) } : {}),
+      })),
     },
     nowMs: deps.nowMs,
   });
@@ -716,7 +781,7 @@ export async function recordSentMessageHandler(
   const scopedProviderId = `sent:${cleanProviderId}`;
   const rfcMessageId = `<sent-${cleanProviderId}@${domain.name}>`;
 
-  // Primary O(1) idempotency check by providerMessageId
+  // Primary O(1) idempotency check by providerMessageId (BEFORE asserting storedAttachments are still "pending")
   const existingByProvider = await ctx.db
     .query("messages")
     .withIndex("by_mailbox_provider_message_id", (q) =>
@@ -751,6 +816,64 @@ export async function recordSentMessageHandler(
     };
   }
 
+  // Verify pending storedAttachments ownership/metadata AFTER idempotency check
+  const finalAttachments: Array<{
+    filename: string;
+    contentType: string;
+    size: number;
+    storageId?: Id<"_storage">;
+    skippedReason?: string;
+  }> = [];
+  const rowsToAttach: Array<Id<"storedAttachments">> = [];
+
+  for (const att of normalizedAttachments) {
+    if (!att.storageId) {
+      finalAttachments.push({
+        filename: att.filename,
+        contentType: att.contentType,
+        size: att.size,
+      });
+      continue;
+    }
+
+    const storedRow = await ctx.db
+      .query("storedAttachments")
+      .withIndex("by_storage_id", (q) => q.eq("storageId", att.storageId!))
+      .first();
+
+    if (!storedRow) {
+      // Receipt was cryptographically verified: late retry after expiry degrades cleanly to metadata
+      finalAttachments.push({
+        filename: att.filename,
+        contentType: att.contentType,
+        size: att.size,
+        skippedReason: "expired",
+      });
+      continue;
+    }
+
+    if (
+      storedRow.status !== "pending" ||
+      storedRow.direction !== "outbound" ||
+      storedRow.mailboxId !== args.mailboxId ||
+      storedRow.domainId !== mailbox.domainId ||
+      storedRow.uploadedByClerkId !== identity.subject ||
+      storedRow.filename !== att.filename ||
+      storedRow.contentType !== att.contentType ||
+      storedRow.size !== att.size
+    ) {
+      throw new Error("Unauthorized: Invalid or already-attached file reference");
+    }
+
+    rowsToAttach.push(storedRow._id);
+    finalAttachments.push({
+      filename: storedRow.filename,
+      contentType: storedRow.contentType,
+      size: storedRow.size,
+      storageId: storedRow.storageId,
+    });
+  }
+
   let threadId = rfcMessageId;
   if (cleanInReplyTo) {
     const original = await ctx.db
@@ -770,6 +893,46 @@ export async function recordSentMessageHandler(
     ? { name: mailbox.displayName, address: senderAddress }
     : { address: senderAddress };
 
+  const toDoc = toAddresses.map((address) => ({ address }));
+  const ccDoc =
+    ccAddresses.length > 0
+      ? ccAddresses.map((address) => ({ address }))
+      : undefined;
+
+  // Fold any early-arriving buffered deliveryEvents (matching domainId) in ascending occurredAt order
+  const bufferedEvents = await ctx.db
+    .query("deliveryEvents")
+    .withIndex("by_provider_message_id", (q) =>
+      q.eq("providerMessageId", scopedProviderId)
+    )
+    .order("asc")
+    .take(MAX_BUFFERED_DELIVERY_EVENTS);
+
+  const matchingBuffered = bufferedEvents.filter(
+    (ev) => !ev.applied && ev.domainId === mailbox.domainId
+  );
+
+  let deliveryState: MessageDeliveryPatch = {
+    deliveryStatus: "sent",
+    deliveryUpdatedAt: now,
+  };
+  for (const ev of matchingBuffered) {
+    deliveryState = applyDeliveryEventToMessage(
+      {
+        to: toDoc,
+        cc: ccDoc,
+        ...deliveryState,
+      },
+      {
+        eventType: ev.eventType,
+        recipient: ev.recipient,
+        bounceType: ev.bounceType,
+        reason: ev.reason,
+        occurredAt: ev.occurredAt,
+      }
+    );
+  }
+
   const newDoc = {
     domainId: mailbox.domainId,
     mailboxId: args.mailboxId,
@@ -778,17 +941,14 @@ export async function recordSentMessageHandler(
     inReplyTo: cleanInReplyTo,
     threadId,
     from,
-    to: toAddresses.map((address) => ({ address })),
-    cc:
-      ccAddresses.length > 0
-        ? ccAddresses.map((address) => ({ address }))
-        : undefined,
+    to: toDoc,
+    cc: ccDoc,
     replyTo: from,
     subject,
     bodyText,
     bodyHtml,
     snippet: buildMessageSnippet(bodyText, bodyHtml),
-    attachments: normalizedAttachments,
+    attachments: finalAttachments,
     labels: [],
     isRead: true,
     isStarred: false,
@@ -797,12 +957,47 @@ export async function recordSentMessageHandler(
     isSent: true,
     isSpam: false,
     isTrashed: false,
+    deliveryStatus: deliveryState.deliveryStatus,
+    deliveryUpdatedAt: deliveryState.deliveryUpdatedAt,
+    ...(deliveryState.deliveryBounceType
+      ? { deliveryBounceType: deliveryState.deliveryBounceType }
+      : {}),
+    ...(deliveryState.deliveryDetails
+      ? { deliveryDetails: deliveryState.deliveryDetails }
+      : {}),
+    ...(deliveryState.recipientDeliveries
+      ? { recipientDeliveries: deliveryState.recipientDeliveries }
+      : {}),
+    ...(deliveryState.hiddenDeliveryStatus
+      ? { hiddenDeliveryStatus: deliveryState.hiddenDeliveryStatus }
+      : {}),
+    ...(deliveryState.hiddenDeliveryBounceType
+      ? { hiddenDeliveryBounceType: deliveryState.hiddenDeliveryBounceType }
+      : {}),
+    ...(deliveryState.hiddenDeliveryUpdatedAt !== undefined
+      ? { hiddenDeliveryUpdatedAt: deliveryState.hiddenDeliveryUpdatedAt }
+      : {}),
     date: now,
     receivedAt: now,
     statsRecorded: true,
   };
 
   const insertedId = await ctx.db.insert("messages", newDoc);
+
+  // Atomically mark verified pending storedAttachments as attached to this message
+  for (const storedRowId of rowsToAttach) {
+    await ctx.db.patch(storedRowId, {
+      status: "attached",
+      messageId: insertedId,
+      expiresAt: undefined,
+    });
+  }
+
+  // Atomically mark folded early deliveryEvents as applied
+  for (const ev of matchingBuffered) {
+    await ctx.db.patch(ev._id, { applied: true });
+  }
+
   await recordDailyMessageStat(ctx, newDoc);
 
   return { success: true, messageId: insertedId, deduplicated: false };
@@ -828,6 +1023,7 @@ export interface CreateInboundMessageArgs {
     size: number;
     storageId?: Id<"_storage">;
     externalUrl?: string;
+    skippedReason?: string;
   }>;
   date: number;
   isSpam: boolean;
@@ -988,11 +1184,20 @@ export async function createInboundMessageHandler(
       : undefined;
 
   // Sanitize attachment metadata (never accept untrusted externalUrl from webhooks)
+  const ALLOWED_SKIPPED_REASONS = new Set([
+    "exceeds_size_limit",
+    "disallowed_type",
+    "attachment_limit",
+    "empty_file",
+    "download_failed",
+    "expired",
+  ]);
   const sanitizedAttachments: Array<{
     filename: string;
     contentType: string;
     size: number;
     storageId?: Id<"_storage">;
+    skippedReason?: string;
   }> = [];
   for (const att of (args.attachments ?? []).slice(0, MAX_INBOUND_ATTACHMENTS)) {
     const rawName =
@@ -1014,11 +1219,17 @@ export async function createInboundMessageHandler(
       typeof att.size === "number" && Number.isFinite(att.size) && att.size >= 0
         ? Math.floor(att.size)
         : 0;
+    const skippedReason =
+      typeof att.skippedReason === "string" &&
+      ALLOWED_SKIPPED_REASONS.has(att.skippedReason)
+        ? att.skippedReason
+        : undefined;
     sanitizedAttachments.push({
       filename,
       contentType,
       size,
       ...(att.storageId ? { storageId: att.storageId } : {}),
+      ...(skippedReason ? { skippedReason } : {}),
     });
   }
 
@@ -1116,6 +1327,42 @@ export async function createInboundMessageHandler(
   };
 
   const insertedId = await ctx.db.insert("messages", newDoc);
+
+  // Promote pending inbound storedAttachments rows (or insert attached tracking rows)
+  for (const att of sanitizedAttachments) {
+    if (!att.storageId) continue;
+    const existingStored = await ctx.db
+      .query("storedAttachments")
+      .withIndex("by_storage_id", (q) => q.eq("storageId", att.storageId!))
+      .first();
+    if (
+      existingStored &&
+      existingStored.status === "pending" &&
+      existingStored.direction === "inbound" &&
+      existingStored.domainId === args.domainId &&
+      existingStored.mailboxId === args.mailboxId
+    ) {
+      await ctx.db.patch(existingStored._id, {
+        status: "attached",
+        messageId: insertedId,
+        expiresAt: undefined,
+      });
+    } else if (!existingStored) {
+      await ctx.db.insert("storedAttachments", {
+        domainId: args.domainId,
+        mailboxId: args.mailboxId,
+        messageId: insertedId,
+        storageId: att.storageId,
+        direction: "inbound",
+        filename: att.filename,
+        contentType: att.contentType,
+        size: att.size,
+        status: "attached",
+        createdAt: nowMs,
+      });
+    }
+  }
+
   await applyMessageCounterDelta(ctx, null, newDoc);
   await recordDailyMessageStat(ctx, newDoc);
 

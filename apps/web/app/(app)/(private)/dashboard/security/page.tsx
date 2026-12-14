@@ -11,7 +11,7 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useAction, useConvexAuth, useQuery } from "convex/react";
+import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -36,12 +36,16 @@ import {
   DomainSelectorBar,
   formatShortDate,
 } from "@/components/dashboard/dashboard-convex-states";
+import { SuppressedRecipientsSection } from "@/components/dashboard/suppressed-recipients-section";
 import {
+  deliveryListSuppressionsRef,
+  deliveryRemoveSuppressionRef,
   domainActionsVerifyRef,
   domainsListBasicRef,
   queriesGetDomainSecuritySummaryRef,
   type DomainVerificationResponse,
   type SafeDomainRecord,
+  type SuppressionItem,
 } from "@/lib/convex-api";
 import {
   formatConvexError,
@@ -324,24 +328,40 @@ function SecurityLiveSection({
       : "skip"
   );
 
+  const suppressions = useQuery(
+    deliveryListSuppressionsRef,
+    isAuthenticated && selectedDomainId
+      ? { domainId: selectedDomainId }
+      : "skip"
+  );
+
   const verifyDomainDns = useAction(domainActionsVerifyRef);
+  const removeSuppression = useMutation(deliveryRemoveSuppressionRef);
 
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [liveScanResult, setLiveScanResult] =
     useState<DomainVerificationResponse | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
+  const [suppressionError, setSuppressionError] = useState<string | null>(null);
+  const [removingSuppressionId, setRemovingSuppressionId] = useState<
+    string | null
+  >(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const scanningRef = useRef(false);
+  const removingSuppressionRef = useRef(false);
   const activeDomainIdRef = useRef<string | null>(selectedDomainId);
   activeDomainIdRef.current = selectedDomainId;
 
-  // Reset scan state cleanly whenever selected domain changes
+  // Reset scan & suppression action state cleanly whenever selected domain changes
   useEffect(() => {
     setLiveScanResult(null);
     setScanError(null);
     setIsScanning(false);
     scanningRef.current = false;
+    setSuppressionError(null);
+    setRemovingSuppressionId(null);
+    removingSuppressionRef.current = false;
   }, [selectedDomainId]);
 
   useEffect(() => {
@@ -365,6 +385,34 @@ function SecurityLiveSection({
       `/dashboard/security?domainId=${encodeURIComponent(nextDomainId)}`,
       { scroll: false }
     );
+  };
+
+  const handleRemoveSuppression = async (entry: SuppressionItem) => {
+    if (!selectedDomain || removingSuppressionRef.current) return;
+    const targetDomainId = selectedDomain._id;
+    removingSuppressionRef.current = true;
+    setRemovingSuppressionId(entry._id);
+    setSuppressionError(null);
+    try {
+      await removeSuppression({ suppressionId: entry._id });
+      if (activeDomainIdRef.current !== targetDomainId) return;
+      setStatusAnnouncement(
+        `Removed ${entry.email} from ${selectedDomain.name} suppression list.`
+      );
+    } catch (err: unknown) {
+      if (activeDomainIdRef.current !== targetDomainId) return;
+      setSuppressionError(
+        formatConvexError(
+          err,
+          "Could not remove this recipient from the suppression list. Please try again."
+        )
+      );
+    } finally {
+      if (activeDomainIdRef.current === targetDomainId) {
+        setRemovingSuppressionId(null);
+      }
+      removingSuppressionRef.current = false;
+    }
   };
 
   const handleRunDnsScan = async () => {
@@ -800,6 +848,16 @@ function SecurityLiveSection({
         )}
       </section>
 
+      {/* Suppressed Recipients (auto-populated on hard bounce & spam complaint) */}
+      <SuppressedRecipientsSection
+        domainName={activeDomain.name}
+        suppressions={suppressions}
+        errorMessage={suppressionError}
+        removingId={removingSuppressionId}
+        onDismissError={() => setSuppressionError(null)}
+        onRemoveSuppression={handleRemoveSuppression}
+      />
+
       {/* DKIM Key Status (honest readout — real key provisioning comes in a follow-up) */}
       <section
         aria-labelledby="dkim-keys-heading"
@@ -889,7 +947,7 @@ export default function SecurityPage() {
       <div>
         <h1 className="text-2xl font-semibold text-white">Security</h1>
         <p className="mt-1 text-sm text-zinc-400">
-          Live domain DNS verification, spam protection, and signing key status
+          Live domain DNS verification, spam protection, suppressed recipients, and signing key status
         </p>
       </div>
 

@@ -1,11 +1,11 @@
 /**
  * Live Compose page wired to auth-scoped Convex mailboxes/messages (`queries:getMessage`,
- * `mutations:recordSentMessage`) and `POST /api/send`.
- * - Hydrates live Reply / Reply-All / Forward context (`includeThread: false` to save egress).
- * - Pre-validates `In-Reply-To`/`References` headers before delivery and forwards them to `/api/send`.
- * - Persists Sent copies using the server-minted HMAC-SHA256 `deliveryReceipt` and locks
- *   Send / Cmd+Enter through `isRedirectingAfterSend` to eliminate duplicate send windows.
- * - Handles unreadable file `arrayBuffer()` errors cleanly and resets stale errors across query changes.
+ * `attachments:generateUploadUrl`, `attachments:registerPendingAttachment`,
+ * `attachments:deletePendingAttachment`, `mutations:recordSentMessage`) and `POST /api/send`.
+ * - Uploads attachments directly to Convex File Storage (bypassing Vercel 4.5 MB ceiling),
+ *   sending only verified `{ storageId }` references to `POST /api/send`.
+ * - Preserves `storageId` in `FrozenSentRecord` so "Retry Save to Sent" matches the HMAC receipt.
+ * - Maps HTTP 422 suppressed-recipient errors with owner-only `/dashboard/security` CTAs.
  * @module app/(private)/mail/compose/page
  */
 
@@ -32,14 +32,17 @@ import {
   type ComposeErrorBanner,
   type ComposeSubmitPayload,
   type DeliveredRecoveryState,
+  type UploadedComposeAttachment,
 } from "@/components/mail/compose-editor";
 import {
+  attachmentsDeletePendingRef,
+  attachmentsGenerateUploadUrlRef,
+  attachmentsRegisterPendingRef,
   mutationsRecordSentMessageRef,
   queriesGetMessageRef,
 } from "@/lib/convex-api";
 import { formatConvexError } from "@/lib/domains";
 import {
-  arrayBufferToBase64,
   buildForwardHtml,
   buildForwardSubject,
   buildMailRouteHref,
@@ -65,7 +68,12 @@ interface FrozenSentRecord {
   inReplyTo?: string;
   providerMessageId: string;
   deliveryReceipt: string;
-  attachments: Array<{ filename: string; contentType: string; size: number }>;
+  attachments: Array<{
+    filename: string;
+    contentType: string;
+    size: number;
+    storageId?: string;
+  }>;
   errorMessage: string;
 }
 
@@ -102,6 +110,9 @@ function ComposeLiveInner() {
       : "skip"
   );
 
+  const generateUploadUrl = useMutation(attachmentsGenerateUploadUrlRef);
+  const registerPendingAttachment = useMutation(attachmentsRegisterPendingRef);
+  const deletePendingAttachment = useMutation(attachmentsDeletePendingRef);
   const recordSentMessage = useMutation(mutationsRecordSentMessageRef);
 
   const [submitError, setSubmitError] = useState<ComposeErrorBanner | null>(
@@ -182,17 +193,87 @@ function ComposeLiveInner() {
     };
   }, [originalMessage, mode, defaultMailboxAddress]);
 
+  const handleUploadAttachment = useCallback(
+    async (
+      targetMailboxId: string,
+      file: File,
+      signal: AbortSignal
+    ): Promise<UploadedComposeAttachment> => {
+      let uploadUrl: string;
+      try {
+        const res = await generateUploadUrl({ mailboxId: targetMailboxId });
+        uploadUrl = res.uploadUrl;
+      } catch (err: unknown) {
+        throw new Error(
+          formatConvexError(err, "Could not prepare attachment upload.")
+        );
+      }
+
+      if (signal.aborted) {
+        throw new DOMException("Upload aborted", "AbortError");
+      }
+
+      const safeMime =
+        sanitizeAttachmentMimeType(file.type) ?? "application/octet-stream";
+
+      const uploadRes = await fetch(uploadUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": safeMime,
+        },
+        body: file,
+        signal,
+      });
+
+      if (!uploadRes.ok) {
+        throw new Error("Could not upload attachment to storage.");
+      }
+
+      const uploadJson = (await uploadRes.json()) as { storageId?: unknown };
+      const storageId =
+        typeof uploadJson?.storageId === "string"
+          ? uploadJson.storageId.trim()
+          : "";
+      if (!storageId) {
+        throw new Error("Storage did not return an attachment identifier.");
+      }
+
+      try {
+        return await registerPendingAttachment({
+          mailboxId: targetMailboxId,
+          storageId,
+          filename: file.name.trim(),
+          contentType: safeMime,
+        });
+      } catch (err: unknown) {
+        throw new Error(
+          formatConvexError(err, "Attachment did not pass validation.")
+        );
+      }
+    },
+    [generateUploadUrl, registerPendingAttachment]
+  );
+
+  const handleDeletePendingAttachment = useCallback(
+    async (storageId: string) => {
+      await deletePendingAttachment({ storageId });
+    },
+    [deletePendingAttachment]
+  );
+
   const handleSend = useCallback(
     async (data: ComposeSubmitPayload) => {
-      if (sendingRef.current || redirectingRef.current || isRedirectingAfterSend) {
+      if (
+        sendingRef.current ||
+        redirectingRef.current ||
+        isRedirectingAfterSend
+      ) {
         return;
       }
       sendingRef.current = true;
       setSubmitError(null);
 
       try {
-        // Precompute and validate threading headers ONCE before outbound dispatch so
-        // `/api/send`, deliveryReceipt, and `recordSentMessage` always agree exactly.
         const inReplyTo =
           (mode === "reply" || mode === "replyAll") &&
           originalMessage &&
@@ -203,42 +284,15 @@ function ComposeLiveInner() {
           ? buildOutboundReferences(originalMessage?.references, inReplyTo)
           : undefined;
 
-        // Encode attachments safely with chunked base64 and catch file read failures
-        const encodedAttachments: Array<{
-          filename: string;
-          content: string;
-          contentType: string;
-        }> = [];
-        const fallbackAttachmentMeta: Array<{
-          filename: string;
-          contentType: string;
-          size: number;
-        }> = [];
-
-        try {
-          for (const file of data.attachments) {
-            const buffer = await file.arrayBuffer();
-            const safeMime =
-              sanitizeAttachmentMimeType(file.type) ??
-              "application/octet-stream";
-            encodedAttachments.push({
-              filename: file.name.trim(),
-              content: arrayBufferToBase64(buffer),
-              contentType: safeMime,
-            });
-            fallbackAttachmentMeta.push({
-              filename: file.name.trim(),
-              contentType: safeMime,
-              size: buffer.byteLength,
-            });
-          }
-        } catch {
-          setSubmitError({
-            message:
-              "Could not read one of your attachments. Remove and re-attach it, then try again.",
-          });
-          return;
-        }
+        const storageRefs = data.attachments.map((att) => ({
+          storageId: att.storageId,
+        }));
+        const fallbackAttachmentMeta = data.attachments.map((att) => ({
+          filename: att.filename,
+          contentType: att.contentType,
+          size: att.size,
+          storageId: att.storageId,
+        }));
 
         let res: Response;
         try {
@@ -255,8 +309,7 @@ function ComposeLiveInner() {
               html: data.bodyHtml,
               inReplyTo,
               references,
-              attachments:
-                encodedAttachments.length > 0 ? encodedAttachments : undefined,
+              attachments: storageRefs.length > 0 ? storageRefs : undefined,
             }),
           });
         } catch {
@@ -267,7 +320,6 @@ function ComposeLiveInner() {
           return;
         }
 
-        // Safely parse JSON or non-JSON responses (e.g. Vercel plain-text 413)
         type SendApiResponseBody = {
           success?: boolean;
           id?: string | null;
@@ -276,9 +328,11 @@ function ComposeLiveInner() {
             filename: string;
             contentType: string;
             size: number;
+            storageId?: string;
           }>;
           error?: unknown;
           upgradeUrl?: unknown;
+          suppressedRecipients?: unknown;
         };
         const parsedBody: SendApiResponseBody | null = await (async () => {
           try {
@@ -291,7 +345,12 @@ function ComposeLiveInner() {
         })();
 
         if (!res.ok) {
-          setSubmitError(formatMailSendApiError(res.status, parsedBody));
+          setSubmitError(
+            formatMailSendApiError(res.status, parsedBody, {
+              isDomainOwner: data.mailboxRole === "owner",
+              domainId: data.domainId,
+            })
+          );
           return;
         }
 
@@ -338,8 +397,6 @@ function ComposeLiveInner() {
             attachments:
               attachmentMeta.length > 0 ? attachmentMeta : undefined,
           });
-          // Lock editor synchronously + in state until unmount so async router.push
-          // cannot permit duplicate external sends even within the same microtask tick
           redirectingRef.current = true;
           setIsRedirectingAfterSend(true);
           router.push(buildMailRouteHref("/mail/sent", data.mailboxId));
@@ -408,7 +465,6 @@ function ComposeLiveInner() {
             ? frozenSent.attachments
             : undefined,
       });
-      // Keep frozenSent + redirectingRef + isRedirectingAfterSend locked until unmount
       redirectingRef.current = true;
       setIsRedirectingAfterSend(true);
       router.push(buildMailRouteHref("/mail/sent", frozenSent.mailboxId));
@@ -446,7 +502,9 @@ function ComposeLiveInner() {
   if (
     isAuthLoading ||
     mailboxesLoading ||
-    (isAuthenticated && Boolean(sourceMessageId) && originalMessage === undefined)
+    (isAuthenticated &&
+      Boolean(sourceMessageId) &&
+      originalMessage === undefined)
   ) {
     return (
       <div className="flex flex-col h-full">
@@ -549,6 +607,8 @@ function ComposeLiveInner() {
           deliveredRecovery={deliveredRecovery}
           isRetryingSave={isRetryingSave}
           isRedirecting={isRedirectingAfterSend}
+          onUploadAttachment={handleUploadAttachment}
+          onDeletePendingAttachment={handleDeletePendingAttachment}
           onRetrySaveToSent={handleRetrySaveToSent}
           onDismissRecovery={handleDismissRecovery}
           onSend={handleSend}

@@ -266,6 +266,7 @@ function MessageDetailLiveInner({ messageId }: { messageId: string }) {
           backHref={backHref}
           canMutate={canMutate}
           canReply={canReply}
+          isDomainOwner={message.mailboxRole === "owner"}
           isBusy={isBusy || isDeleting || isRedirectingAfterDelete}
           onStar={() =>
             void runAction(

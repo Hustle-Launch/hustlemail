@@ -58,7 +58,10 @@ export const listMailboxes = query({
 });
 
 export const getWritableMailboxForSend = query({
-  args: { mailboxId: v.string() },
+  args: {
+    mailboxId: v.string(),
+    recipients: v.optional(v.array(v.string())),
+  },
   handler: async (ctx, args) => {
     return await getWritableMailboxForSendHandler(ctx, args);
   },

@@ -23,12 +23,17 @@ export const MAX_MESSAGE_BODY_BYTES = 256 * 1024;
 export const MAX_AUTH_HEADERS_BYTES = 4 * 1024;
 export const MAX_INBOUND_ATTACHMENTS = 25;
 export const MAX_SECURITY_SPAM_LIST = 10;
+export const MAX_DELIVERY_DETAILS_BYTES = 500;
+export const MAX_RECIPIENT_REASON_BYTES = 300;
+export const MAX_BUFFERED_DELIVERY_EVENTS = 64;
+export const MAX_SUPPRESSIONS_PAGE = 100;
 
 export const MAX_TRACKED_SENDER_DOMAINS = 50;
 export const WEEKLY_STATS_DAYS = 7;
 
 /** Safe under Convex 16 MiB BytesRead even for worst-case 1 MiB HTML emails. */
 export const MESSAGE_DELETE_BATCH_SIZE = 15;
+export const STORAGE_DELETE_BATCH_SIZE = 20;
 export const SPAM_EVAL_DELETE_BATCH = 10;
 export const DELETE_BATCH_SIZE = 100;
 
@@ -148,19 +153,105 @@ export function truncateUtf8Safe(
   return { value: out, truncated };
 }
 
-/**
- * Strips raw transport authentication headers before returning messages on public queries.
- */
-export function stripAuthHeaders<T extends { authHeaders?: unknown }>(
-  doc: T
-): Omit<T, "authHeaders"> {
-  const { authHeaders: _authHeaders, ...rest } = doc;
-  return rest;
+export interface PublicAttachmentProjection {
+  filename: string;
+  contentType: string;
+  size: number;
+  skippedReason?: string;
+  downloadPath?: string;
 }
 
 /**
- * Strips heavy body/header fields from message records for list, search, and polling views.
- * Cuts wire egress by 90-99% when messages contain rich HTML bodies.
+ * Strips raw storageId and externalUrl from attachments for all public message queries.
+ * Emits an auth-scoped relative `downloadPath` (`/api/attachments/<messageId>/<index>`)
+ * ONLY when `includeDownloadPath` is true and `storageId` is present (zero public URLs).
+ */
+export function sanitizePublicAttachments(
+  attachments:
+    | ReadonlyArray<{
+        filename: string;
+        contentType: string;
+        size: number;
+        storageId?: unknown;
+        externalUrl?: unknown;
+        skippedReason?: string;
+      }>
+    | undefined,
+  messageId?: string,
+  includeDownloadPath: boolean = false
+): PublicAttachmentProjection[] {
+  if (!Array.isArray(attachments) || attachments.length === 0) return [];
+  const encodedMsgId = messageId ? encodeURIComponent(messageId) : "";
+  return attachments.map((att, index) => {
+    const out: PublicAttachmentProjection = {
+      filename: att.filename,
+      contentType: att.contentType,
+      size: att.size,
+    };
+    if (att.skippedReason) {
+      out.skippedReason = att.skippedReason;
+    }
+    if (includeDownloadPath && encodedMsgId && att.storageId) {
+      out.downloadPath = `/api/attachments/${encodedMsgId}/${index}`;
+    }
+    return out;
+  });
+}
+
+/**
+ * Strips raw transport authentication headers, internal hidden-BCC tracking fields,
+ * and raw attachment storageId/externalUrl before returning messages on public queries.
+ */
+export function stripAuthHeaders<
+  T extends {
+    _id?: unknown;
+    authHeaders?: unknown;
+    hiddenDeliveryStatus?: unknown;
+    hiddenDeliveryBounceType?: unknown;
+    hiddenDeliveryUpdatedAt?: unknown;
+    attachments?: ReadonlyArray<{
+      filename: string;
+      contentType: string;
+      size: number;
+      storageId?: unknown;
+      externalUrl?: unknown;
+      skippedReason?: string;
+    }>;
+  },
+>(
+  doc: T,
+  options: { includeDownloadPath?: boolean } = {}
+): Omit<
+  T,
+  | "authHeaders"
+  | "hiddenDeliveryStatus"
+  | "hiddenDeliveryBounceType"
+  | "hiddenDeliveryUpdatedAt"
+  | "attachments"
+> & { attachments: PublicAttachmentProjection[] } {
+  const {
+    authHeaders: _authHeaders,
+    hiddenDeliveryStatus: _hiddenDeliveryStatus,
+    hiddenDeliveryBounceType: _hiddenDeliveryBounceType,
+    hiddenDeliveryUpdatedAt: _hiddenDeliveryUpdatedAt,
+    attachments,
+    ...rest
+  } = doc;
+  const msgId = typeof doc._id === "string" ? doc._id : undefined;
+  return {
+    ...rest,
+    attachments: sanitizePublicAttachments(
+      attachments,
+      msgId,
+      Boolean(options.includeDownloadPath)
+    ),
+  };
+}
+
+/**
+ * Strips heavy body/header/diagnostic/storageId fields from message records for list, search, and polling views.
+ * Retains lightweight `deliveryStatus`, `deliveryBounceType`, and `deliveryUpdatedAt` for `/mail/sent` badges.
+ * Cuts wire egress by 90-99% when messages contain rich HTML bodies or multi-recipient diagnostics.
  */
 export function toMessageSummary<
   T extends {
@@ -168,16 +259,52 @@ export function toMessageSummary<
     bodyText?: unknown;
     authHeaders?: unknown;
     references?: unknown;
+    recipientDeliveries?: unknown;
+    deliveryDetails?: unknown;
+    hiddenDeliveryStatus?: unknown;
+    hiddenDeliveryBounceType?: unknown;
+    hiddenDeliveryUpdatedAt?: unknown;
+    attachments?: ReadonlyArray<{
+      filename: string;
+      contentType: string;
+      size: number;
+      storageId?: unknown;
+      externalUrl?: unknown;
+      skippedReason?: string;
+    }>;
   },
->(doc: T): Omit<T, "bodyHtml" | "bodyText" | "authHeaders" | "references"> {
+>(
+  doc: T
+): Omit<
+  T,
+  | "bodyHtml"
+  | "bodyText"
+  | "authHeaders"
+  | "references"
+  | "recipientDeliveries"
+  | "deliveryDetails"
+  | "hiddenDeliveryStatus"
+  | "hiddenDeliveryBounceType"
+  | "hiddenDeliveryUpdatedAt"
+  | "attachments"
+> & { attachments: PublicAttachmentProjection[] } {
   const {
     bodyHtml: _bodyHtml,
     bodyText: _bodyText,
     authHeaders: _authHeaders,
     references: _references,
+    recipientDeliveries: _recipientDeliveries,
+    deliveryDetails: _deliveryDetails,
+    hiddenDeliveryStatus: _hiddenDeliveryStatus,
+    hiddenDeliveryBounceType: _hiddenDeliveryBounceType,
+    hiddenDeliveryUpdatedAt: _hiddenDeliveryUpdatedAt,
+    attachments,
     ...summary
   } = doc;
-  return summary;
+  return {
+    ...summary,
+    attachments: sanitizePublicAttachments(attachments, undefined, false),
+  };
 }
 
 /**

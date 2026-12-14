@@ -8,7 +8,9 @@ import { internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
   backfillStatsStep,
+  pruneOldDeliveryEventsBatch,
   purgeDomainDataBatch,
+  purgeExpiredPendingAttachmentsBatch,
   purgeMailboxDataBatch,
   purgeUserAccessBatch,
 } from "./lib/cleanup";
@@ -66,6 +68,34 @@ export const backfillStatsBatch = internalMutation({
       ctx,
       { stage: args.stage, cursor: args.cursor },
       internal.cleanup.backfillStatsBatch
+    );
+  },
+});
+
+export const purgeExpiredPendingAttachments = internalMutation({
+  args: { depth: v.optional(v.number()) },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ done: boolean; deleted: number }> => {
+    return await purgeExpiredPendingAttachmentsBatch(
+      ctx,
+      args,
+      internal.cleanup.purgeExpiredPendingAttachments
+    );
+  },
+});
+
+export const pruneOldDeliveryEvents = internalMutation({
+  args: { depth: v.optional(v.number()) },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ done: boolean; stage: string; deleted: number }> => {
+    return await pruneOldDeliveryEventsBatch(
+      ctx,
+      args,
+      internal.cleanup.pruneOldDeliveryEvents
     );
   },
 });
