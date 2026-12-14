@@ -8,6 +8,7 @@ export const MAX_MAILBOXES_PER_DOMAIN = 100;
 export const MAX_ACCESS_RECORDS = 100;
 export const MAX_MEMBERS_PER_MAILBOX = 25;
 export const MAX_USERS_PER_DOMAIN = 100;
+export const MAX_INVITATIONS_PER_DOMAIN = 100;
 
 export const DEFAULT_MESSAGES_PAGE = 50;
 export const MAX_MESSAGES_PAGE = 100;

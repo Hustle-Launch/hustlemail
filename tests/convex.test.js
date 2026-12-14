@@ -49,12 +49,27 @@ import {
   getDomainSetupStateHandler,
   getOwnedDomainHandler,
   isValidPublicDomainName,
+  listBasicDomainsByOwnerHandler,
   listDomainsByOwnerHandler,
   markDomainVerifiedHandler,
   removeDomainHandler,
   updateDomainConfigHandler,
 } from "../convex/lib/domains";
-import { createMailboxHandler } from "../convex/lib/mailboxes";
+import {
+  createMailboxHandler,
+  grantMailboxAccessHandler,
+  removeMailboxHandler,
+  revokeMailboxAccessHandler,
+  updateMailboxHandler,
+} from "../convex/lib/mailboxes";
+import {
+  acceptMailboxInvitationHandler,
+  cancelMailboxInvitationHandler,
+  inviteUserToMailboxHandler,
+  listDomainInvitationsHandler,
+  listMyInvitationsHandler,
+  revokeDomainUserAccessHandler,
+} from "../convex/lib/invitations";
 import {
   runDomainDnsChecks,
   verifyOwnedDomainActionHandler,
@@ -134,16 +149,19 @@ describe("Convex static egress & security invariants", () => {
     expect(mutationsSrc).toMatch(/export const verifyDomain = internalMutation\(/);
 
     // Every makeFunctionReference("module:fn") in apps/web/lib/convex-api.ts must match a real public export
-    const convexApiRefSrc = fs.readFileSync(
-      path.join(REPO_ROOT, "apps/web/lib/convex-api.ts"),
-      "utf8"
+    const convexApiRefSrc = stripComments(
+      fs.readFileSync(path.join(REPO_ROOT, "apps/web/lib/convex-api.ts"), "utf8")
     );
+    const totalMakeRefCalls = [
+      ...convexApiRefSrc.matchAll(/\bmakeFunctionReference\s*</g),
+    ].length;
     const refMatches = [
       ...convexApiRefSrc.matchAll(
         /makeFunctionReference<\s*"(query|mutation|action)"[\s\S]*?>\s*\(\s*"([a-zA-Z0-9_/]+):([a-zA-Z0-9_]+)"\s*\)/g
       ),
     ];
-    expect(refMatches.length).toBeGreaterThanOrEqual(6);
+    expect(totalMakeRefCalls).toBeGreaterThanOrEqual(20);
+    expect(refMatches.length).toBe(totalMakeRefCalls);
     for (const [, kind, modName, fnName] of refMatches) {
       const modPath = path.join(CONVEX_DIR, `${modName}.ts`);
       expect(fs.existsSync(modPath)).toBe(true);
@@ -516,11 +534,12 @@ describe("Convex behavioral tests against .collect()-throwing fake ctx", () => {
     expect(domainUsers.length).toBe(1);
     expect("clerkId" in domainUsers[0]).toBe(false);
 
-    // Branch 1: explicit mailboxAccess user lists own accessible mailboxes — strips dkimPrivateKey
+    // Branch 1: explicit mailboxAccess user lists own accessible mailboxes — strips dkimPrivateKey AND ownerId
     const memberCtx = createFakeCtx(tables(), { subject: "clerk_member_secret" });
     const memberMailboxes = await listMailboxesHandler(memberCtx, {});
     expect(memberMailboxes.length).toBe(1);
     expect("dkimPrivateKey" in memberMailboxes[0].domain).toBe(false);
+    expect("ownerId" in memberMailboxes[0].domain).toBe(false);
     expect(memberMailboxes[0].role).toBe("member");
 
     // Cross-tenant IDOR denial
@@ -1625,8 +1644,8 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(fakeDkimRes.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("fail");
     expect(markedCount).toBe(1);
 
-    // Spoofed optional app CNAME fails verification
-    const spoofedCname = await runDomainDnsChecks({
+    // Optional app CNAME pointing elsewhere reports diagnostic "fail" without blocking required MX/SPF verification
+    const externalAppCname = await runDomainDnsChecks({
       domain: "acme.com",
       dkimSelector: "hustlemailabc",
       dkimPending: true,
@@ -1636,10 +1655,638 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
           if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
           return enodata();
         },
-        resolveCname: async () => ["evil.example.com"],
+        resolveCname: async () => ["app.external-host.com"],
       },
     });
-    expect(spoofedCname.verified).toBe(false);
-    expect(spoofedCname.checks.find((c) => c.type === "CNAME").status).toBe("fail");
+    expect(externalAppCname.verified).toBe(true);
+    expect(externalAppCname.checks.find((c) => c.type === "CNAME").status).toBe("fail");
+
+    // Suspended domain rejection, already-active idempotency, valid provisioned DKIM pass / empty p= fail, SERVFAIL & timeout
+    await expect(
+      verifyOwnedDomainActionHandler("domains_1", {
+        getIdentity: async () => ({ subject: "clerk_alice" }),
+        loadDomain: async () => ({ ...baseDomain, status: "suspended" }),
+        markVerified: async () => {
+          markedCount++;
+        },
+        resolver: { resolveMx: async () => [], resolveTxt: enodata, resolveCname: enodata },
+      })
+    ).rejects.toThrow("Domain is suspended");
+
+    const activeAlready = await verifyOwnedDomainActionHandler("domains_1", {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      loadDomain: async () => ({ ...baseDomain, status: "active" }),
+      markVerified: async () => {
+        markedCount++;
+      },
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+          return enodata();
+        },
+        resolveCname: enodata,
+      },
+    });
+    expect(activeAlready.verified).toBe(true);
+    expect(markedCount).toBe(1); // Not re-called when already active
+
+    const validDkim = await runDomainDnsChecks({
+      domain: "acme.com",
+      dkimSelector: "hustlemailabc",
+      dkimPending: false,
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+          if (host === "hustlemailabc._domainkey.acme.com") {
+            return [["v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEF"]];
+          }
+          return enodata();
+        },
+        resolveCname: enodata,
+      },
+    });
+    expect(validDkim.verified).toBe(true);
+    expect(validDkim.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("pass");
+
+    const emptyDkim = await runDomainDnsChecks({
+      domain: "acme.com",
+      dkimSelector: "hustlemailabc",
+      dkimPending: false,
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+          if (host === "hustlemailabc._domainkey.acme.com") return [["v=DKIM1; k=rsa; p="]];
+          return enodata();
+        },
+        resolveCname: enodata,
+      },
+    });
+    expect(emptyDkim.verified).toBe(false);
+    expect(emptyDkim.checks.find((c) => c.type === "TXT (DKIM)").status).toBe("fail");
+
+    const timeoutCheck = await runDomainDnsChecks({
+      domain: "acme.com",
+      dkimSelector: "hustlemailabc",
+      dkimPending: true,
+      timeoutMs: 15,
+      resolver: {
+        resolveMx: () => new Promise(() => {}),
+        resolveTxt: async () => {
+          const e = new Error("SERVFAIL");
+          e.code = "SERVFAIL";
+          throw e;
+        },
+        resolveCname: enodata,
+      },
+    });
+    expect(timeoutCheck.verified).toBe(false);
+    expect(timeoutCheck.checks.find((c) => c.type === "MX").actualValue).toContain("timed out");
+    expect(timeoutCheck.checks.find((c) => c.type === "TXT (SPF)").actualValue).toContain("DNS server failed");
+  });
+
+  test("listBasicDomainsByOwnerHandler reads zero mailboxes/stats, strips dkimPrivateKey, and updateDomainConfigHandler validates all fields", async () => {
+    const ctx = createFakeCtx(
+      {
+        domains: [
+          {
+            _id: "dom_1",
+            name: "acme.com",
+            ownerId: "clerk_owner",
+            status: "active",
+            dkimPrivateKey: "SECRET_PRIV",
+            config: {
+              spamThreshold: 0.7,
+              largeFileStrategy: "bounce",
+              maxAttachmentSize: 10 * 1024 * 1024,
+              catchAllMailbox: "support",
+            },
+            createdAt: 10,
+          },
+          {
+            _id: "dom_2",
+            name: "other.com",
+            ownerId: "clerk_other",
+            status: "pending",
+            dkimPrivateKey: "OTHER_PRIV",
+            config: {
+              spamThreshold: 0.7,
+              largeFileStrategy: "bounce",
+              maxAttachmentSize: 10 * 1024 * 1024,
+            },
+            createdAt: 20,
+          },
+        ],
+        mailboxes: [{ _id: "mb_1", domainId: "dom_1", name: "support", type: "shared" }],
+        domainDailyStats: [{ _id: "dds_1", domainId: "dom_1", day: "2026-12-13", received: 9, sent: 1, spam: 0 }],
+      },
+      { subject: "clerk_owner" }
+    );
+
+    const basic = await listBasicDomainsByOwnerHandler(ctx);
+    expect(basic.length).toBe(1);
+    expect(basic[0].name).toBe("acme.com");
+    expect("dkimPrivateKey" in basic[0]).toBe(false);
+    expect(ctx.readsByTable.get("mailboxes") ?? 0).toBe(0);
+    expect(ctx.readsByTable.get("domainDailyStats") ?? 0).toBe(0);
+
+    const unauthCtx = createFakeCtx({ domains: [] }, null);
+    await expect(listBasicDomainsByOwnerHandler(unauthCtx)).rejects.toThrow("Unauthorized");
+
+    // updateDomainConfigHandler full bounds, flooring, strategy, and clearing catchAllMailbox
+    await expect(
+      updateDomainConfigHandler(ctx, {
+        id: "dom_1",
+        config: { maxAttachmentSize: 0 },
+      })
+    ).rejects.toThrow("Invalid max attachment size");
+    await expect(
+      updateDomainConfigHandler(ctx, {
+        id: "dom_1",
+        config: { maxAttachmentSize: 51 * 1024 * 1024 },
+      })
+    ).rejects.toThrow("Invalid max attachment size");
+
+    await updateDomainConfigHandler(ctx, {
+      id: "dom_1",
+      config: {
+        spamThreshold: 0.45,
+        largeFileStrategy: "store",
+        maxAttachmentSize: 25 * 1024 * 1024 + 0.9,
+        catchAllMailbox: "   ",
+      },
+    });
+    const patched = await ctx.db.get("dom_1");
+    expect(patched.config.spamThreshold).toBe(0.45);
+    expect(patched.config.largeFileStrategy).toBe("store");
+    expect(patched.config.maxAttachmentSize).toBe(25 * 1024 * 1024);
+    expect(patched.config.catchAllMailbox).toBeUndefined();
+  });
+
+  test("mailbox update/remove/access handlers enforce domain ownership, post-patch alias invariants, self-forwarding block, catch-all cleanup, caps, and oracle closure", async () => {
+    const tables = () => ({
+      domains: [
+        {
+          _id: "dom_1",
+          name: "acme.com",
+          ownerId: "clerk_owner",
+          config: {
+            spamThreshold: 0.7,
+            largeFileStrategy: "bounce",
+            maxAttachmentSize: 10 * 1024 * 1024,
+            catchAllMailbox: "support",
+          },
+        },
+        {
+          _id: "dom_other",
+          name: "other.com",
+          ownerId: "clerk_other",
+          config: {
+            spamThreshold: 0.7,
+            largeFileStrategy: "bounce",
+            maxAttachmentSize: 10 * 1024 * 1024,
+          },
+        },
+      ],
+      mailboxes: [
+        {
+          _id: "mb_1",
+          domainId: "dom_1",
+          name: "support",
+          displayName: "Support",
+          type: "shared",
+          createdAt: 1,
+        },
+        {
+          _id: "mb_2",
+          domainId: "dom_1",
+          name: "sales",
+          type: "personal",
+          createdAt: 2,
+        },
+        {
+          _id: "mb_other",
+          domainId: "dom_other",
+          name: "info",
+          type: "shared",
+          createdAt: 3,
+        },
+      ],
+      users: [
+        { _id: "usr_owner", clerkId: "clerk_owner", email: "owner@acme.com", name: "Owner", createdAt: 1 },
+        { _id: "usr_mem", clerkId: "clerk_mem", email: "mem@acme.com", name: "Member", createdAt: 2 },
+        { _id: "usr_ext", clerkId: "clerk_ext", email: "ext@evil.com", name: "External", createdAt: 3 },
+      ],
+      mailboxAccess: [
+        { _id: "acc_owner", userId: "usr_owner", mailboxId: "mb_1", role: "owner", createdAt: 1 },
+        { _id: "acc_mem_1", userId: "usr_mem", mailboxId: "mb_1", role: "readonly", createdAt: 2 },
+        { _id: "acc_mem_dup", userId: "usr_mem", mailboxId: "mb_1", role: "member", createdAt: 3 },
+      ],
+      mailboxCounters: [],
+    });
+
+    const ownerCtx = createFakeCtx(tables(), { subject: "clerk_owner" });
+    const otherCtx = createFakeCtx(tables(), { subject: "clerk_other" });
+
+    // createMailboxHandler rejects empty alias forwardTo, self-forwarding, and delimiter injection
+    await expect(
+      createMailboxHandler(ownerCtx, { domainId: "dom_1", name: "alias1", type: "alias" })
+    ).rejects.toThrow("Alias mailboxes require at least one forwarding");
+    await expect(
+      createMailboxHandler(ownerCtx, {
+        domainId: "dom_1",
+        name: "alias1",
+        type: "alias",
+        forwardTo: ["alias1@acme.com"],
+      })
+    ).rejects.toThrow("Mailbox cannot forward to itself");
+    await expect(
+      createMailboxHandler(ownerCtx, {
+        domainId: "dom_1",
+        name: "alias1",
+        type: "alias",
+        forwardTo: ["bad<user>@example.com"],
+      })
+    ).rejects.toThrow("Invalid forwarding email address");
+
+    // updateMailboxHandler preserves omitted fields, validates post-patch alias invariant, and clears displayName on ""
+    await expect(
+      updateMailboxHandler(ownerCtx, { id: "mb_1", type: "alias" })
+    ).rejects.toThrow("Alias mailboxes require at least one forwarding");
+    await expect(
+      updateMailboxHandler(ownerCtx, {
+        id: "mb_1",
+        type: "alias",
+        forwardTo: ["support@acme.com"],
+      })
+    ).rejects.toThrow("Mailbox cannot forward to itself");
+    await updateMailboxHandler(ownerCtx, {
+      id: "mb_1",
+      type: "alias",
+      forwardTo: ["team@example.com"],
+    });
+    expect((await ownerCtx.db.get("mb_1")).displayName).toBe("Support"); // omitted field preserved
+    expect((await ownerCtx.db.get("mb_1")).forwardTo).toEqual(["team@example.com"]);
+    await expect(
+      updateMailboxHandler(ownerCtx, { id: "mb_1", forwardTo: [] })
+    ).rejects.toThrow("Alias mailboxes require at least one forwarding");
+    await updateMailboxHandler(ownerCtx, {
+      id: "mb_1",
+      displayName: "  ",
+      type: "shared",
+      forwardTo: [],
+    });
+    const clearedMb = await ownerCtx.db.get("mb_1");
+    expect(clearedMb.displayName).toBeUndefined();
+    expect(clearedMb.forwardTo).toBeUndefined();
+    expect(clearedMb.type).toBe("shared");
+
+    // Cross-tenant update/remove throws uniform Unauthorized (same as nonexistent ID)
+    await expect(
+      updateMailboxHandler(otherCtx, { id: "mb_1", displayName: "Hack" })
+    ).rejects.toThrow("Unauthorized: Mailbox not found or access denied");
+    await expect(
+      removeMailboxHandler(otherCtx, { id: "mb_1", deleteMessages: true }, "purge")
+    ).rejects.toThrow("Unauthorized: Mailbox not found or access denied");
+    await expect(
+      removeMailboxHandler(otherCtx, { id: "mb_missing", deleteMessages: true }, "purge")
+    ).rejects.toThrow("Unauthorized: Mailbox not found or access denied");
+
+    // listUsersHandler: owner-first, deduped mailboxAccess, owner > member > readonly, isDomainOwner, no clerkId
+    const listedUsers = await listUsersHandler(ownerCtx, { domainId: "dom_1" });
+    expect(listedUsers.length).toBe(2);
+    const ownerRow = listedUsers.find((u) => u._id === "usr_owner");
+    const memRow = listedUsers.find((u) => u._id === "usr_mem");
+    expect(ownerRow.isDomainOwner).toBe(true);
+    expect(ownerRow.role).toBe("owner");
+    expect("clerkId" in ownerRow).toBe(false);
+    expect(memRow.isDomainOwner).toBe(false);
+    expect(memRow.role).toBe("member"); // member beats readonly across duplicate rows
+    expect(memRow.mailboxAccess.length).toBe(1);
+    expect(memRow.mailboxAccess[0].role).toBe("member");
+
+    // grantMailboxAccessHandler: uniform Unauthorized for missing/external users, owner cannot be downgraded
+    await expect(
+      grantMailboxAccessHandler(ownerCtx, {
+        mailboxId: "mb_2",
+        userId: "usr_missing",
+        role: "member",
+      })
+    ).rejects.toThrow("Unauthorized: Use mailbox invitations");
+    await expect(
+      grantMailboxAccessHandler(ownerCtx, {
+        mailboxId: "mb_2",
+        userId: "usr_ext",
+        role: "member",
+      })
+    ).rejects.toThrow("Unauthorized: Use mailbox invitations");
+    await expect(
+      grantMailboxAccessHandler(ownerCtx, {
+        mailboxId: "mb_1",
+        userId: "usr_owner",
+        role: "readonly",
+      })
+    ).rejects.toThrow("Cannot change the domain owner's role");
+
+    // Existing domain member can be granted access to mb_2, then revoked across duplicate rows on mb_1
+    await grantMailboxAccessHandler(ownerCtx, {
+      mailboxId: "mb_2",
+      userId: "usr_mem",
+      role: "member",
+    });
+    await expect(
+      revokeMailboxAccessHandler(ownerCtx, { mailboxId: "mb_1", userId: "usr_owner" })
+    ).rejects.toThrow("Cannot remove the domain owner");
+    await revokeMailboxAccessHandler(ownerCtx, { mailboxId: "mb_1", userId: "usr_mem" });
+    const remainingMb1 = ownerCtx.tables
+      .get("mailboxAccess")
+      .filter((r) => r.mailboxId === "mb_1" && r.userId === "usr_mem");
+    expect(remainingMb1.length).toBe(0);
+
+    // MAX_MEMBERS_PER_MAILBOX (25) blocks new insert, still allows existing role update at cap
+    const capUsers = Array.from({ length: 26 }, (_, i) => ({
+      _id: `u_${i}`,
+      clerkId: `c_${i}`,
+      email: `u${i}@acme.com`,
+      name: `U${i}`,
+      createdAt: i,
+    }));
+    const capAccess = Array.from({ length: 25 }, (_, i) => ({
+      _id: `a_${i}`,
+      userId: `u_${i}`,
+      mailboxId: "mb_cap",
+      role: "readonly",
+      createdAt: i,
+    }));
+    capAccess.push({ _id: "a_dom", userId: "u_25", mailboxId: "mb_other_dom1", role: "member", createdAt: 99 });
+    const capCtx = createFakeCtx(
+      {
+        domains: [{ _id: "dom_cap", name: "cap.com", ownerId: "clerk_owner" }],
+        mailboxes: [
+          { _id: "mb_cap", domainId: "dom_cap", name: "shared", type: "shared" },
+          { _id: "mb_other_dom1", domainId: "dom_cap", name: "other", type: "shared" },
+        ],
+        users: capUsers,
+        mailboxAccess: capAccess,
+      },
+      { subject: "clerk_owner" }
+    );
+    await expect(
+      grantMailboxAccessHandler(capCtx, { mailboxId: "mb_cap", userId: "u_25", role: "member" })
+    ).rejects.toThrow("Mailbox member limit reached");
+    await grantMailboxAccessHandler(capCtx, { mailboxId: "mb_cap", userId: "u_0", role: "member" });
+    expect((await capCtx.db.get("a_0")).role).toBe("member");
+
+    // removeMailboxHandler preserves non-matching catchAllMailbox and clears matching catchAllMailbox
+    await removeMailboxHandler(ownerCtx, { id: "mb_2", deleteMessages: true }, "purge");
+    expect((await ownerCtx.db.get("dom_1")).config.catchAllMailbox).toBe("support");
+    await removeMailboxHandler(ownerCtx, { id: "mb_1", deleteMessages: true }, "purge");
+    expect((await ownerCtx.db.get("dom_1")).config.catchAllMailbox).toBeUndefined();
+    expect(ownerCtx.scheduled.length).toBe(2);
+    expect(ownerCtx.scheduled[1].args).toEqual({ mailboxId: "mb_1", deleteMessages: true });
+  });
+
+  test("invitation & domain-revocation handlers enforce caps, composite-index visibility with >=100 accepted rows, uniform oracles, allowlists, and re-entry prevention", async () => {
+    const historicalAccepted = Array.from({ length: 105 }, (_, i) => ({
+      _id: `inv_old_${i}`,
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      email: i === 0 ? "alice@partner.com" : `old${i}@partner.com`,
+      role: "member",
+      invitedByClerkId: "clerk_owner_secret",
+      status: "accepted",
+      createdAt: i,
+    }));
+
+    const baseTables = {
+      domains: [
+        {
+          _id: "dom_1",
+          name: "acme.com",
+          ownerId: "clerk_owner_secret",
+          dkimPrivateKey: "SUPER_SECRET_KEY",
+        },
+        {
+          _id: "dom_2",
+          name: "victim.com",
+          ownerId: "clerk_victim",
+          dkimPrivateKey: "VICTIM_SECRET",
+        },
+      ],
+      mailboxes: [
+        { _id: "mb_1", domainId: "dom_1", name: "support", type: "shared" },
+        { _id: "mb_2", domainId: "dom_1", name: "team", type: "shared" },
+        { _id: "mb_victim", domainId: "dom_2", name: "ceo", type: "personal" },
+      ],
+      users: [
+        { _id: "usr_owner", clerkId: "clerk_owner_secret", email: "owner@acme.com", name: "Owner", createdAt: 1 },
+      ],
+      mailboxAccess: [],
+      mailboxInvitations: historicalAccepted,
+    };
+
+    const ownerCtx = createFakeCtx(baseTables, {
+      subject: "clerk_owner_secret",
+      email: "owner@acme.com",
+      emailVerified: true,
+    });
+
+    // Rejects self-invite and invalid email
+    await expect(
+      inviteUserToMailboxHandler(ownerCtx, {
+        mailboxId: "mb_1",
+        email: "Owner@Acme.com",
+        role: "member",
+      })
+    ).rejects.toThrow("You already own this domain");
+    await expect(
+      inviteUserToMailboxHandler(ownerCtx, {
+        mailboxId: "mb_1",
+        email: "bad<x>@example.com",
+        role: "member",
+      })
+    ).rejects.toThrow("Valid email address required");
+
+    // Re-opening historical accepted invite & adding a second invite are BOTH visible despite >100 accepted rows
+    const inv1 = await inviteUserToMailboxHandler(ownerCtx, {
+      mailboxId: "mb_1",
+      email: "Alice@Partner.COM",
+      role: "readonly",
+    });
+    const inv2 = await inviteUserToMailboxHandler(ownerCtx, {
+      mailboxId: "mb_2",
+      email: "alice@partner.com",
+      role: "member",
+    });
+
+    // Owner lists pending invitations: explicit allowlist (no invitedByClerkId)
+    const domainPending = await listDomainInvitationsHandler(ownerCtx, { domainId: "dom_1" });
+    expect(domainPending.length).toBe(2);
+    expect("invitedByClerkId" in domainPending[0]).toBe(false);
+
+    // Invitee lists own pending invitations: explicit allowlist (no ownerId, no dkimPrivateKey, no invitedByClerkId)
+    const inviteeCtx = createFakeCtx(
+      Object.fromEntries(ownerCtx.tables.entries()),
+      { subject: "clerk_alice", email: "alice@partner.com", emailVerified: true, name: "Alice" }
+    );
+    const myPending = await listMyInvitationsHandler(inviteeCtx);
+    expect(myPending.length).toBe(2);
+    expect("invitedByClerkId" in myPending[0]).toBe(false);
+    expect("ownerId" in myPending[0]).toBe(false);
+    expect("dkimPrivateKey" in myPending[0]).toBe(false);
+    expect(myPending[0].domainName).toBe("acme.com");
+
+    // Unverified email degrades to [] without throwing
+    const unverifiedCtx = createFakeCtx(
+      Object.fromEntries(ownerCtx.tables.entries()),
+      { subject: "clerk_alice", email: "alice@partner.com", emailVerified: false }
+    );
+    expect(await listMyInvitationsHandler(unverifiedCtx)).toEqual([]);
+
+    // Wrong-user accept throws uniform Unauthorized (identical to missing invitation ID)
+    const wrongUserCtx = createFakeCtx(
+      Object.fromEntries(ownerCtx.tables.entries()),
+      { subject: "clerk_eve", email: "eve@evil.com", emailVerified: true }
+    );
+    await expect(
+      acceptMailboxInvitationHandler(wrongUserCtx, { invitationId: inv1.invitationId })
+    ).rejects.toThrow("Unauthorized: Invitation not found or access denied");
+    await expect(
+      acceptMailboxInvitationHandler(wrongUserCtx, { invitationId: "inv_missing" })
+    ).rejects.toThrow("Unauthorized: Invitation not found or access denied");
+
+    // Invitee accepts inv1 -> creates user & mailboxAccess; inv2 stays pending
+    const accepted = await acceptMailboxInvitationHandler(inviteeCtx, {
+      invitationId: inv1.invitationId,
+    });
+    expect(accepted.success).toBe(true);
+    const aliceUser = inviteeCtx.tables
+      .get("users")
+      .find((u) => u.clerkId === "clerk_alice");
+    expect(aliceUser).toBeTruthy();
+
+    // Cancel on already-accepted invite rejects after verifying domain ownership; foreign cancel throws uniform Unauthorized
+    const ownerPostAcceptCtx = createFakeCtx(
+      Object.fromEntries(inviteeCtx.tables.entries()),
+      { subject: "clerk_owner_secret", email: "owner@acme.com", emailVerified: true }
+    );
+    await expect(
+      cancelMailboxInvitationHandler(ownerPostAcceptCtx, { invitationId: inv1.invitationId })
+    ).rejects.toThrow("Invitation is no longer pending");
+    const foreignOwnerCtx = createFakeCtx(
+      Object.fromEntries(inviteeCtx.tables.entries()),
+      { subject: "clerk_victim" }
+    );
+    await expect(
+      cancelMailboxInvitationHandler(foreignOwnerCtx, { invitationId: inv2.invitationId })
+    ).rejects.toThrow("Unauthorized: Invitation not found or access denied");
+
+    // revokeDomainUserAccessHandler: idempotent no-op for missing user ID, blocks owner removal, removes access + pending inv2
+    expect(
+      await revokeDomainUserAccessHandler(ownerPostAcceptCtx, {
+        domainId: "dom_1",
+        userId: "usr_nonexistent",
+      })
+    ).toEqual({ removedCount: 0, cancelledInvites: 0 });
+    await expect(
+      revokeDomainUserAccessHandler(ownerPostAcceptCtx, {
+        domainId: "dom_1",
+        userId: "usr_owner",
+      })
+    ).rejects.toThrow("Cannot remove the domain owner");
+
+    // Non-member foreign userId with matching pending email must NOT cancel invites (zero correlation)
+    const preRevokeTables = Object.fromEntries(inviteeCtx.tables.entries());
+    preRevokeTables.users = [
+      ...preRevokeTables.users,
+      { _id: "usr_foreign_only", clerkId: "clerk_foreign", email: "pendingonly@partner.com", name: "Foreign", createdAt: 99 },
+    ];
+    preRevokeTables.mailboxInvitations = [
+      ...preRevokeTables.mailboxInvitations,
+      {
+        _id: "inv_foreign_pending",
+        domainId: "dom_1",
+        mailboxId: "mb_2",
+        email: "pendingonly@partner.com",
+        role: "readonly",
+        invitedByClerkId: "clerk_owner_secret",
+        status: "pending",
+        createdAt: 999,
+      },
+    ];
+    const ownerCorrelationCtx = createFakeCtx(preRevokeTables, {
+      subject: "clerk_owner_secret",
+      email: "owner@acme.com",
+      emailVerified: true,
+    });
+    expect(
+      await revokeDomainUserAccessHandler(ownerCorrelationCtx, {
+        domainId: "dom_1",
+        userId: "usr_foreign_only",
+      })
+    ).toEqual({ removedCount: 0, cancelledInvites: 0 });
+    expect(await ownerCorrelationCtx.db.get("inv_foreign_pending")).not.toBeNull();
+
+    const revoked = await revokeDomainUserAccessHandler(ownerPostAcceptCtx, {
+      domainId: "dom_1",
+      userId: aliceUser._id,
+    });
+    expect(revoked).toEqual({ removedCount: 1, cancelledInvites: 1 });
+    expect(
+      await listDomainInvitationsHandler(ownerPostAcceptCtx, { domainId: "dom_1" })
+    ).toEqual([]);
+
+    // MAX_INVITATIONS_PER_DOMAIN (100) blocks new invite AND re-open, while allowing pending role update at cap
+    const hundredPending = Array.from({ length: 100 }, (_, i) => ({
+      _id: `p_inv_${i}`,
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      email: `p${i}@partner.com`,
+      role: "readonly",
+      invitedByClerkId: "clerk_owner_secret",
+      status: "pending",
+      createdAt: i,
+    }));
+    hundredPending.push({
+      _id: "acc_old_inv",
+      domainId: "dom_1",
+      mailboxId: "mb_1",
+      email: "reopen@partner.com",
+      role: "readonly",
+      invitedByClerkId: "clerk_owner_secret",
+      status: "accepted",
+      createdAt: 1,
+    });
+    const capInvCtx = createFakeCtx(
+      {
+        domains: baseTables.domains,
+        mailboxes: baseTables.mailboxes,
+        mailboxInvitations: hundredPending,
+      },
+      { subject: "clerk_owner_secret", email: "owner@acme.com", emailVerified: true }
+    );
+    await expect(
+      inviteUserToMailboxHandler(capInvCtx, {
+        mailboxId: "mb_1",
+        email: "new101@partner.com",
+        role: "member",
+      })
+    ).rejects.toThrow("Invitation limit reached");
+    await expect(
+      inviteUserToMailboxHandler(capInvCtx, {
+        mailboxId: "mb_1",
+        email: "reopen@partner.com",
+        role: "member",
+      })
+    ).rejects.toThrow("Invitation limit reached");
+    const updatedAtCap = await inviteUserToMailboxHandler(capInvCtx, {
+      mailboxId: "mb_1",
+      email: "p0@partner.com",
+      role: "member",
+    });
+    expect(updatedAtCap.invitationId).toBe("p_inv_0");
+    expect((await capInvCtx.db.get("p_inv_0")).role).toBe("member");
   });
 });

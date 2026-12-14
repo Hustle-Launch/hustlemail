@@ -414,7 +414,10 @@ function ClerkBillingSyncAndTable({
         lastDivergenceKeyRef.current = key;
         void runSync(!billingDisabled && Boolean(liveSubscriptionPro));
       }
+      return;
     }
+
+    lastDivergenceKeyRef.current = null;
   }, [
     billingDisabled,
     clientIsPro,

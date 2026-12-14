@@ -19,6 +19,7 @@ import type * as lib_cleanup from "../lib/cleanup.js";
 import type * as lib_dkim_stub from "../lib/dkim_stub.js";
 import type * as lib_dns_verify from "../lib/dns_verify.js";
 import type * as lib_domains from "../lib/domains.js";
+import type * as lib_invitations from "../lib/invitations.js";
 import type * as lib_limits from "../lib/limits.js";
 import type * as lib_mailboxes from "../lib/mailboxes.js";
 import type * as lib_messages from "../lib/messages.js";
@@ -49,6 +50,7 @@ declare const fullApi: ApiFromModules<{
   "lib/dkim_stub": typeof lib_dkim_stub;
   "lib/dns_verify": typeof lib_dns_verify;
   "lib/domains": typeof lib_domains;
+  "lib/invitations": typeof lib_invitations;
   "lib/limits": typeof lib_limits;
   "lib/mailboxes": typeof lib_mailboxes;
   "lib/messages": typeof lib_messages;

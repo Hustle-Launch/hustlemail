@@ -9,8 +9,13 @@ import {
   getWeeklySinceDayUtc,
   isAlreadyExistsError,
   isValidPublicDomain,
+  parseForwardToInput,
+  resolveSelectedDomainId,
+  validateDisplayName,
   validateDnsSelector,
   validateDomainInput,
+  validateDomainSettingsConfig,
+  validateEmailAddress,
   validateMailboxName,
 } from "./lib/domains";
 import { handleDnsGet } from "./lib/api/dns";
@@ -18,6 +23,10 @@ import { ConvexEnabledContext } from "./components/convex-provider";
 import { ClerkEnabledContext } from "./components/clerk-provider";
 import { BillingPanel } from "./components/billing/billing-panel";
 import DomainsPage from "./app/(app)/(private)/dashboard/page";
+import NewDomainPage from "./app/(app)/(private)/dashboard/domains/new/page";
+import MailboxesPage from "./app/(app)/(private)/dashboard/mailboxes/page";
+import UsersPage from "./app/(app)/(private)/dashboard/users/page";
+import SettingsPage from "./app/(app)/(private)/dashboard/settings/page";
 
 describe("Client domain & mailbox helpers (apps/web/lib/domains.ts)", () => {
   test("validates and normalizes public RFC 1035 domains and rejects unsafe inputs", () => {
@@ -117,10 +126,106 @@ describe("Client domain & mailbox helpers (apps/web/lib/domains.ts)", () => {
       formatConvexError(new Error("Domain acme.com is already registered"))
     ).toBe("This domain is already registered on HustleMail.");
     expect(
+      formatConvexError(new Error("Mailbox cannot forward to itself"))
+    ).toBe("A mailbox cannot forward to itself.");
+    expect(
+      formatConvexError(new Error("Cannot remove the domain owner"))
+    ).toBe("The domain owner cannot be removed.");
+    expect(
+      formatConvexError(new Error("Unauthorized: Invitation not found or access denied"))
+    ).toBe("This invitation could not be found or is no longer available.");
+    expect(
       formatConvexError(
         new Error("ArgumentValidationError: [Request ID: abc123] internal validator stack")
       )
     ).toBe("Something went wrong. Please try again.");
+  });
+
+  test("validates email addresses, forwarding lists, display names, domain settings config, and domain selection", () => {
+    expect(validateEmailAddress("  Alice@Example.COM  ")).toEqual({
+      valid: true,
+      normalized: "alice@example.com",
+      error: null,
+    });
+    for (const bad of ["", "nope", "a..b@example.com", ".a@example.com", "a<x>@example.com", "a@b..com"]) {
+      expect(validateEmailAddress(bad).valid).toBe(false);
+    }
+
+    expect(
+      parseForwardToInput(" Alice@One.com, alice@one.com\nbob@two.com ", {
+        required: true,
+        selfAddress: "info@acme.com",
+      })
+    ).toEqual({
+      valid: true,
+      addresses: ["alice@one.com", "bob@two.com"],
+      error: null,
+    });
+    expect(parseForwardToInput("", { required: true }).valid).toBe(false);
+    expect(
+      parseForwardToInput("info@acme.com", {
+        required: true,
+        selfAddress: "info@acme.com",
+      }).valid
+    ).toBe(false);
+    expect(
+      parseForwardToInput(
+        Array.from({ length: 11 }, (_, i) => `u${i}@example.com`).join(","),
+        { required: true }
+      ).valid
+    ).toBe(false);
+
+    expect(validateDisplayName("  Support Team  ")).toEqual({
+      valid: true,
+      normalized: "Support Team",
+      error: null,
+    });
+    expect(validateDisplayName("   ").normalized).toBeUndefined();
+    expect(validateDisplayName("x".repeat(101)).valid).toBe(false);
+
+    const validSettings = validateDomainSettingsConfig({
+      spamThresholdText: "0.65",
+      largeFileStrategy: "store",
+      maxAttachmentSizeMbText: "25",
+      catchAllMailbox: "Support",
+    });
+    expect(validSettings.valid).toBe(true);
+    expect(validSettings.value).toEqual({
+      spamThreshold: 0.65,
+      largeFileStrategy: "store",
+      maxAttachmentSize: 25 * 1024 * 1024,
+      catchAllMailbox: "support",
+    });
+    expect(
+      validateDomainSettingsConfig({
+        spamThresholdText: "1.5",
+        largeFileStrategy: "bounce",
+        maxAttachmentSizeMbText: "10",
+        catchAllMailbox: "",
+      }).valid
+    ).toBe(false);
+    expect(
+      validateDomainSettingsConfig({
+        spamThresholdText: "0.7",
+        largeFileStrategy: "bounce",
+        maxAttachmentSizeMbText: "99",
+        catchAllMailbox: "",
+      }).valid
+    ).toBe(false);
+
+    const owned = [{ _id: "dom_a" }, { _id: "dom_b" }];
+    expect(resolveSelectedDomainId(owned, "dom_b")).toEqual({
+      selectedId: "dom_b",
+      wasInvalidRequest: false,
+    });
+    expect(resolveSelectedDomainId(owned, "dom_missing")).toEqual({
+      selectedId: "dom_a",
+      wasInvalidRequest: true,
+    });
+    expect(resolveSelectedDomainId([], "dom_missing")).toEqual({
+      selectedId: null,
+      wasInvalidRequest: true,
+    });
   });
 });
 
@@ -189,7 +294,7 @@ describe("GET /api/dns/[domain] custom selector, FQDN cap & pending DKIM support
       "pending"
     );
 
-    // Without dkimPending=1, literal p=pending fails DKIM verification
+    // Without dkimPending=1, literal p=pending and empty p= both fail DKIM verification
     const literalPendingReq = new NextRequest(
       "https://mail.hustlelaunch.com/api/dns/acme.com?selector=hustlemailxyz"
     );
@@ -213,6 +318,44 @@ describe("GET /api/dns/[domain] custom selector, FQDN cap & pending DKIM support
     expect(literalBody.checks.find((c) => c.type === "TXT (DKIM)").status).toBe(
       "fail"
     );
+
+    const emptyDkimRes = await handleDnsGet(literalPendingReq, "acme.com", {
+      getAuth: async () => ({ userId: "u1" }),
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+          if (host === "hustlemailxyz._domainkey.acme.com") {
+            return [["v=DKIM1; k=rsa; p="]];
+          }
+          return enodata();
+        },
+        resolveCname: enodata,
+      },
+    });
+    const emptyDkimBody = await emptyDkimRes.json();
+    expect(emptyDkimBody.verified).toBe(false);
+    expect(emptyDkimBody.checks.find((c) => c.type === "TXT (DKIM)").status).toBe(
+      "fail"
+    );
+
+    // Optional app.<domain> CNAME pointing elsewhere does not block required MX+SPF verification
+    const externalCnameRes = await handleDnsGet(pendingReq, "acme.com", {
+      getAuth: async () => ({ userId: "u1" }),
+      resolver: {
+        resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com" }],
+        resolveTxt: async (host) => {
+          if (host === "acme.com") return [["v=spf1 include:_spf.resend.com ~all"]];
+          return enodata();
+        },
+        resolveCname: async () => ["existing-app.vercel.app"],
+      },
+    });
+    const externalCnameBody = await externalCnameRes.json();
+    expect(externalCnameBody.verified).toBe(true);
+    expect(externalCnameBody.checks.find((c) => c.type === "CNAME").status).toBe(
+      "fail"
+    );
   });
 });
 
@@ -229,6 +372,48 @@ describe("Dashboard fallback render safety (SSR)", () => {
     expect(html).toContain("Live domain management is unavailable");
     expect(html).not.toContain("mycompany.com");
     expect(html).not.toContain("startup.io");
+  });
+
+  test("NewDomainPage, MailboxesPage, UsersPage, and SettingsPage render accessible fallbacks with zero mock strings when ConvexProvider is unmounted", () => {
+    const renderWithoutProviders = (Component) =>
+      renderToStaticMarkup(
+        React.createElement(
+          ClerkEnabledContext.Provider,
+          { value: false },
+          React.createElement(
+            ConvexEnabledContext.Provider,
+            { value: false },
+            React.createElement(Component)
+          )
+        )
+      );
+
+    const newDomainHtml = renderWithoutProviders(NewDomainPage);
+    expect(newDomainHtml).toContain('data-testid="new-domain-backend-unavailable"');
+    expect(newDomainHtml).toContain("Domain creation is unavailable");
+
+    const mailboxesHtml = renderWithoutProviders(MailboxesPage);
+    expect(mailboxesHtml).toContain('data-testid="mailboxes-backend-unavailable"');
+    expect(mailboxesHtml).toContain("Live mailbox management is unavailable");
+    expect(mailboxesHtml).not.toContain("alice@mycompany.com");
+    expect(mailboxesHtml).not.toContain("bob@mycompany.com");
+    expect(mailboxesHtml).not.toContain("mycompany.com");
+
+    const usersHtml = renderWithoutProviders(UsersPage);
+    expect(usersHtml).toContain('data-testid="users-backend-unavailable"');
+    expect(usersHtml).toContain("Live user management is unavailable");
+    expect(usersHtml).not.toContain("Alice Smith");
+    expect(usersHtml).not.toContain("Bob Johnson");
+    expect(usersHtml).not.toContain("alice@mycompany.com");
+
+    const settingsHtml = renderWithoutProviders(SettingsPage);
+    expect(settingsHtml).toContain('data-testid="settings-backend-unavailable"');
+    expect(settingsHtml).toContain("Domain Email Settings");
+    expect(settingsHtml).toContain("Account &amp; Security");
+    expect(settingsHtml).toContain("Billing &amp; Programmatic Access");
+    expect(settingsHtml).not.toContain("hm_example_placeholder_key");
+    expect(settingsHtml).not.toContain("cm_live_");
+    expect(settingsHtml).not.toContain("OpenRouter");
   });
 
   test("BillingPanel renders billing-pending-activation and hides test-mode banner when billingEnabled is false", () => {

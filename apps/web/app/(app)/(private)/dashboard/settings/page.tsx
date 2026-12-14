@@ -1,38 +1,673 @@
 /**
- * Settings page for domain and account configuration.
- * @module app/(private)/dashboard/settings/page
+ * Live Settings page combining:
+ * 1. Domain Email Settings backed by Convex (`domains:listBasic`, `mailboxes:listByDomain`, `domains:updateConfig`)
+ * 2. Account & Security backed by Clerk (`useUser`, `useClerk().openUserProfile`) — decoupled from domain state
+ * 3. Billing & Programmatic Access summary (honest status, zero hardcoded placeholder keys)
+ * @module app/(app)/(private)/dashboard/settings/page
  */
 
 "use client";
 
-import { useState } from "react";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useClerk, useUser } from "@clerk/nextjs";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
   Settings,
-  Key,
-  Bell,
   Shield,
-  Code,
-  Trash,
-  Copy,
-  Check,
-  Eye,
-  EyeOff,
+  Key,
+  CreditCard,
+  Loader2,
+  AlertCircle,
+  CheckCircle2,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
+import { clerkDarkAppearance, useClerkEnabled } from "@/components/clerk-provider";
+import { useConvexEnabled } from "@/components/convex-provider";
+import {
+  DashboardErrorBoundary,
+  DashboardNoDomainsState,
+  DashboardUnauthenticatedState,
+  DashboardUnavailableState,
+  DomainSelectorBar,
+} from "@/components/dashboard/dashboard-convex-states";
+import {
+  MailboxSummary,
+  SafeDomainRecord,
+  domainsListBasicRef,
+  domainsUpdateConfigRef,
+  mailboxesListByDomainRef,
+} from "@/lib/convex-api";
+import {
+  formatConvexError,
+  resolveSelectedDomainId,
+  validateDomainSettingsConfig,
+} from "@/lib/domains";
+
+type LargeFileStrategy = "store" | "bounce" | "byo";
+
+function SettingsDomainSkeleton() {
+  return (
+    <div aria-busy="true" className="space-y-4">
+      <div role="status" className="sr-only">
+        Loading domain settings…
+      </div>
+      <div
+        aria-hidden="true"
+        className="h-12 rounded-xl border border-zinc-800 bg-zinc-900/50 animate-pulse"
+      />
+      <div
+        aria-hidden="true"
+        className="h-64 rounded-xl border border-zinc-800 bg-zinc-900/50 animate-pulse"
+      />
+    </div>
+  );
+}
+
+function formatMbFromBytes(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  if (!Number.isFinite(mb) || mb <= 0) return "10";
+  return Number.isInteger(mb) ? String(mb) : String(Math.round(mb * 10) / 10);
+}
+
+function DomainSettingsForm({
+  domain,
+  mailboxes,
+  onStatusAnnounce,
+  onBusyChange,
+}: {
+  domain: SafeDomainRecord;
+  mailboxes: readonly MailboxSummary[] | undefined;
+  onStatusAnnounce: (msg: string) => void;
+  onBusyChange: (busy: boolean) => void;
+}) {
+  const updateConfig = useMutation(domainsUpdateConfigRef);
+
+  const [spamThresholdText, setSpamThresholdText] = useState(
+    String(domain.config.spamThreshold)
+  );
+  const [largeFileStrategy, setLargeFileStrategy] =
+    useState<LargeFileStrategy>(domain.config.largeFileStrategy);
+  const [maxAttachmentSizeMbText, setMaxAttachmentSizeMbText] = useState(
+    formatMbFromBytes(domain.config.maxAttachmentSize)
+  );
+  const [catchAllMailbox, setCatchAllMailbox] = useState(
+    domain.config.catchAllMailbox ?? ""
+  );
+
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      onBusyChange(false);
+    };
+  }, [onBusyChange]);
+
+  const persistedSnapshot = useMemo(
+    () => ({
+      spamThresholdText: String(domain.config.spamThreshold),
+      largeFileStrategy: domain.config.largeFileStrategy,
+      maxAttachmentSizeMbText: formatMbFromBytes(
+        domain.config.maxAttachmentSize
+      ),
+      catchAllMailbox: domain.config.catchAllMailbox ?? "",
+    }),
+    [
+      domain.config.spamThreshold,
+      domain.config.largeFileStrategy,
+      domain.config.maxAttachmentSize,
+      domain.config.catchAllMailbox,
+    ]
+  );
+
+  const isDirty =
+    spamThresholdText !== persistedSnapshot.spamThresholdText ||
+    largeFileStrategy !== persistedSnapshot.largeFileStrategy ||
+    maxAttachmentSizeMbText !== persistedSnapshot.maxAttachmentSizeMbText ||
+    catchAllMailbox !== persistedSnapshot.catchAllMailbox;
+
+  // Sync external reactive Convex updates only when the user has no unsaved edits
+  const prevSnapshotRef = useRef(persistedSnapshot);
+  useEffect(() => {
+    const prev = prevSnapshotRef.current;
+    prevSnapshotRef.current = persistedSnapshot;
+    const wasCleanBeforeUpdate =
+      spamThresholdText === prev.spamThresholdText &&
+      largeFileStrategy === prev.largeFileStrategy &&
+      maxAttachmentSizeMbText === prev.maxAttachmentSizeMbText &&
+      catchAllMailbox === prev.catchAllMailbox;
+
+    if (wasCleanBeforeUpdate) {
+      setSpamThresholdText(persistedSnapshot.spamThresholdText);
+      setLargeFileStrategy(persistedSnapshot.largeFileStrategy);
+      setMaxAttachmentSizeMbText(persistedSnapshot.maxAttachmentSizeMbText);
+      setCatchAllMailbox(persistedSnapshot.catchAllMailbox);
+    }
+  }, [
+    persistedSnapshot,
+    spamThresholdText,
+    largeFileStrategy,
+    maxAttachmentSizeMbText,
+    catchAllMailbox,
+  ]);
+
+  const mailboxesLoading = mailboxes === undefined;
+  const mailboxList = mailboxes ?? [];
+  const hasOrphanedCatchAll =
+    Boolean(catchAllMailbox) &&
+    !mailboxesLoading &&
+    !mailboxList.some((mb) => mb.name === catchAllMailbox);
+
+  const handleReset = () => {
+    setSpamThresholdText(persistedSnapshot.spamThresholdText);
+    setLargeFileStrategy(persistedSnapshot.largeFileStrategy);
+    setMaxAttachmentSizeMbText(persistedSnapshot.maxAttachmentSizeMbText);
+    setCatchAllMailbox(persistedSnapshot.catchAllMailbox);
+    setFieldError(null);
+    setSubmitError(null);
+    setSavedNotice(null);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingRef.current || mailboxesLoading) return;
+
+    const validation = validateDomainSettingsConfig({
+      spamThresholdText,
+      largeFileStrategy,
+      maxAttachmentSizeMbText,
+      catchAllMailbox,
+    });
+    if (!validation.valid || !validation.value) {
+      setFieldError(validation.error);
+      return;
+    }
+
+    savingRef.current = true;
+    setIsSaving(true);
+    onBusyChange(true);
+    setFieldError(null);
+    setSubmitError(null);
+    setSavedNotice(null);
+
+    try {
+      await updateConfig({
+        id: domain._id,
+        config: {
+          spamThreshold: validation.value.spamThreshold,
+          largeFileStrategy: validation.value.largeFileStrategy,
+          maxAttachmentSize: validation.value.maxAttachmentSize,
+          catchAllMailbox: validation.value.catchAllMailbox,
+        },
+      });
+      // Canonicalize numeric formatting so equivalent inputs ("0.70", "10.0") clear isDirty
+      setSpamThresholdText(String(validation.value.spamThreshold));
+      setMaxAttachmentSizeMbText(
+        formatMbFromBytes(validation.value.maxAttachmentSize)
+      );
+      setCatchAllMailbox(validation.value.catchAllMailbox);
+      const msg = `Saved email settings for ${domain.name}.`;
+      setSavedNotice(msg);
+      onStatusAnnounce(msg);
+    } catch (err: unknown) {
+      setSubmitError(
+        formatConvexError(
+          err,
+          `Could not save settings for ${domain.name}. Please try again.`
+        )
+      );
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+      onBusyChange(false);
+    }
+  };
+
+  return (
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5" noValidate>
+      <div className="grid gap-5 sm:grid-cols-2">
+        {/* Spam Threshold */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="settings-spam-threshold"
+            className="block text-sm font-medium text-zinc-200"
+          >
+            Spam score threshold
+          </label>
+          <Input
+            id="settings-spam-threshold"
+            type="number"
+            inputMode="decimal"
+            min="0"
+            max="1"
+            step="0.05"
+            value={spamThresholdText}
+            disabled={isSaving}
+            aria-describedby="settings-spam-hint"
+            onChange={(e) => {
+              setSpamThresholdText(e.target.value);
+              setFieldError(null);
+              setSavedNotice(null);
+            }}
+            className="border-zinc-700 bg-zinc-950 text-white"
+          />
+          <p id="settings-spam-hint" className="text-xs text-zinc-400">
+            Range 0.0–1.0. Lower values filter more aggressively; default is 0.7.
+          </p>
+        </div>
+
+        {/* Max Attachment Size */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="settings-max-attachment"
+            className="block text-sm font-medium text-zinc-200"
+          >
+            Max attachment size (MB)
+          </label>
+          <Input
+            id="settings-max-attachment"
+            type="number"
+            inputMode="decimal"
+            min="1"
+            max="50"
+            step="1"
+            value={maxAttachmentSizeMbText}
+            disabled={isSaving}
+            aria-describedby="settings-attachment-hint"
+            onChange={(e) => {
+              setMaxAttachmentSizeMbText(e.target.value);
+              setFieldError(null);
+              setSavedNotice(null);
+            }}
+            className="border-zinc-700 bg-zinc-950 text-white"
+          />
+          <p id="settings-attachment-hint" className="text-xs text-zinc-400">
+            Between 1 MB and 50 MB per incoming email.
+          </p>
+        </div>
+      </div>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        {/* Large File Strategy */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="settings-large-file-strategy"
+            className="block text-sm font-medium text-zinc-200"
+          >
+            Oversized attachment handling
+          </label>
+          <select
+            id="settings-large-file-strategy"
+            value={largeFileStrategy}
+            disabled={isSaving}
+            aria-describedby="settings-strategy-hint"
+            onChange={(e) => {
+              setLargeFileStrategy(e.target.value as LargeFileStrategy);
+              setFieldError(null);
+              setSavedNotice(null);
+            }}
+            className="flex h-9 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1 text-sm text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+          >
+            <option value="bounce">Reject oversized emails (Bounce)</option>
+            <option value="store">
+              Store attachments in HustleMail cloud storage
+            </option>
+            <option value="byo">Use external storage link (Bring Your Own)</option>
+          </select>
+          <p id="settings-strategy-hint" className="text-xs text-zinc-400">
+            Applies when an incoming message exceeds your attachment size limit.
+          </p>
+        </div>
+
+        {/* Catch-All Mailbox */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="settings-catch-all"
+            className="block text-sm font-medium text-zinc-200"
+          >
+            Catch-all mailbox
+          </label>
+          <select
+            id="settings-catch-all"
+            value={catchAllMailbox}
+            disabled={isSaving || mailboxesLoading}
+            aria-describedby="settings-catchall-hint"
+            onChange={(e) => {
+              setCatchAllMailbox(e.target.value);
+              setFieldError(null);
+              setSavedNotice(null);
+            }}
+            className="flex h-9 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1 text-sm text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:opacity-60"
+          >
+            <option value="">
+              {mailboxesLoading
+                ? "Loading mailboxes…"
+                : "Disabled (reject unknown addresses)"}
+            </option>
+            {mailboxesLoading && catchAllMailbox && (
+              <option value={catchAllMailbox}>
+                {catchAllMailbox}@{domain.name}
+              </option>
+            )}
+            {hasOrphanedCatchAll && (
+              <option value={catchAllMailbox}>
+                {catchAllMailbox}@{domain.name} (mailbox deleted — select another
+                or disable)
+              </option>
+            )}
+            {mailboxList.map((mb) => (
+              <option key={mb._id} value={mb.name}>
+                {mb.name}@{domain.name} ({mb.type})
+              </option>
+            ))}
+          </select>
+          <p id="settings-catchall-hint" className="text-xs text-zinc-400">
+            Routes mail sent to unmatched addresses on {domain.name}.
+          </p>
+        </div>
+      </div>
+
+      {(fieldError || submitError) && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-900/60 bg-red-950/40 px-3 py-2 text-sm text-red-200"
+        >
+          {fieldError ?? submitError}
+        </div>
+      )}
+
+      {savedNotice && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-sm text-emerald-200"
+        >
+          <CheckCircle2
+            className="h-4 w-4 shrink-0 text-emerald-400"
+            aria-hidden="true"
+          />
+          <span>{savedNotice}</span>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={isSaving || !isDirty}
+          onClick={handleReset}
+          className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
+        >
+          Reset
+        </Button>
+        <Button
+          type="submit"
+          disabled={isSaving || mailboxesLoading || !isDirty}
+          className="bg-indigo-600 text-white hover:bg-indigo-500"
+        >
+          {isSaving ? (
+            <>
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+              Saving…
+            </>
+          ) : (
+            "Save Settings"
+          )}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function DomainSettingsLiveSection({
+  requestedDomainId,
+}: {
+  requestedDomainId: string | null;
+}) {
+  const router = useRouter();
+  const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+
+  const domains = useQuery(
+    domainsListBasicRef,
+    isAuthenticated ? {} : "skip"
+  );
+
+  const { selectedId: selectedDomainId, wasInvalidRequest } = useMemo(
+    () => resolveSelectedDomainId(domains ?? [], requestedDomainId),
+    [domains, requestedDomainId]
+  );
+
+  const selectedDomain = useMemo(
+    () => (domains ?? []).find((d) => d._id === selectedDomainId) ?? null,
+    [domains, selectedDomainId]
+  );
+
+  const mailboxes = useQuery(
+    mailboxesListByDomainRef,
+    isAuthenticated && selectedDomainId
+      ? { domainId: selectedDomainId }
+      : "skip"
+  );
+
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = useState("");
+  const [isFormBusy, setIsFormBusy] = useState(false);
+
+  useEffect(() => {
+    if (!domains || !wasInvalidRequest) return;
+    if (selectedDomainId) {
+      setFallbackNotice(
+        "The requested domain was not found under your account. Showing your available domain instead."
+      );
+      router.replace(
+        `/dashboard/settings?domainId=${encodeURIComponent(selectedDomainId)}`,
+        { scroll: false }
+      );
+    } else {
+      router.replace("/dashboard/settings", { scroll: false });
+    }
+  }, [domains, wasInvalidRequest, selectedDomainId, router]);
+
+  const handleSelectDomain = (nextDomainId: string) => {
+    setFallbackNotice(null);
+    router.replace(
+      `/dashboard/settings?domainId=${encodeURIComponent(nextDomainId)}`,
+      { scroll: false }
+    );
+  };
+
+  if (isAuthLoading || (isAuthenticated && domains === undefined)) {
+    return <SettingsDomainSkeleton />;
+  }
+
+  if (!isAuthenticated) {
+    const redirectPath = requestedDomainId
+      ? `/dashboard/settings?domainId=${encodeURIComponent(requestedDomainId)}`
+      : "/dashboard/settings";
+    return (
+      <DashboardUnauthenticatedState
+        redirectPath={redirectPath}
+        resourceLabel="domain settings"
+        testId="settings-unauthenticated-state"
+      />
+    );
+  }
+
+  const domainList = domains ?? [];
+  if (domainList.length === 0 || !selectedDomain) {
+    return (
+      <DashboardNoDomainsState
+        heading="No domains configured yet"
+        description="Add a domain to configure spam thresholds, attachment size limits, and catch-all routing."
+        testId="settings-no-domains-state"
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div role="status" aria-live="polite" className="sr-only">
+        {statusAnnouncement}
+      </div>
+
+      <DomainSelectorBar
+        id="settings-domain-selector"
+        domains={domainList}
+        selectedDomainId={selectedDomain._id}
+        onSelectDomain={handleSelectDomain}
+        disabled={isFormBusy}
+      />
+
+      {fallbackNotice && (
+        <div
+          role="status"
+          className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
+            <span>{fallbackNotice}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={() => setFallbackNotice(null)}
+            className="text-amber-200 hover:text-white"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <DomainSettingsForm
+        key={selectedDomain._id}
+        domain={selectedDomain}
+        mailboxes={mailboxes}
+        onStatusAnnounce={setStatusAnnouncement}
+        onBusyChange={setIsFormBusy}
+      />
+    </div>
+  );
+}
+
+function ClerkAccountSecurityControls() {
+  const { isLoaded, user } = useUser();
+  const { openUserProfile } = useClerk();
+
+  const openProfile = () => {
+    openUserProfile({ appearance: clerkDarkAppearance });
+  };
+
+  if (!isLoaded) {
+    return (
+      <div
+        aria-busy="true"
+        className="h-28 rounded-lg bg-zinc-800/60 animate-pulse"
+      />
+    );
+  }
+
+  if (!user) {
+    return (
+      <p className="text-sm text-zinc-400">
+        Sign in to manage two-factor authentication, password, and active
+        sessions.
+      </p>
+    );
+  }
+
+  const primaryEmail = user.primaryEmailAddress?.emailAddress ?? "—";
+  const displayName = user.fullName || user.username || primaryEmail;
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-lg bg-zinc-800/80 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-white truncate">
+            {displayName}
+          </p>
+          <p className="mt-0.5 text-xs text-zinc-400 truncate">
+            {primaryEmail}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={openProfile}
+          className="border-zinc-600 text-zinc-100 hover:bg-zinc-700"
+        >
+          Manage Profile
+        </Button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-zinc-800/80 p-4">
+        <div>
+          <p className="text-sm font-medium text-white">
+            Two-factor authentication &amp; password
+          </p>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Configure authenticator apps, passkeys, and password settings
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={openProfile}
+          className="border-zinc-600 text-zinc-100 hover:bg-zinc-700"
+        >
+          Manage Security
+        </Button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-zinc-800/80 p-4">
+        <div>
+          <p className="text-sm font-medium text-white">
+            Active sessions &amp; account removal
+          </p>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Review signed-in devices or permanently close your Clerk account
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={openProfile}
+          className="border-zinc-600 text-zinc-100 hover:bg-zinc-700"
+        >
+          Manage Sessions
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function DomainSettingsLiveShell() {
+  const searchParams = useSearchParams();
+  const rawDomainId = searchParams.get("domainId")?.trim() || null;
+
+  return (
+    <DashboardErrorBoundary
+      resetKey={`settings:${rawDomainId ?? ""}`}
+      title="Unable to load domain settings"
+      fallbackMessage="We could not load your domain settings right now. Please try again."
+      testId="settings-error-state"
+    >
+      <DomainSettingsLiveSection requestedDomainId={rawDomainId} />
+    </DashboardErrorBoundary>
+  );
+}
 
 export default function SettingsPage() {
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const apiKey = "hm_example_placeholder_key";
-
-  const copyApiKey = () => {
-    navigator.clipboard.writeText(apiKey);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  const convexEnabled = useConvexEnabled();
+  const clerkEnabled = useClerkEnabled();
 
   return (
     <div className="space-y-8">
@@ -40,220 +675,136 @@ export default function SettingsPage() {
       <div>
         <h1 className="text-2xl font-semibold text-white">Settings</h1>
         <p className="mt-1 text-sm text-zinc-400">
-          Manage your account and API access
+          Configure domain email rules, account security, and billing
         </p>
       </div>
 
-      {/* API Keys */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6">
+      {/* Section 1: Live Domain Email Settings (Convex-scoped) */}
+      <section
+        aria-labelledby="domain-settings-heading"
+        className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
+      >
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
-            <Key className="h-5 w-5 text-indigo-400" />
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+            <Settings className="h-5 w-5 text-indigo-400" aria-hidden="true" />
           </div>
           <div>
-            <h2 className="text-lg font-medium text-white">API Keys</h2>
+            <h2
+              id="domain-settings-heading"
+              className="text-lg font-medium text-white"
+            >
+              Domain Email Settings
+            </h2>
             <p className="text-sm text-zinc-400">
-              Manage your API keys for programmatic access
+              Live spam filtering, attachment limits, and catch-all routing per
+              domain
             </p>
           </div>
         </div>
 
-        <div className="mt-6 space-y-4">
-          <div className="rounded-lg bg-zinc-800 p-4">
-            <div className="flex items-center justify-between">
+        {convexEnabled ? (
+          <Suspense fallback={<SettingsDomainSkeleton />}>
+            <DomainSettingsLiveShell />
+          </Suspense>
+        ) : (
+          <DashboardUnavailableState
+            title="Live domain settings are unavailable"
+            testId="settings-backend-unavailable"
+          />
+        )}
+      </section>
+
+      {/* Section 2: Account & Security (always accessible via Clerk, decoupled from domain state) */}
+      <section
+        aria-labelledby="account-security-heading"
+        className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+            <Shield className="h-5 w-5 text-indigo-400" aria-hidden="true" />
+          </div>
+          <div>
+            <h2
+              id="account-security-heading"
+              className="text-lg font-medium text-white"
+            >
+              Account &amp; Security
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Protect your account with two-factor authentication and session
+              controls
+            </p>
+          </div>
+        </div>
+
+        {clerkEnabled ? (
+          <ClerkAccountSecurityControls />
+        ) : (
+          <p className="text-sm text-zinc-400">
+            Account security controls require an active authentication provider
+            configuration.
+          </p>
+        )}
+      </section>
+
+      {/* Section 3: Billing & Programmatic Access (always accessible) */}
+      <section
+        aria-labelledby="billing-api-heading"
+        className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+            <Key className="h-5 w-5 text-indigo-400" aria-hidden="true" />
+          </div>
+          <div>
+            <h2
+              id="billing-api-heading"
+              className="text-lg font-medium text-white"
+            >
+              Billing &amp; Programmatic Access
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Manage your plan entitlements and infrastructure configuration
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-zinc-800/80 p-4">
+            <div className="flex items-center gap-3">
+              <CreditCard
+                className="h-5 w-5 text-indigo-400 shrink-0"
+                aria-hidden="true"
+              />
               <div>
-                <p className="text-sm font-medium text-white">Live API Key</p>
-                <p className="mt-1 text-xs text-zinc-500">
-                  Created Jan 15, 2026
+                <p className="text-sm font-medium text-white">
+                  Plan &amp; Managed Infrastructure
+                </p>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                  Review your Free Forever or Pro ($8/month) plan and outbound
+                  entitlements
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setShowApiKey(!showApiKey)}
-                  className="p-2 text-zinc-400 hover:text-white"
-                >
-                  {showApiKey ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
-                <button
-                  onClick={copyApiKey}
-                  className="p-2 text-zinc-400 hover:text-white"
-                >
-                  {copied ? (
-                    <Check className="h-4 w-4 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            </div>
-            <div className="mt-3">
-              <code className="text-sm text-zinc-300">
-                {showApiKey ? apiKey : "cm_live_••••••••••••••••••••"}
-              </code>
-            </div>
-          </div>
-
-          <Button variant="outline" size="sm">
-            Generate New Key
-          </Button>
-        </div>
-      </section>
-
-      {/* Notifications */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
-            <Bell className="h-5 w-5 text-indigo-400" />
-          </div>
-          <div>
-            <h2 className="text-lg font-medium text-white">Notifications</h2>
-            <p className="text-sm text-zinc-400">
-              Configure how you receive alerts
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-6 space-y-4">
-          {[
-            { id: "email", label: "Email notifications", description: "Receive important updates via email", checked: true },
-            { id: "spam", label: "Spam alerts", description: "Get notified about spam attacks", checked: true },
-            { id: "digest", label: "Weekly digest", description: "Summary of your email activity", checked: false },
-          ].map((item) => (
-            <label
-              key={item.id}
-              className="flex items-center justify-between rounded-lg bg-zinc-800 p-4"
-            >
-              <div>
-                <p className="text-sm font-medium text-white">{item.label}</p>
-                <p className="mt-0.5 text-xs text-zinc-500">{item.description}</p>
-              </div>
-              <input
-                type="checkbox"
-                defaultChecked={item.checked}
-                className="h-4 w-4 rounded border-zinc-600 bg-zinc-700 text-indigo-600 focus:ring-indigo-500 focus:ring-offset-zinc-900"
-              />
-            </label>
-          ))}
-        </div>
-      </section>
-
-      {/* Security */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
-            <Shield className="h-5 w-5 text-indigo-400" />
-          </div>
-          <div>
-            <h2 className="text-lg font-medium text-white">Security</h2>
-            <p className="text-sm text-zinc-400">
-              Protect your account
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-6 space-y-4">
-          <div className="flex items-center justify-between rounded-lg bg-zinc-800 p-4">
-            <div>
-              <p className="text-sm font-medium text-white">Two-factor authentication</p>
-              <p className="mt-0.5 text-xs text-zinc-500">Add an extra layer of security</p>
-            </div>
-            <Button variant="outline" size="sm">
-              Enable
-            </Button>
-          </div>
-
-          <div className="flex items-center justify-between rounded-lg bg-zinc-800 p-4">
-            <div>
-              <p className="text-sm font-medium text-white">Active sessions</p>
-              <p className="mt-0.5 text-xs text-zinc-500">Manage your logged-in devices</p>
-            </div>
-            <Button variant="outline" size="sm">
-              View
-            </Button>
-          </div>
-        </div>
-      </section>
-
-      {/* Integrations */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/10">
-            <Code className="h-5 w-5 text-indigo-400" />
-          </div>
-          <div>
-            <h2 className="text-lg font-medium text-white">Integrations</h2>
-            <p className="text-sm text-zinc-400">
-              Connect external services
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-6 space-y-4">
-          <div className="flex items-center justify-between rounded-lg bg-zinc-800 p-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded bg-zinc-700">
-                <span className="text-sm">📧</span>
-              </div>
-              <div>
-                <p className="text-sm font-medium text-white">Resend</p>
-                <p className="mt-0.5 text-xs text-emerald-400">Connected</p>
-              </div>
-            </div>
-            <Button variant="outline" size="sm">
-              Configure
-            </Button>
-          </div>
-
-          <div className="flex items-center justify-between rounded-lg bg-zinc-800 p-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded bg-zinc-700">
-                <span className="text-sm">🤖</span>
-              </div>
-              <div>
-                <p className="text-sm font-medium text-white">OpenRouter</p>
-                <p className="mt-0.5 text-xs text-zinc-500">Not connected</p>
-              </div>
-            </div>
-            <Button variant="outline" size="sm">
-              Connect
-            </Button>
-          </div>
-        </div>
-      </section>
-
-      {/* Danger Zone */}
-      <section className="rounded-xl border border-red-900/50 bg-red-950/20 p-6">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-red-500/10">
-            <Trash className="h-5 w-5 text-red-400" />
-          </div>
-          <div>
-            <h2 className="text-lg font-medium text-white">Danger Zone</h2>
-            <p className="text-sm text-zinc-400">
-              Irreversible actions
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-6">
-          <div className="flex items-center justify-between rounded-lg bg-zinc-900 p-4">
-            <div>
-              <p className="text-sm font-medium text-white">Delete account</p>
-              <p className="mt-0.5 text-xs text-zinc-500">
-                Permanently delete your account and all data
-              </p>
             </div>
             <Button
+              asChild
               variant="outline"
               size="sm"
-              className="border-red-800 text-red-400 hover:bg-red-950"
+              className="border-zinc-600 text-zinc-100 hover:bg-zinc-700"
             >
-              Delete Account
+              <Link href="/dashboard/billing">Open Billing</Link>
             </Button>
+          </div>
+
+          <div className="rounded-lg bg-zinc-800/50 border border-zinc-800 p-4">
+            <p className="text-sm font-medium text-white">
+              Programmatic API Keys
+            </p>
+            <p className="mt-1 text-xs text-zinc-400">
+              Outbound email delivery and webhooks are currently configured via
+              your deployment environment variables. Self-serve workspace API
+              keys will be added in a future release.
+            </p>
           </div>
         </div>
       </section>

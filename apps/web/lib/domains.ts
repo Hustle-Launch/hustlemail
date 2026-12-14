@@ -33,6 +33,13 @@ const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const MAILBOX_LOCAL_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 const DNS_SELECTOR_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const STRICT_EMAIL_RE =
+  /^[^\s@<>()[\]\\,;:"\u0000-\u001f\u007f]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+
+export const MAX_DISPLAY_NAME_LEN = 100;
+export const MAX_FORWARD_RECIPIENTS = 10;
+export const MAX_EMAIL_LEN = 254;
+export const MAX_ATTACHMENT_SIZE_MB = 50;
 
 export type DomainStatus = "pending" | "verifying" | "active" | "suspended";
 
@@ -239,6 +246,228 @@ export function isAlreadyExistsError(err: unknown): boolean {
 }
 
 /**
+ * RFC-safe email address validator (rejects header delimiters, control chars,
+ * leading/trailing/consecutive dots, and >254-char addresses).
+ */
+export function validateEmailAddress(raw: string): {
+  valid: boolean;
+  normalized: string;
+  error: string | null;
+} {
+  const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (!normalized) {
+    return { valid: false, normalized, error: "Enter an email address." };
+  }
+  if (
+    normalized.length > MAX_EMAIL_LEN ||
+    CONTROL_CHAR_RE.test(normalized) ||
+    !STRICT_EMAIL_RE.test(normalized)
+  ) {
+    return {
+      valid: false,
+      normalized,
+      error: "Enter a valid email address (e.g. alex@company.com).",
+    };
+  }
+  const atIdx = normalized.indexOf("@");
+  const local = atIdx > 0 ? normalized.slice(0, atIdx) : "";
+  if (
+    !local ||
+    local.startsWith(".") ||
+    local.endsWith(".") ||
+    local.includes("..")
+  ) {
+    return {
+      valid: false,
+      normalized,
+      error: "Enter a valid email address (e.g. alex@company.com).",
+    };
+  }
+  return { valid: true, normalized, error: null };
+}
+
+export function validateDisplayName(raw: string): {
+  valid: boolean;
+  normalized: string | undefined;
+  error: string | null;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, normalized: undefined, error: null };
+  }
+  if (trimmed.length > MAX_DISPLAY_NAME_LEN || CONTROL_CHAR_RE.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: trimmed,
+      error: `Display name must be ${MAX_DISPLAY_NAME_LEN} characters or fewer without control characters.`,
+    };
+  }
+  return { valid: true, normalized: trimmed, error: null };
+}
+
+/**
+ * Parses comma- or newline-separated forwarding addresses, deduplicates them,
+ * validates RFC-safe format, caps at 10 recipients, and optionally blocks self-forwarding.
+ */
+export function parseForwardToInput(
+  raw: string,
+  options?: { required?: boolean; selfAddress?: string }
+): {
+  valid: boolean;
+  addresses: string[];
+  error: string | null;
+} {
+  const parts = raw
+    .split(/[\n,]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+
+  if (parts.length === 0) {
+    if (options?.required) {
+      return {
+        valid: false,
+        addresses: [],
+        error: "Enter at least one forwarding email address.",
+      };
+    }
+    return { valid: true, addresses: [], error: null };
+  }
+
+  if (parts.length > MAX_FORWARD_RECIPIENTS) {
+    return {
+      valid: false,
+      addresses: [],
+      error: `Enter at most ${MAX_FORWARD_RECIPIENTS} forwarding addresses.`,
+    };
+  }
+
+  const selfNormalized = options?.selfAddress?.trim().toLowerCase();
+  const seen = new Set<string>();
+  const addresses: string[] = [];
+
+  for (const part of parts) {
+    const check = validateEmailAddress(part);
+    if (!check.valid) {
+      return {
+        valid: false,
+        addresses: [],
+        error: `Invalid forwarding address: "${part}".`,
+      };
+    }
+    if (selfNormalized && check.normalized === selfNormalized) {
+      return {
+        valid: false,
+        addresses: [],
+        error: "A mailbox cannot forward to itself.",
+      };
+    }
+    if (!seen.has(check.normalized)) {
+      seen.add(check.normalized);
+      addresses.push(check.normalized);
+    }
+  }
+
+  return { valid: true, addresses, error: null };
+}
+
+export function validateDomainSettingsConfig(input: {
+  spamThresholdText: string;
+  largeFileStrategy: "store" | "bounce" | "byo";
+  maxAttachmentSizeMbText: string;
+  catchAllMailbox: string;
+}): {
+  valid: boolean;
+  error: string | null;
+  value?: {
+    spamThreshold: number;
+    largeFileStrategy: "store" | "bounce" | "byo";
+    maxAttachmentSize: number;
+    catchAllMailbox: string;
+  };
+} {
+  const spamTrimmed = input.spamThresholdText.trim();
+  const spamThreshold = Number(spamTrimmed);
+  if (
+    !spamTrimmed ||
+    !Number.isFinite(spamThreshold) ||
+    spamThreshold < 0 ||
+    spamThreshold > 1
+  ) {
+    return {
+      valid: false,
+      error: "Spam threshold must be a number between 0 and 1 (e.g. 0.7).",
+    };
+  }
+
+  const mbTrimmed = input.maxAttachmentSizeMbText.trim();
+  const maxMb = Number(mbTrimmed);
+  if (
+    !mbTrimmed ||
+    !Number.isFinite(maxMb) ||
+    maxMb < 1 ||
+    maxMb > MAX_ATTACHMENT_SIZE_MB
+  ) {
+    return {
+      valid: false,
+      error: `Max attachment size must be between 1 and ${MAX_ATTACHMENT_SIZE_MB} MB.`,
+    };
+  }
+
+  const maxAttachmentSize = Math.min(
+    MAX_ATTACHMENT_SIZE_MB * 1024 * 1024,
+    Math.max(1, Math.floor(maxMb * 1024 * 1024))
+  );
+
+  const catchAllTrimmed = input.catchAllMailbox.trim().toLowerCase();
+  if (catchAllTrimmed) {
+    const mbCheck = validateMailboxName(catchAllTrimmed);
+    if (!mbCheck.valid) {
+      return {
+        valid: false,
+        error: "Catch-all mailbox name is invalid.",
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    error: null,
+    value: {
+      spamThreshold: Math.round(spamThreshold * 100) / 100,
+      largeFileStrategy: input.largeFileStrategy,
+      maxAttachmentSize,
+      catchAllMailbox: catchAllTrimmed,
+    },
+  };
+}
+
+/**
+ * Strictly resolves `?domainId=` against the user's owned domains list.
+ * Flags `wasInvalidRequest` when a non-empty URL parameter did not match any owned domain
+ * so subpages can fall back to the first owned domain with a non-fatal notice.
+ */
+export function resolveSelectedDomainId<T extends { _id: string }>(
+  domains: readonly T[],
+  requestedDomainId: string | null | undefined
+): { selectedId: string | null; wasInvalidRequest: boolean } {
+  if (domains.length === 0) {
+    return {
+      selectedId: null,
+      wasInvalidRequest: Boolean(requestedDomainId?.trim()),
+    };
+  }
+  const trimmed = requestedDomainId?.trim() || "";
+  if (trimmed) {
+    const match = domains.find((d) => d._id === trimmed);
+    if (match) {
+      return { selectedId: match._id, wasInvalidRequest: false };
+    }
+    return { selectedId: domains[0]._id, wasInvalidRequest: true };
+  }
+  return { selectedId: domains[0]._id, wasInvalidRequest: false };
+}
+
+/**
  * Strict allowlist mapper for Convex errors so raw stack traces, Convex request IDs,
  * and internal validator details never leak into user-facing UI alerts.
  */
@@ -265,11 +494,59 @@ export function formatConvexError(
   if (/Mailbox limit reached/i.test(raw)) {
     return "You have reached the maximum number of mailboxes for this domain.";
   }
+  if (/Mailbox member limit reached/i.test(raw)) {
+    return "This mailbox has reached the maximum number of members.";
+  }
   if (/Mailbox .+ already exists/i.test(raw)) {
     return "That mailbox already exists on this domain.";
   }
   if (/Invalid mailbox name/i.test(raw)) {
     return "Invalid mailbox name. Use letters, numbers, dots, hyphens, or underscores.";
+  }
+  if (/Invalid display name/i.test(raw)) {
+    return `Display name must be ${MAX_DISPLAY_NAME_LEN} characters or fewer.`;
+  }
+  if (/Alias mailboxes require at least one forwarding/i.test(raw)) {
+    return "Alias mailboxes require at least one forwarding email address.";
+  }
+  if (/Mailbox cannot forward to itself/i.test(raw)) {
+    return "A mailbox cannot forward to itself.";
+  }
+  if (/Too many forwarding addresses/i.test(raw)) {
+    return `You can add at most ${MAX_FORWARD_RECIPIENTS} forwarding addresses.`;
+  }
+  if (/Invalid forwarding email address/i.test(raw)) {
+    return "One or more forwarding email addresses are invalid.";
+  }
+  if (/Valid email address required/i.test(raw)) {
+    return "Enter a valid email address.";
+  }
+  if (/You already own this domain/i.test(raw)) {
+    return "You already own this domain and have full owner access.";
+  }
+  if (/Invitation limit reached/i.test(raw)) {
+    return "This domain has reached the maximum number of pending invitations.";
+  }
+  if (/Invitation is no longer pending/i.test(raw)) {
+    return "This invitation was already accepted or cancelled.";
+  }
+  if (/Invitation target mailbox no longer exists/i.test(raw)) {
+    return "This invitation is no longer valid because the mailbox was removed.";
+  }
+  if (/Cannot remove the domain owner/i.test(raw)) {
+    return "The domain owner cannot be removed.";
+  }
+  if (/Cannot change the domain owner's role/i.test(raw)) {
+    return "The domain owner's role cannot be changed.";
+  }
+  if (/Invalid spam threshold/i.test(raw)) {
+    return "Spam threshold must be between 0 and 1.";
+  }
+  if (/Invalid max attachment size/i.test(raw)) {
+    return `Max attachment size must be between 1 and ${MAX_ATTACHMENT_SIZE_MB} MB.`;
+  }
+  if (/Invalid catch-all mailbox/i.test(raw)) {
+    return "Invalid catch-all mailbox name.";
   }
   if (/Domain is suspended/i.test(raw)) {
     return "This domain is suspended and cannot be verified right now.";
@@ -277,8 +554,20 @@ export function formatConvexError(
   if (/Unauthorized: Must be logged in/i.test(raw)) {
     return "Your session is not authenticated with the backend. Please refresh or sign in again.";
   }
+  if (/Unauthorized: Verified email claim required/i.test(raw)) {
+    return "A verified email address on your account is required for this action.";
+  }
+  if (/Unauthorized: Invitation not found or access denied/i.test(raw)) {
+    return "This invitation could not be found or is no longer available.";
+  }
+  if (/Unauthorized: Mailbox not found or access denied/i.test(raw)) {
+    return "Mailbox not found or you do not have access.";
+  }
   if (/Unauthorized: Domain not found or access denied/i.test(raw)) {
     return "Domain not found or you do not have access.";
+  }
+  if (/Unauthorized: Use mailbox invitations/i.test(raw)) {
+    return "Only existing domain members can be granted mailbox access directly. Invite external users first.";
   }
   if (/Unauthorized/i.test(raw)) {
     return "You do not have permission to perform this action.";

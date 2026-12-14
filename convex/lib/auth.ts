@@ -31,6 +31,24 @@ export async function requireIdentity(ctx: QueryCtx | MutationCtx) {
 }
 
 /**
+ * Non-throwing fail-closed extraction of a verified lowercase email from the Clerk JWT identity.
+ * Returns `null` when missing or explicitly unverified so read-only queries can degrade safely.
+ */
+export function getVerifiedIdentityEmail(identity: {
+  email?: unknown;
+  emailVerified?: unknown;
+}): string | null {
+  if (
+    typeof identity.email !== "string" ||
+    identity.email.trim().length === 0 ||
+    identity.emailVerified === false
+  ) {
+    return null;
+  }
+  return identity.email.trim().toLowerCase();
+}
+
+/**
  * Fail-closed extraction of a verified lowercase email from the Clerk JWT identity.
  * Rejects missing or explicitly unverified emails to prevent cross-tenant spoofing.
  */
@@ -38,14 +56,11 @@ export function requireVerifiedIdentityEmail(identity: {
   email?: unknown;
   emailVerified?: unknown;
 }): string {
-  if (
-    typeof identity.email !== "string" ||
-    identity.email.trim().length === 0 ||
-    identity.emailVerified === false
-  ) {
+  const email = getVerifiedIdentityEmail(identity);
+  if (!email) {
     throw new Error("Unauthorized: Verified email claim required");
   }
-  return identity.email.trim().toLowerCase();
+  return email;
 }
 
 /**

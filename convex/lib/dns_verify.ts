@@ -220,8 +220,14 @@ export async function runDomainDnsChecks(params: {
     status: cnameStatus,
   });
 
+  // Only required records gate domain activation: MX, TXT (SPF), and non-pending TXT (DKIM).
+  // Optional DMARC and `app.<domain>` CNAME retain their diagnostic status without blocking activation.
+  const requiredTypes = new Set(["MX", "TXT (SPF)"]);
+  if (!params.dkimPending) {
+    requiredTypes.add("TXT (DKIM)");
+  }
   const verified = checks
-    .filter((c) => c.status !== "pending")
+    .filter((c) => requiredTypes.has(c.type))
     .every((c) => c.status === "pass");
 
   return {

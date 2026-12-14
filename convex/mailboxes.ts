@@ -1,6 +1,6 @@
 /**
  * Mailbox management queries and mutations.
- * Bounded queries, O(1) unread counter initialization, and scheduled batch cleanup.
+ * Thin Convex wrappers delegating to pure testable handlers in `convex/lib/mailboxes.ts`.
  */
 
 import { v } from "convex/values";
@@ -12,7 +12,13 @@ import {
   requireMailboxAccess,
 } from "./lib/auth";
 import { MAX_ACCESS_RECORDS, MAX_MAILBOXES_PER_DOMAIN } from "./lib/limits";
-import { createMailboxHandler } from "./lib/mailboxes";
+import {
+  createMailboxHandler,
+  grantMailboxAccessHandler,
+  removeMailboxHandler,
+  revokeMailboxAccessHandler,
+  updateMailboxHandler,
+} from "./lib/mailboxes";
 
 export const listByDomain = query({
   args: { domainId: v.id("domains") },
@@ -96,23 +102,18 @@ export const update = mutation({
     forwardTo: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    await requireMailboxAccess(ctx, args.id, "owner");
-
-    const { id, ...updates } = args;
-    await ctx.db.patch(id, updates);
+    await updateMailboxHandler(ctx, args);
   },
 });
 
 export const remove = mutation({
   args: { id: v.id("mailboxes") },
   handler: async (ctx, args) => {
-    await requireMailboxAccess(ctx, args.id, "owner");
-
-    await ctx.db.delete(args.id);
-    await ctx.scheduler.runAfter(0, internal.cleanup.purgeMailboxData, {
-      mailboxId: args.id,
-      deleteMessages: true,
-    });
+    await removeMailboxHandler(
+      ctx,
+      { id: args.id, deleteMessages: true },
+      internal.cleanup.purgeMailboxData
+    );
   },
 });
 
@@ -123,60 +124,7 @@ export const grantAccess = mutation({
     role: v.union(v.literal("owner"), v.literal("member"), v.literal("readonly")),
   },
   handler: async (ctx, args) => {
-    const { mailbox } = await requireMailboxAccess(ctx, args.mailboxId, "owner");
-
-    const targetUser = await ctx.db.get(args.userId);
-    if (!targetUser) {
-      throw new Error("User not found");
-    }
-
-    const existing = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_user_mailbox", (q) =>
-        q.eq("userId", args.userId).eq("mailboxId", args.mailboxId)
-      )
-      .first();
-
-    if (existing) {
-      await ctx.db.patch(existing._id, { role: args.role });
-      return existing._id;
-    }
-
-    // Only allow granting additional mailbox access to existing members of the same domain
-    // (or the domain owner); external users must join via consent-based invitations.
-    const domain = await ctx.db.get(mailbox.domainId);
-    const isDomainOwner = Boolean(domain && targetUser.clerkId === domain.ownerId);
-
-    if (!isDomainOwner) {
-      const domainMailboxes = await ctx.db
-        .query("mailboxes")
-        .withIndex("by_domain", (q) => q.eq("domainId", mailbox.domainId))
-        .take(MAX_MAILBOXES_PER_DOMAIN);
-
-      const memberships = await Promise.all(
-        domainMailboxes.map((mb) =>
-          ctx.db
-            .query("mailboxAccess")
-            .withIndex("by_user_mailbox", (q) =>
-              q.eq("userId", args.userId).eq("mailboxId", mb._id)
-            )
-            .first()
-        )
-      );
-
-      if (!memberships.some(Boolean)) {
-        throw new Error(
-          "Unauthorized: Use mailbox invitations to onboard users outside this domain"
-        );
-      }
-    }
-
-    return await ctx.db.insert("mailboxAccess", {
-      mailboxId: args.mailboxId,
-      userId: args.userId,
-      role: args.role,
-      createdAt: Date.now(),
-    });
+    return await grantMailboxAccessHandler(ctx, args);
   },
 });
 
@@ -186,17 +134,6 @@ export const revokeAccess = mutation({
     userId: v.id("users"),
   },
   handler: async (ctx, args) => {
-    await requireMailboxAccess(ctx, args.mailboxId, "owner");
-
-    const access = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_user_mailbox", (q) =>
-        q.eq("userId", args.userId).eq("mailboxId", args.mailboxId)
-      )
-      .first();
-
-    if (access) {
-      await ctx.db.delete(access._id);
-    }
+    await revokeMailboxAccessHandler(ctx, args);
   },
 });

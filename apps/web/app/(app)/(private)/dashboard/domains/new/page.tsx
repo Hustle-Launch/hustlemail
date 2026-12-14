@@ -171,6 +171,7 @@ function NewDomainWizardLive({
   const verifyDomainDns = useAction(domainActionsVerifyRef);
 
   const [createdDomainId, setCreatedDomainId] = useState<string | null>(null);
+  const createdDomainIdRef = useRef<string | null>(null);
   const activeDomainId = createdDomainId ?? domainIdParam;
 
   const setupState = useQuery(
@@ -202,12 +203,42 @@ function NewDomainWizardLive({
     DomainVerificationCheck[] | null
   >(null);
   const [copiedRecord, setCopiedRecord] = useState<string | null>(null);
+  const [copyAnnouncement, setCopyAnnouncement] = useState("");
   const [copyError, setCopyError] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const verifyingRef = useRef(false);
   const unmountedRef = useRef(false);
   const hydratedDomainRef = useRef<string | null>(null);
   const prevDomainIdParamRef = useRef<string | null>(domainIdParam);
+  const navigationEpochRef = useRef(0);
+
+  const resetWizardState = (targetStep: Step) => {
+    navigationEpochRef.current += 1;
+    createdDomainIdRef.current = null;
+    hydratedDomainRef.current = null;
+    submittingRef.current = false;
+    verifyingRef.current = false;
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCreatedDomainId(null);
+    setDomainInput("");
+    setDomainFieldError(null);
+    setMailboxes(DEFAULT_MAILBOXES);
+    setCreatedMailboxNames([]);
+    setNewMailbox("");
+    setMailboxFieldError(null);
+    setIsCreating(false);
+    setCreateError(null);
+    setIsVerifying(false);
+    setVerifyError(null);
+    setVerifyChecks(null);
+    setCopiedRecord(null);
+    setCopyAnnouncement("");
+    setCopyError(null);
+    setCurrentStep(targetStep);
+  };
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -215,6 +246,7 @@ function NewDomainWizardLive({
       unmountedRef.current = true;
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -226,30 +258,14 @@ function NewDomainWizardLive({
     if (prevParam === domainIdParam) return;
 
     if (domainIdParam === null) {
-      setCreatedDomainId(null);
-      hydratedDomainRef.current = null;
-      setDomainInput("");
-      setDomainFieldError(null);
-      setMailboxes(DEFAULT_MAILBOXES);
-      setCreatedMailboxNames([]);
-      setNewMailbox("");
-      setMailboxFieldError(null);
-      setCreateError(null);
-      setVerifyError(null);
-      setVerifyChecks(null);
-      setCurrentStep("domain");
+      resetWizardState("domain");
       return;
     }
 
-    if (domainIdParam !== createdDomainId) {
-      setCreatedDomainId(null);
-      hydratedDomainRef.current = null;
-      setCreateError(null);
-      setVerifyError(null);
-      setVerifyChecks(null);
-      setCurrentStep("dns");
+    if (domainIdParam !== createdDomainIdRef.current) {
+      resetWizardState("dns");
     }
-  }, [domainIdParam, createdDomainId]);
+  }, [domainIdParam]);
 
   // Sync deep-link domain state once setupState loads (lands on DNS step even for active domains
   // so clicking "View DNS Records ->" from /dashboard shows the actual DNS records + active banner)
@@ -292,16 +308,26 @@ function NewDomainWizardLive({
 
   const currentStepIndex = STEPS.findIndex((s) => s.id === currentStep);
 
-  const copyToClipboard = async (recordId: string, value: string) => {
+  const copyToClipboard = async (
+    recordId: string,
+    recordLabel: string,
+    value: string
+  ) => {
+    const epoch = navigationEpochRef.current;
     setCopyError(null);
     try {
       await navigator.clipboard.writeText(value);
+      if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
       setCopiedRecord(recordId);
+      setCopyAnnouncement(`Copied ${recordLabel} value to clipboard.`);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
-        if (!unmountedRef.current) setCopiedRecord(null);
+        if (!unmountedRef.current && epoch === navigationEpochRef.current) {
+          setCopiedRecord(null);
+        }
       }, 2000);
     } catch {
+      if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
       setCopyError(
         "Clipboard copy was blocked by your browser — select and copy the value manually."
       );
@@ -353,6 +379,7 @@ function NewDomainWizardLive({
       return;
     }
 
+    const epoch = navigationEpochRef.current;
     submittingRef.current = true;
     setIsCreating(true);
     setCreateError(null);
@@ -362,9 +389,16 @@ function NewDomainWizardLive({
 
       if (!targetDomainId) {
         targetDomainId = await createDomain({ name: domainCheck.normalized });
-        if (unmountedRef.current) return;
-        setCreatedDomainId(targetDomainId);
+        if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
+        // Record synchronously BEFORE router.replace so the domainIdParam effect recognizes self-navigation
+        createdDomainIdRef.current = targetDomainId;
         hydratedDomainRef.current = targetDomainId;
+        setCreatedDomainId(targetDomainId);
+        // Persist ?domainId= immediately so reload after partial mailbox failure never loses the saved domain
+        router.replace(
+          `/dashboard/domains/new?domainId=${encodeURIComponent(targetDomainId)}`,
+          { scroll: false }
+        );
       }
 
       const pendingMailboxes = getPendingMailboxesToCreate(
@@ -375,6 +409,7 @@ function NewDomainWizardLive({
       const failedNames: string[] = [];
 
       for (const mb of pendingMailboxes) {
+        if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
         try {
           await createMailbox({
             domainId: targetDomainId,
@@ -391,7 +426,7 @@ function NewDomainWizardLive({
         }
       }
 
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
 
       if (newlyCreated.length > 0) {
         setCreatedMailboxNames((prev) =>
@@ -406,13 +441,9 @@ function NewDomainWizardLive({
         return;
       }
 
-      router.replace(
-        `/dashboard/domains/new?domainId=${encodeURIComponent(targetDomainId)}`,
-        { scroll: false }
-      );
       setCurrentStep("dns");
     } catch (err: unknown) {
-      if (!unmountedRef.current) {
+      if (!unmountedRef.current && epoch === navigationEpochRef.current) {
         setCreateError(
           formatConvexError(
             err,
@@ -421,22 +452,25 @@ function NewDomainWizardLive({
         );
       }
     } finally {
-      submittingRef.current = false;
-      if (!unmountedRef.current) {
-        setIsCreating(false);
+      if (epoch === navigationEpochRef.current) {
+        submittingRef.current = false;
+        if (!unmountedRef.current) {
+          setIsCreating(false);
+        }
       }
     }
   };
 
   const handleVerifyDns = async () => {
     if (!activeDomainId || verifyingRef.current) return;
+    const epoch = navigationEpochRef.current;
     verifyingRef.current = true;
     setIsVerifying(true);
     setVerifyError(null);
 
     try {
       const result = await verifyDomainDns({ id: activeDomainId });
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
 
       setVerifyChecks(result.checks);
       if (result.verified) {
@@ -447,7 +481,7 @@ function NewDomainWizardLive({
         );
       }
     } catch (err: unknown) {
-      if (!unmountedRef.current) {
+      if (!unmountedRef.current && epoch === navigationEpochRef.current) {
         setVerifyError(
           formatConvexError(
             err,
@@ -456,9 +490,11 @@ function NewDomainWizardLive({
         );
       }
     } finally {
-      verifyingRef.current = false;
-      if (!unmountedRef.current) {
-        setIsVerifying(false);
+      if (epoch === navigationEpochRef.current) {
+        verifyingRef.current = false;
+        if (!unmountedRef.current) {
+          setIsVerifying(false);
+        }
       }
     }
   };
@@ -500,7 +536,13 @@ function NewDomainWizardLive({
             Retry
           </Button>
           <Button asChild size="sm" variant="ghost" className="text-zinc-200">
-            <Link href="/sign-in?redirect_url=/dashboard/domains/new">
+            <Link
+              href={`/sign-in?redirect_url=${encodeURIComponent(
+                domainIdParam
+                  ? `/dashboard/domains/new?domainId=${encodeURIComponent(domainIdParam)}`
+                  : "/dashboard/domains/new"
+              )}`}
+            >
               Sign in again
             </Link>
           </Button>
@@ -541,12 +583,7 @@ function NewDomainWizardLive({
             type="button"
             className="bg-indigo-600 hover:bg-indigo-500 text-white"
             onClick={() => {
-              setCreatedDomainId(null);
-              hydratedDomainRef.current = null;
-              setDomainInput("");
-              setMailboxes(DEFAULT_MAILBOXES);
-              setCreatedMailboxNames([]);
-              setCurrentStep("domain");
+              resetWizardState("domain");
               router.replace("/dashboard/domains/new", { scroll: false });
             }}
           >
@@ -621,9 +658,12 @@ function NewDomainWizardLive({
       <nav aria-label="Domain setup progress">
         <ol className="flex flex-wrap items-center justify-between gap-2">
           {STEPS.map((step, idx) => (
-            <li key={step.id} className="flex items-center">
+            <li
+              key={step.id}
+              aria-current={idx === currentStepIndex ? "step" : undefined}
+              className="flex items-center"
+            >
               <div
-                aria-current={idx === currentStepIndex ? "step" : undefined}
                 className={cn(
                   "flex h-8 w-8 items-center justify-center rounded-full text-sm font-medium",
                   idx <= currentStepIndex
@@ -801,6 +841,7 @@ function NewDomainWizardLive({
                       <button
                         type="button"
                         disabled={isCreating}
+                        aria-label={`Remove ${mb.name}@${effectiveDomainName}`}
                         onClick={() => handleRemoveMailbox(mb.name)}
                         className="text-sm text-zinc-300 hover:text-red-400 disabled:opacity-50"
                       >
@@ -868,12 +909,19 @@ function NewDomainWizardLive({
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               {activeDomainId ? (
-                <Button asChild variant="ghost" disabled={isCreating}>
-                  <Link href="/dashboard">
+                isCreating ? (
+                  <Button type="button" variant="ghost" disabled>
                     <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
                     Back to Dashboard
-                  </Link>
-                </Button>
+                  </Button>
+                ) : (
+                  <Button asChild variant="ghost">
+                    <Link href="/dashboard">
+                      <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Back to Dashboard
+                    </Link>
+                  </Button>
+                )
               ) : (
                 <Button
                   type="button"
@@ -984,6 +1032,10 @@ function NewDomainWizardLive({
               </div>
             )}
 
+            <div role="status" aria-live="polite" className="sr-only">
+              {copyAnnouncement}
+            </div>
+
             {copyError && (
               <div
                 role="alert"
@@ -1015,8 +1067,13 @@ function NewDomainWizardLive({
                     {!record.pendingProvisioning && record.value && (
                       <button
                         type="button"
+                        aria-label={`Copy ${record.type} record value for ${record.host}`}
                         onClick={() =>
-                          void copyToClipboard(record.id, record.value)
+                          void copyToClipboard(
+                            record.id,
+                            `${record.type} (${record.host})`,
+                            record.value
+                          )
                         }
                         className="flex items-center gap-1 text-sm text-zinc-300 hover:text-white"
                       >
@@ -1265,20 +1322,20 @@ function NewDomainWizardLive({
 
             <div className="flex flex-wrap justify-center gap-4">
               <Button
-                type="button"
-                onClick={() => router.push("/mail/inbox")}
+                asChild
                 className="bg-indigo-600 hover:bg-indigo-500 text-white"
               >
-                <Mail className="mr-2 h-4 w-4" aria-hidden="true" />
-                Open Web Mail
+                <Link href="/mail/inbox">
+                  <Mail className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Open Web Mail
+                </Link>
               </Button>
               <Button
-                type="button"
-                onClick={() => router.push("/dashboard")}
+                asChild
                 variant="outline"
                 className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
               >
-                Go to Dashboard
+                <Link href="/dashboard">Go to Dashboard</Link>
               </Button>
               {setupState && (
                 <Button
@@ -1298,11 +1355,25 @@ function NewDomainWizardLive({
   );
 }
 
-function NewDomainPageContent() {
-  const convexEnabled = useConvexEnabled();
+function NewDomainLiveShell() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawDomainId = searchParams.get("domainId")?.trim() || null;
+
+  return (
+    <WizardErrorBoundary
+      resetKey={rawDomainId ?? "new"}
+      onResetToNew={() =>
+        router.replace("/dashboard/domains/new", { scroll: false })
+      }
+    >
+      <NewDomainWizardLive domainIdParam={rawDomainId} />
+    </WizardErrorBoundary>
+  );
+}
+
+export default function NewDomainPage() {
+  const convexEnabled = useConvexEnabled();
 
   if (!convexEnabled) {
     return (
@@ -1332,21 +1403,8 @@ function NewDomainPageContent() {
   }
 
   return (
-    <WizardErrorBoundary
-      resetKey={rawDomainId ?? "new"}
-      onResetToNew={() =>
-        router.replace("/dashboard/domains/new", { scroll: false })
-      }
-    >
-      <NewDomainWizardLive domainIdParam={rawDomainId} />
-    </WizardErrorBoundary>
-  );
-}
-
-export default function NewDomainPage() {
-  return (
     <Suspense fallback={<WizardSkeleton />}>
-      <NewDomainPageContent />
+      <NewDomainLiveShell />
     </Suspense>
   );
 }

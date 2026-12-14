@@ -24,6 +24,10 @@ import {
   listUsersHandler,
   searchMessagesHandler,
 } from "./lib/queries";
+import {
+  listDomainInvitationsHandler,
+  listMyInvitationsHandler,
+} from "./lib/invitations";
 
 export const listDomains = query({
   args: {
@@ -111,6 +115,20 @@ export const listUsers = query({
   args: { domainId: v.id("domains") },
   handler: async (ctx, args) => {
     return await listUsersHandler(ctx, args);
+  },
+});
+
+export const listDomainInvitations = query({
+  args: { domainId: v.id("domains") },
+  handler: async (ctx, args) => {
+    return await listDomainInvitationsHandler(ctx, args);
+  },
+});
+
+export const listMyInvitations = query({
+  args: {},
+  handler: async (ctx) => {
+    return await listMyInvitationsHandler(ctx);
   },
 });
 

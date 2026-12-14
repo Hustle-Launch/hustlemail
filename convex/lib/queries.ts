@@ -6,7 +6,7 @@
 
 import { QueryCtx } from "../_generated/server";
 import { Doc, Id } from "../_generated/dataModel";
-import { hasMailboxAccess } from "./auth";
+import { hasMailboxAccess, MailboxRole } from "./auth";
 import {
   MAX_ACCESS_RECORDS,
   MAX_MAILBOXES_PER_DOMAIN,
@@ -85,7 +85,10 @@ export async function listMailboxesHandler(
     const domainEntries = await Promise.all(
       Array.from(domainIds).map(async (id) => {
         const doc = await ctx.db.get(id);
-        return [id, doc ? toSafeDomain(doc) : null] as const;
+        if (!doc) return [id, null] as const;
+        // Strip both dkimPrivateKey and ownerId (Clerk ID) for non-owner member views
+        const { ownerId: _ownerId, ...memberSafeDomain } = toSafeDomain(doc);
+        return [id, memberSafeDomain] as const;
       })
     );
     const domainMap = new Map(domainEntries);
@@ -160,7 +163,9 @@ export async function listMailboxesHandler(
     const members = accessLists[idx]
       .map((a) => {
         const user = userMap.get(a.userId);
-        return user ? { ...toSafeMember(user), role: a.role } : null;
+        if (!user) return null;
+        const isDomainOwner = user.clerkId === domain.ownerId;
+        return { ...toSafeMember(user), role: a.role, isDomainOwner };
       })
       .filter((m): m is NonNullable<typeof m> => m !== null);
 
@@ -263,6 +268,17 @@ export async function getAnalyticsHandler(
   return await readDomainAnalytics(ctx, args.domainId, args.sinceDay);
 }
 
+const ROLE_RANK: Record<MailboxRole, number> = {
+  readonly: 1,
+  member: 2,
+  owner: 3,
+};
+
+function higherRole(a: MailboxRole | undefined, b: MailboxRole): MailboxRole {
+  if (!a) return b;
+  return ROLE_RANK[b] > ROLE_RANK[a] ? b : a;
+}
+
 export async function listUsersHandler(
   ctx: QueryCtx,
   args: { domainId: Id<"domains"> }
@@ -273,10 +289,16 @@ export async function listUsersHandler(
   const domain = await ctx.db.get(args.domainId);
   if (!domain || domain.ownerId !== identity.subject) return [];
 
-  const mailboxes = await ctx.db
-    .query("mailboxes")
-    .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
-    .take(MAX_MAILBOXES_PER_DOMAIN);
+  const [ownerUser, mailboxes] = await Promise.all([
+    ctx.db
+      .query("users")
+      .withIndex("by_clerk_id", (q) => q.eq("clerkId", domain.ownerId))
+      .first(),
+    ctx.db
+      .query("mailboxes")
+      .withIndex("by_domain", (q) => q.eq("domainId", args.domainId))
+      .take(MAX_MAILBOXES_PER_DOMAIN),
+  ]);
 
   const accessPerMailbox = await Promise.all(
     mailboxes.map((mailbox) =>
@@ -288,8 +310,21 @@ export async function listUsersHandler(
   );
 
   const userIds = new Set<Id<"users">>();
-  const userRoles = new Map<Id<"users">, string>();
-  const userMailboxes = new Map<Id<"users">, string[]>();
+  const userRoles = new Map<Id<"users">, MailboxRole>();
+  const userAccessByMailbox = new Map<
+    Id<"users">,
+    Map<
+      Id<"mailboxes">,
+      { mailboxId: Id<"mailboxes">; mailboxName: string; role: MailboxRole }
+    >
+  >();
+
+  // Reserve owner first (if they have a Convex users row) so MAX_USERS_PER_DOMAIN never crowds them out
+  if (ownerUser) {
+    userIds.add(ownerUser._id);
+    userRoles.set(ownerUser._id, "owner");
+    userAccessByMailbox.set(ownerUser._id, new Map());
+  }
 
   for (let i = 0; i < mailboxes.length; i++) {
     const mailbox = mailboxes[i];
@@ -298,23 +333,37 @@ export async function listUsersHandler(
         continue;
       }
       userIds.add(a.userId);
-      if (!userRoles.has(a.userId) || a.role === "owner") {
-        userRoles.set(a.userId, a.role);
+      userRoles.set(a.userId, higherRole(userRoles.get(a.userId), a.role));
+
+      let mbMap = userAccessByMailbox.get(a.userId);
+      if (!mbMap) {
+        mbMap = new Map();
+        userAccessByMailbox.set(a.userId, mbMap);
       }
-      const list = userMailboxes.get(a.userId) ?? [];
-      list.push(mailbox.name);
-      userMailboxes.set(a.userId, list);
+      const prevEntry = mbMap.get(mailbox._id);
+      mbMap.set(mailbox._id, {
+        mailboxId: mailbox._id,
+        mailboxName: mailbox.name,
+        role: higherRole(prevEntry?.role, a.role),
+      });
     }
   }
 
   const users = await Promise.all(
     Array.from(userIds).map(async (id) => {
-      const user = await ctx.db.get(id);
+      const user =
+        ownerUser && ownerUser._id === id ? ownerUser : await ctx.db.get(id);
       if (!user) return null;
+      const isDomainOwner = user.clerkId === domain.ownerId;
+      const accessEntries = Array.from(
+        userAccessByMailbox.get(id)?.values() ?? []
+      );
       return {
         ...toSafeMember(user),
-        role: userRoles.get(id) ?? "readonly",
-        mailboxes: userMailboxes.get(id) ?? [],
+        role: isDomainOwner ? ("owner" as const) : (userRoles.get(id) ?? "readonly"),
+        isDomainOwner,
+        mailboxes: accessEntries.map((entry) => entry.mailboxName),
+        mailboxAccess: accessEntries,
       };
     })
   );

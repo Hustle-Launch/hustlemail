@@ -18,7 +18,13 @@ import {
   applyMessageCounterDelta,
 } from "./lib/stats";
 import { createDomainHandler, markDomainVerifiedHandler } from "./lib/domains";
-import { createMailboxHandler } from "./lib/mailboxes";
+import { createMailboxHandler, removeMailboxHandler } from "./lib/mailboxes";
+import {
+  acceptMailboxInvitationHandler,
+  cancelMailboxInvitationHandler,
+  inviteUserToMailboxHandler,
+  revokeDomainUserAccessHandler,
+} from "./lib/invitations";
 
 export const createDomain = mutation({
   args: {
@@ -60,24 +66,13 @@ export const createMailbox = mutation({
 export const deleteMailbox = mutation({
   args: { mailboxId: v.id("mailboxes") },
   handler: async (ctx, args) => {
-    const identity = await requireIdentity(ctx);
-
-    const mailbox = await ctx.db.get(args.mailboxId);
-    if (!mailbox) throw new Error("Mailbox not found");
-
-    const domain = await ctx.db.get(mailbox.domainId);
-    if (!domain || domain.ownerId !== identity.subject) {
-      throw new Error("Not authorized");
-    }
-
-    // Delete mailbox first, then drain access/stats/queue in bounded batches
-    // (messages remain preserved for audit, matching existing semantics).
-    await ctx.db.delete(args.mailboxId);
-    await ctx.scheduler.runAfter(0, internal.cleanup.purgeMailboxData, {
-      mailboxId: args.mailboxId,
-      deleteMessages: false,
-    });
-
+    // Delete mailbox first, clear matching catch-all, then drain access/stats/queue in
+    // bounded batches (messages remain preserved for audit, matching existing semantics).
+    await removeMailboxHandler(
+      ctx,
+      { id: args.mailboxId, deleteMessages: false },
+      internal.cleanup.purgeMailboxData
+    );
     return { success: true };
   },
 });
@@ -292,45 +287,19 @@ export const inviteUserToMailbox = mutation({
     role: v.union(v.literal("member"), v.literal("readonly")),
   },
   handler: async (ctx, args) => {
-    const { identity, mailbox } = await requireMailboxAccess(
-      ctx,
-      args.mailboxId,
-      "owner"
-    );
+    return await inviteUserToMailboxHandler(ctx, args);
+  },
+});
 
-    const normalizedEmail = args.email.trim().toLowerCase();
-    if (!normalizedEmail || !normalizedEmail.includes("@")) {
-      throw new Error("Valid email address required");
-    }
-
-    const existingInvite = await ctx.db
-      .query("mailboxInvitations")
-      .withIndex("by_mailbox_email", (q) =>
-        q.eq("mailboxId", args.mailboxId).eq("email", normalizedEmail)
-      )
-      .first();
-
-    if (existingInvite) {
-      await ctx.db.patch(existingInvite._id, {
-        role: args.role,
-        status: "pending",
-        invitedByClerkId: identity.subject,
-        createdAt: Date.now(),
-      });
-      return { success: true, invitationId: existingInvite._id, pending: true };
-    }
-
-    const invitationId = await ctx.db.insert("mailboxInvitations", {
-      domainId: mailbox.domainId,
-      mailboxId: args.mailboxId,
-      email: normalizedEmail,
-      role: args.role,
-      invitedByClerkId: identity.subject,
-      status: "pending",
-      createdAt: Date.now(),
-    });
-
-    return { success: true, invitationId, pending: true };
+/**
+ * Cancels (hard-deletes) a pending mailbox invitation owned by the caller's domain.
+ */
+export const cancelMailboxInvitation = mutation({
+  args: {
+    invitationId: v.id("mailboxInvitations"),
+  },
+  handler: async (ctx, args) => {
+    return await cancelMailboxInvitationHandler(ctx, args);
   },
 });
 
@@ -343,66 +312,21 @@ export const acceptMailboxInvitation = mutation({
     invitationId: v.id("mailboxInvitations"),
   },
   handler: async (ctx, args) => {
-    const identity = await requireIdentity(ctx);
-    const verifiedEmail = requireVerifiedIdentityEmail(identity);
+    return await acceptMailboxInvitationHandler(ctx, args);
+  },
+});
 
-    const invitation = await ctx.db.get(args.invitationId);
-    if (!invitation || invitation.status !== "pending") {
-      throw new Error("Invitation not found or already accepted");
-    }
-
-    if (invitation.email !== verifiedEmail) {
-      throw new Error("Unauthorized: Invitation email does not match user");
-    }
-
-    const [domain, mailbox] = await Promise.all([
-      ctx.db.get(invitation.domainId),
-      ctx.db.get(invitation.mailboxId),
-    ]);
-    if (!domain || !mailbox) {
-      throw new Error("Invitation target mailbox no longer exists");
-    }
-
-    let user = await ctx.db
-      .query("users")
-      .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
-      .first();
-
-    if (!user) {
-      const userId = await ctx.db.insert("users", {
-        clerkId: identity.subject,
-        email: verifiedEmail,
-        name:
-          typeof identity.name === "string" && identity.name.length > 0
-            ? identity.name
-            : verifiedEmail.split("@")[0],
-        createdAt: Date.now(),
-      });
-      user = await ctx.db.get(userId);
-    }
-
-    if (!user) throw new Error("Failed to resolve user");
-
-    const existingAccess = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_user_mailbox", (q) =>
-        q.eq("userId", user!._id).eq("mailboxId", invitation.mailboxId)
-      )
-      .first();
-
-    if (existingAccess) {
-      await ctx.db.patch(existingAccess._id, { role: invitation.role });
-    } else {
-      await ctx.db.insert("mailboxAccess", {
-        userId: user._id,
-        mailboxId: invitation.mailboxId,
-        role: invitation.role,
-        createdAt: Date.now(),
-      });
-    }
-
-    await ctx.db.patch(invitation._id, { status: "accepted" });
-    return { success: true, mailboxId: invitation.mailboxId };
+/**
+ * Removes a non-owner user's access across all mailboxes on an owned domain
+ * and clears any pending invitations for that user's email on the domain.
+ */
+export const revokeDomainUserAccess = mutation({
+  args: {
+    domainId: v.id("domains"),
+    userId: v.id("users"),
+  },
+  handler: async (ctx, args) => {
+    return await revokeDomainUserAccessHandler(ctx, args);
   },
 });
 

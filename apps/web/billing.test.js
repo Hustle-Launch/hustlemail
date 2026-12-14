@@ -832,7 +832,7 @@ describe("GET /api/dns/[domain] hardening & anchored verification", () => {
         resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com." }],
         resolveTxt: async (host) => {
           if (host === "acme.com") return [["v=spf1 ", "include:_spf.resend.com ~all"]];
-          if (host === "hustlemail._domainkey.acme.com") return [["v=DKIM1; k=rsa; p=ABC"]];
+          if (host === "hustlemail._domainkey.acme.com") return [["v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEF"]];
           const err = new Error("ENODATA");
           err.code = "ENODATA";
           throw err;

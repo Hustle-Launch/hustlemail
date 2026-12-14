@@ -18,6 +18,7 @@ import {
   getDomainDnsRecordsHandler,
   getDomainSetupStateHandler,
   getOwnedDomainHandler,
+  listBasicDomainsByOwnerHandler,
   listDomainsByOwnerHandler,
   markDomainVerifiedHandler,
   removeDomainHandler,
@@ -31,6 +32,16 @@ export const list = query({
   },
   handler: async (ctx, args) => {
     return await listDomainsByOwnerHandler(ctx, args);
+  },
+});
+
+/**
+ * Lightweight domain selector query (`<= MAX_DOMAINS` reads, zero stats/mailbox fan-out).
+ */
+export const listBasic = query({
+  args: {},
+  handler: async (ctx) => {
+    return await listBasicDomainsByOwnerHandler(ctx);
   },
 });
 

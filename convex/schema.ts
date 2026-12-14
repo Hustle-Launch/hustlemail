@@ -88,8 +88,10 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_domain", ["domainId"])
+    .index("by_domain_status", ["domainId", "status"])
     .index("by_mailbox", ["mailboxId"])
     .index("by_email", ["email"])
+    .index("by_email_status", ["email", "status"])
     .index("by_mailbox_email", ["mailboxId", "email"]),
 
   /** Email messages stored in the system. */

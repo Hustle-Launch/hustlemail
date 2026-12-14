@@ -24,6 +24,7 @@ import {
   Shield,
   Plus,
   RefreshCw,
+  Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -300,7 +301,7 @@ function DashboardDomainsLive() {
           </p>
           <Link
             href="/dashboard/domains/new"
-            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             Add Domain
@@ -309,7 +310,11 @@ function DashboardDomainsLive() {
       ) : (
         <div className="grid gap-4" data-testid="domains-list">
           {domainList.map((domain) => {
-            const setupHref = `/dashboard/domains/new?domainId=${encodeURIComponent(domain._id)}`;
+            const encodedId = encodeURIComponent(domain._id);
+            const setupHref = `/dashboard/domains/new?domainId=${encodedId}`;
+            const mailboxesHref = `/dashboard/mailboxes?domainId=${encodedId}`;
+            const usersHref = `/dashboard/users?domainId=${encodedId}`;
+            const settingsHref = `/dashboard/settings?domainId=${encodedId}`;
             return (
               <div
                 key={domain._id}
@@ -359,6 +364,18 @@ function DashboardDomainsLive() {
                         </Link>
                       </DropdownMenuItem>
                       <DropdownMenuItem asChild>
+                        <Link href={mailboxesHref}>
+                          <Mail className="mr-2 h-4 w-4" aria-hidden="true" />
+                          Manage Mailboxes
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild>
+                        <Link href={usersHref}>
+                          <Users className="mr-2 h-4 w-4" aria-hidden="true" />
+                          Manage Users
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild>
                         <Link href="/mail/inbox">
                           <ExternalLink
                             className="mr-2 h-4 w-4"
@@ -368,7 +385,7 @@ function DashboardDomainsLive() {
                         </Link>
                       </DropdownMenuItem>
                       <DropdownMenuItem asChild>
-                        <Link href="/dashboard/settings">
+                        <Link href={settingsHref}>
                           <Settings
                             className="mr-2 h-4 w-4"
                             aria-hidden="true"
@@ -465,13 +482,8 @@ function DashboardDomainsLive() {
         }}
       >
         <DialogContent
+          disableClose={isDeleting}
           className="border-zinc-800 bg-zinc-900 text-zinc-100"
-          onEscapeKeyDown={(e) => {
-            if (isDeleting) e.preventDefault();
-          }}
-          onPointerDownOutside={(e) => {
-            if (isDeleting) e.preventDefault();
-          }}
         >
           <DialogHeader>
             <DialogTitle className="text-white">
@@ -574,7 +586,7 @@ export default function DomainsPage() {
         {convexEnabled && (
           <Link
             href="/dashboard/domains/new"
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             Add Domain

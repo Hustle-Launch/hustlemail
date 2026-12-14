@@ -170,6 +170,24 @@ export async function listDomainsByOwnerHandler(
   return await enrichOwnedDomains(ctx, identity.subject, args.sinceDay);
 }
 
+/**
+ * Lightweight bounded domain selector query (`<= MAX_DOMAINS` reads only).
+ * Avoids reading `mailboxes` or `domainDailyStats` so domain selectors on
+ * `/dashboard/mailboxes`, `/dashboard/users`, and `/dashboard/settings` do not
+ * fan out reads or re-run on incoming/outgoing email traffic.
+ */
+export async function listBasicDomainsByOwnerHandler(ctx: QueryCtx) {
+  const identity = await requireIdentity(ctx);
+
+  const domains = await ctx.db
+    .query("domains")
+    .withIndex("by_owner", (q) => q.eq("ownerId", identity.subject))
+    .order("desc")
+    .take(MAX_DOMAINS);
+
+  return domains.map(toSafeDomain);
+}
+
 export async function getOwnedDomainHandler(
   ctx: QueryCtx,
   args: { id: Id<"domains"> }

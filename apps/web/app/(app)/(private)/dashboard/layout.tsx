@@ -50,7 +50,8 @@ function DashboardClerkControls() {
               : "border-accent-500/40 bg-accent-950/50 text-accent-200 hover:bg-accent-900/60"
           )}
         >
-          {isPro ? "Pro Active" : "Free · Upgrade"}
+          <span className="sm:hidden">{isPro ? "Pro" : "Upgrade"}</span>
+          <span className="hidden sm:inline">{isPro ? "Pro Active" : "Free · Upgrade"}</span>
         </Link>
       )}
       <UserButton appearance={clerkDarkAppearance} />
@@ -97,10 +98,11 @@ export default function DashboardLayout({
             </Link>
             <Link
               href="/dashboard/domains/new"
-              className="flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-accent-600 px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-white transition-colors hover:bg-accent-700"
+              aria-label="Add Domain"
+              className="flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-accent-600 px-2 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-white transition-colors hover:bg-accent-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>Add Domain</span>
+              <span className="hidden min-[400px]:inline">Add Domain</span>
             </Link>
             {clerkEnabled && <DashboardClerkControls />}
           </div>
@@ -118,6 +120,8 @@ export default function DashboardLayout({
               {navigation.map((item) => {
                 const isActive =
                   pathname === item.href ||
+                  (item.href === "/dashboard" &&
+                    pathname.startsWith("/dashboard/domains")) ||
                   (item.href !== "/dashboard" &&
                     pathname.startsWith(item.href));
                 return (

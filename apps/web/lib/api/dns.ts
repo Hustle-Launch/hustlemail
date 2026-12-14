@@ -237,7 +237,9 @@ export async function handleDnsGet(
       .map((parts) => parts.join(""))
       .find(
         (r) =>
-          /^v=DKIM1;/i.test(r) && !/(?:^|;\s*)p=pending(?:;|\s|$)/i.test(r)
+          /^v=DKIM1;/i.test(r) &&
+          /(?:^|;\s*)p=[a-z0-9+/=]{8,}/i.test(r) &&
+          !/(?:^|;\s*)p=pending(?:;|\s|$)/i.test(r)
       );
     checks.push({
       type: "TXT (DKIM)",
@@ -283,8 +285,14 @@ export async function handleDnsGet(
     status: cnameStatus,
   });
 
+  // Only required records gate verification: MX, TXT (SPF), and non-pending TXT (DKIM).
+  // Optional DMARC and `app.<domain>` CNAME keep their diagnostic status without blocking verified.
+  const requiredTypes = new Set(["MX", "TXT (SPF)"]);
+  if (!dkimPending) {
+    requiredTypes.add("TXT (DKIM)");
+  }
   const allPassing = checks
-    .filter((c) => c.status !== "pending")
+    .filter((c) => requiredTypes.has(c.type))
     .every((c) => c.status === "pass");
 
   return NextResponse.json(
