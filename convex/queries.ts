@@ -18,6 +18,7 @@ import {
   getMessageHandler,
   getMessagesByMailboxHandler,
   getUnreadCountsHandler,
+  getWritableMailboxForSendHandler,
   listDomainsHandler,
   listMailboxesHandler,
   listMessagesHandler,
@@ -55,12 +56,20 @@ export const listMailboxes = query({
   },
 });
 
+export const getWritableMailboxForSend = query({
+  args: { mailboxId: v.string() },
+  handler: async (ctx, args) => {
+    return await getWritableMailboxForSendHandler(ctx, args);
+  },
+});
+
 export const listMessages = query({
   args: {
     mailboxId: v.id("mailboxes"),
     folder: v.optional(
       v.union(
         v.literal("inbox"),
+        v.literal("unread"),
         v.literal("sent"),
         v.literal("starred"),
         v.literal("archive"),
@@ -77,7 +86,7 @@ export const listMessages = query({
 });
 
 export const getMessage = query({
-  args: { messageId: v.id("messages") },
+  args: { messageId: v.string() },
   handler: async (ctx, args) => {
     return await getMessageHandler(ctx, args);
   },

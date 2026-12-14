@@ -6,9 +6,10 @@
 
 import { QueryCtx } from "../_generated/server";
 import { Doc, Id } from "../_generated/dataModel";
-import { hasMailboxAccess, MailboxRole } from "./auth";
+import { hasMailboxAccess, MailboxRole, resolveMailboxAccess } from "./auth";
 import {
   MAX_ACCESS_RECORDS,
+  MAX_DOMAINS,
   MAX_MAILBOXES_PER_DOMAIN,
   MAX_MEMBERS_PER_MAILBOX,
   MAX_USERS_PER_DOMAIN,
@@ -60,48 +61,120 @@ export async function listMailboxesHandler(
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) return [];
 
-  // Branch 1: all mailboxes the authenticated user has explicit access to
+  // Branch 1: all mailboxes the authenticated user can access (owned domains + explicit mailboxAccess)
   if (!args.domainId) {
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
-      .first();
-    if (!user) return [];
+    const [ownedDomains, user] = await Promise.all([
+      ctx.db
+        .query("domains")
+        .withIndex("by_owner", (q) => q.eq("ownerId", identity.subject))
+        .take(MAX_DOMAINS),
+      ctx.db
+        .query("users")
+        .withIndex("by_clerk_id", (q) => q.eq("clerkId", identity.subject))
+        .first(),
+    ]);
 
-    const access = await ctx.db
-      .query("mailboxAccess")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
-      .take(MAX_ACCESS_RECORDS);
+    type MemberSafeDomain = Omit<ReturnType<typeof toSafeDomain<Doc<"domains">>>, "ownerId">;
+    const toMemberSafeDomain = (doc: Doc<"domains">): MemberSafeDomain => {
+      const { ownerId: _ownerId, ...memberSafe } = toSafeDomain(doc);
+      return memberSafe;
+    };
 
-    const mailboxDocs = await Promise.all(
-      access.map((a) => ctx.db.get(a.mailboxId))
-    );
+    const byMailboxId = new Map<
+      Id<"mailboxes">,
+      Doc<"mailboxes"> & { domain: MemberSafeDomain; role: MailboxRole }
+    >();
+    const ownedDomainIds = new Set<Id<"domains">>();
 
-    const domainIds = new Set<Id<"domains">>();
-    for (const mb of mailboxDocs) {
-      if (mb) domainIds.add(mb.domainId);
+    // Budget owned-domain mailbox reads sequentially so worst-case reads stay <= MAX_ACCESS_RECORDS
+    for (const domain of ownedDomains) {
+      ownedDomainIds.add(domain._id);
+      const remaining = MAX_ACCESS_RECORDS - byMailboxId.size;
+      if (remaining <= 0) break;
+
+      const ownedMailboxes = await ctx.db
+        .query("mailboxes")
+        .withIndex("by_domain", (q) => q.eq("domainId", domain._id))
+        .take(Math.min(MAX_MAILBOXES_PER_DOMAIN, remaining));
+
+      const safeDomain = toMemberSafeDomain(domain);
+      for (const mb of ownedMailboxes) {
+        byMailboxId.set(mb._id, { ...mb, domain: safeDomain, role: "owner" });
+      }
     }
 
-    const domainEntries = await Promise.all(
-      Array.from(domainIds).map(async (id) => {
-        const doc = await ctx.db.get(id);
-        if (!doc) return [id, null] as const;
-        // Strip both dkimPrivateKey and ownerId (Clerk ID) for non-owner member views
-        const { ownerId: _ownerId, ...memberSafeDomain } = toSafeDomain(doc);
-        return [id, memberSafeDomain] as const;
-      })
-    );
-    const domainMap = new Map(domainEntries);
+    if (user) {
+      const access = await ctx.db
+        .query("mailboxAccess")
+        .withIndex("by_user", (q) => q.eq("userId", user._id))
+        .take(MAX_ACCESS_RECORDS);
 
-    const results = [];
-    for (let i = 0; i < access.length; i++) {
-      const mb = mailboxDocs[i];
-      if (!mb) continue;
-      const safeDomain = domainMap.get(mb.domainId);
-      if (!safeDomain) continue;
-      results.push({ ...mb, domain: safeDomain, role: access[i].role });
+      // Deduplicate mailboxAccess rows and compute highest role per mailbox
+      const accessRoleByMailbox = new Map<Id<"mailboxes">, MailboxRole>();
+      for (const item of access) {
+        accessRoleByMailbox.set(
+          item.mailboxId,
+          higherRole(accessRoleByMailbox.get(item.mailboxId), item.role)
+        );
+      }
+
+      const missingMailboxIds: Id<"mailboxes">[] = [];
+      for (const mbId of accessRoleByMailbox.keys()) {
+        if (byMailboxId.has(mbId)) continue;
+        if (byMailboxId.size + missingMailboxIds.length >= MAX_ACCESS_RECORDS) {
+          break;
+        }
+        missingMailboxIds.push(mbId);
+      }
+
+      if (missingMailboxIds.length > 0) {
+        const mailboxDocs = await Promise.all(
+          missingMailboxIds.map((id) => ctx.db.get(id))
+        );
+
+        const extraDomainIds = new Set<Id<"domains">>();
+        for (const mb of mailboxDocs) {
+          if (mb) extraDomainIds.add(mb.domainId);
+        }
+
+        const domainEntries = await Promise.all(
+          Array.from(extraDomainIds).map(async (id) => {
+            const doc = await ctx.db.get(id);
+            return [id, doc] as const;
+          })
+        );
+        const domainMap = new Map<Id<"domains">, Doc<"domains"> | null>(
+          domainEntries
+        );
+
+        for (const mb of mailboxDocs) {
+          if (!mb) continue;
+          const domainDoc = domainMap.get(mb.domainId);
+          if (!domainDoc) continue;
+          const isOwned =
+            ownedDomainIds.has(mb.domainId) ||
+            domainDoc.ownerId === identity.subject;
+          const effectiveRole: MailboxRole = isOwned
+            ? "owner"
+            : (accessRoleByMailbox.get(mb._id) ?? "readonly");
+          byMailboxId.set(mb._id, {
+            ...mb,
+            domain: toMemberSafeDomain(domainDoc),
+            role: effectiveRole,
+          });
+        }
+      }
     }
-    return results;
+
+    // Deterministic ordering: non-alias mailboxes first, then domain name, then mailbox name
+    return Array.from(byMailboxId.values()).sort((a, b) => {
+      const aAlias = a.type === "alias" ? 1 : 0;
+      const bAlias = b.type === "alias" ? 1 : 0;
+      if (aAlias !== bAlias) return aAlias - bAlias;
+      const domCmp = a.domain.name.localeCompare(b.domain.name);
+      if (domCmp !== 0) return domCmp;
+      return a.name.localeCompare(b.name);
+    });
   }
 
   // Branch 2: mailboxes for a specific domain — must own the domain!
@@ -202,30 +275,132 @@ export async function listMessagesHandler(
   });
 }
 
+export async function getWritableMailboxForSendHandler(
+  ctx: QueryCtx,
+  args: { mailboxId: string }
+): Promise<{
+  allowed: boolean;
+  role: MailboxRole | null;
+  address: string | null;
+  type: "personal" | "shared" | "alias" | null;
+}> {
+  const denied = {
+    allowed: false as const,
+    role: null,
+    address: null,
+    type: null,
+  };
+
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) return denied;
+
+  const trimmed =
+    typeof args.mailboxId === "string" ? args.mailboxId.trim() : "";
+  if (!trimmed) return denied;
+
+  const normalizedId = ctx.db.normalizeId("mailboxes", trimmed);
+  if (!normalizedId) return denied;
+
+  const access = await resolveMailboxAccess(
+    ctx,
+    identity.subject,
+    normalizedId,
+    "member"
+  );
+  if (!access.allowed || !access.role || !access.mailbox) return denied;
+  if (access.mailbox.type === "alias") return denied;
+
+  const domain = await ctx.db.get(access.mailbox.domainId);
+  if (!domain) return denied;
+
+  return {
+    allowed: true,
+    role: access.role,
+    address: `${access.mailbox.name}@${domain.name}`,
+    type: access.mailbox.type,
+  };
+}
+
 export async function getMessageHandler(
   ctx: QueryCtx,
-  args: { messageId: Id<"messages"> }
+  args: { messageId: string }
 ) {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) return null;
 
-  const message = await ctx.db.get(args.messageId);
+  const trimmed =
+    typeof args.messageId === "string" ? args.messageId.trim() : "";
+  if (!trimmed) return null;
+
+  const normalizedId = ctx.db.normalizeId("messages", trimmed);
+  if (!normalizedId) return null;
+
+  const message = await ctx.db.get(normalizedId);
   if (!message) return null;
 
-  const allowed = await hasMailboxAccess(
+  const access = await resolveMailboxAccess(
     ctx,
     identity.subject,
     message.mailboxId
   );
-  if (!allowed) return null;
+  if (!access.allowed || !access.role || !access.mailbox) return null;
 
-  const thread = message.threadId
-    ? await getThreadMessages(ctx, message.mailboxId, message.threadId)
-    : [];
+  const [thread, domain] = await Promise.all([
+    message.threadId
+      ? getThreadMessages(ctx, message.mailboxId, message.threadId)
+      : Promise.resolve([]),
+    ctx.db.get(access.mailbox.domainId),
+  ]);
+
+  // Deduplicate & resolve Convex storage download URLs ONLY after mailbox access passes
+  const uniqueStorageIds = new Set<Id<"_storage">>();
+  for (const att of message.attachments ?? []) {
+    if (att.storageId) uniqueStorageIds.add(att.storageId);
+  }
+  for (const threadMsg of thread) {
+    for (const att of threadMsg.attachments ?? []) {
+      if (att.storageId) uniqueStorageIds.add(att.storageId);
+    }
+  }
+
+  const storageUrlMap = new Map<Id<"_storage">, string | null>();
+  if (uniqueStorageIds.size > 0 && ctx.storage?.getUrl) {
+    const entries = await Promise.all(
+      Array.from(uniqueStorageIds).map(async (sid) => {
+        try {
+          const url = await ctx.storage.getUrl(sid);
+          return [sid, url] as const;
+        } catch {
+          return [sid, null] as const;
+        }
+      })
+    );
+    for (const [sid, url] of entries) {
+      storageUrlMap.set(sid, url);
+    }
+  }
+
+  const enrichAttachments = (
+    attachments: Doc<"messages">["attachments"] | undefined
+  ) =>
+    (attachments ?? []).map((att) => {
+      const downloadUrl = att.storageId
+        ? (storageUrlMap.get(att.storageId) ?? undefined)
+        : undefined;
+      return downloadUrl ? { ...att, downloadUrl } : att;
+    });
 
   return {
     ...message,
-    thread,
+    attachments: enrichAttachments(message.attachments),
+    thread: thread.map((threadMsg) => ({
+      ...threadMsg,
+      attachments: enrichAttachments(threadMsg.attachments),
+    })),
+    mailboxRole: access.role,
+    mailboxAddress: domain
+      ? `${access.mailbox.name}@${domain.name}`
+      : undefined,
   };
 }
 

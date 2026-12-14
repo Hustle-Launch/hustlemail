@@ -1,16 +1,21 @@
 /**
- * Email compose editor with rich text editing via TipTap.
- * Supports reply mode, attachments, and CC/BCC fields.
+ * Accessible email compose editor built on TipTap (`immediatelyRender: false`).
+ * - Configures `@tiptap/extension-link` with strict `http:`/`https:`/`mailto:` protocol
+ *   allowlist (`isAllowedUri`) and an accessible inline link popover (zero `window.prompt`).
+ * - Supports writable mailbox selection, comma-separated To/Cc/Bcc (`type="text"`),
+ *   keyboard-accessible attachment upload (<= 10 files, <= 3 MB total), `Cmd/Ctrl+Enter`,
+ *   synchronous `useRef` send lock, discard confirmation, and frozen recovery mode when
+ *   `/api/send` succeeded but `recordSentMessage` needs retry.
  * @module components/mail/compose-editor
  */
 
 "use client";
 
-import { useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useCallback, useEffect, useRef } from "react";
+import Link from "next/link";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import Link from "@tiptap/extension-link";
+import TiptapLink from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import {
   X,
@@ -23,8 +28,11 @@ import {
   LinkIcon,
   Trash,
   ChevronDown,
+  AlertCircle,
+  Loader2,
+  RefreshCw,
+  CheckCircle2,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
@@ -39,156 +47,458 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { formatFileSize } from "@/lib/utils";
+import type { AccessibleMailboxItem } from "@/lib/convex-api";
+import {
+  getMailboxEmailAddress,
+  isSafeMailHref,
+  toSafeMailHref,
+  validateAttachmentFiles,
+  validateComposeDraft,
+} from "@/lib/mail";
 
-/** Props for the ComposeEditor component. */
-interface ComposeEditorProps {
-  initialTo?: string;
-  initialSubject?: string;
-  initialBody?: string;
-  replyTo?: {
-    from: { name?: string; address: string };
-    subject: string;
-    body?: string;
-  };
-  onSend?: (data: {
-    to: string[];
-    cc: string[];
-    bcc: string[];
-    subject: string;
-    body: string;
-    attachments: File[];
-  }) => Promise<void>;
-  onDiscard?: () => void;
+export interface ComposeSubmitPayload {
+  mailboxId: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyText: string;
+  bodyHtml: string;
+  attachments: File[];
 }
 
-/**
- * Rich text email compose editor.
- * @param initialTo - Pre-filled recipient address.
- * @param initialSubject - Pre-filled subject line.
- * @param initialBody - Pre-filled body content.
- * @param replyTo - Reply context with original message info.
- * @param onSend - Callback to send the email.
- * @param onDiscard - Callback when discarding the draft.
- * @returns The compose editor element.
- */
+export interface ComposeErrorBanner {
+  message: string;
+  upgradeUrl?: string;
+}
+
+export interface DeliveredRecoveryState {
+  recipientSummary: string;
+  subject: string;
+  errorMessage: string;
+}
+
+export interface ComposeEditorProps {
+  modeTitle?: string;
+  mailboxes: readonly AccessibleMailboxItem[];
+  initialMailboxId: string;
+  initialTo?: string;
+  initialCc?: string;
+  initialSubject?: string;
+  initialBodyHtml?: string;
+  submitError?: ComposeErrorBanner | null;
+  deliveredRecovery?: DeliveredRecoveryState | null;
+  isRetryingSave?: boolean;
+  onRetrySaveToSent?: () => Promise<void>;
+  onDismissRecovery?: () => void;
+  onSend: (data: ComposeSubmitPayload) => Promise<void>;
+  onDiscard: () => void;
+}
+
 export function ComposeEditor({
+  modeTitle = "New Message",
+  mailboxes,
+  initialMailboxId,
   initialTo = "",
+  initialCc = "",
   initialSubject = "",
-  initialBody = "",
-  replyTo,
+  initialBodyHtml = "",
+  submitError = null,
+  deliveredRecovery = null,
+  isRetryingSave = false,
+  onRetrySaveToSent,
+  onDismissRecovery,
   onSend,
   onDiscard,
 }: ComposeEditorProps) {
-  const router = useRouter();
-  const [to, setTo] = useState(initialTo || replyTo?.from.address || "");
-  const [cc, setCc] = useState("");
-  const [bcc, setBcc] = useState("");
-  const [subject, setSubject] = useState(
-    initialSubject || (replyTo ? `Re: ${replyTo.subject}` : "")
+  const [mailboxId, setMailboxId] = useState(
+    initialMailboxId || mailboxes[0]?._id || ""
   );
-  const [showCc, setShowCc] = useState(false);
+  const [to, setTo] = useState(initialTo);
+  const [cc, setCc] = useState(initialCc);
+  const [bcc, setBcc] = useState("");
+  const [subject, setSubject] = useState(initialSubject);
+  const [showCc, setShowCc] = useState(Boolean(initialCc.trim()));
   const [showBcc, setShowBcc] = useState(false);
   const [attachments, setAttachments] = useState<File[]>([]);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const sendingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Inline accessible link popover state (replaces window.prompt)
+  const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
+  const [linkUrlInput, setLinkUrlInput] = useState("");
+  const [linkUrlError, setLinkUrlError] = useState<string | null>(null);
+
+  // Discard confirmation dialog
+  const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
+
+  const isLocked = isSending || Boolean(deliveredRecovery);
+  const selectedMailbox =
+    mailboxes.find((mb) => mb._id === mailboxId) ?? mailboxes[0] ?? null;
+  const effectiveMailboxId = selectedMailbox?._id ?? "";
 
   const editor = useEditor({
+    immediatelyRender: false,
     extensions: [
       StarterKit,
-      Link.configure({
+      TiptapLink.configure({
         openOnClick: false,
+        protocols: ["http", "https", "mailto"],
+        isAllowedUri: (url, ctx) =>
+          isSafeMailHref(url) && ctx.defaultValidate(url),
       }),
       Placeholder.configure({
         placeholder: "Write your message...",
       }),
     ],
-    content: initialBody || (replyTo?.body ? `<br><br><blockquote>${replyTo.body}</blockquote>` : ""),
+    content: initialBodyHtml,
+    editable: !isLocked,
     editorProps: {
       attributes: {
-        class: "tiptap-editor min-h-[200px] p-4 focus:outline-none",
+        role: "textbox",
+        "aria-multiline": "true",
+        "aria-label": "Message body",
+        class: "tiptap-editor min-h-[220px] p-4 focus:outline-none",
       },
     },
   });
 
+  useEffect(() => {
+    editor?.setEditable(!isLocked);
+  }, [editor, isLocked]);
+
   const handleSend = useCallback(async () => {
-    if (!to.trim()) return;
-    
+    if (sendingRef.current || deliveredRecovery) return;
+
+    if (!effectiveMailboxId) {
+      setValidationError("Select a writable mailbox to send from.");
+      return;
+    }
+
+    const bodyText = editor?.getText() ?? "";
+    const bodyHtml = editor?.getHTML() ?? "";
+
+    const check = validateComposeDraft({
+      toRaw: to,
+      ccRaw: cc,
+      bccRaw: bcc,
+      subject,
+      bodyText,
+      bodyHtml,
+      attachments: attachments.map((f) => ({
+        name: f.name,
+        size: f.size,
+        type: f.type,
+      })),
+    });
+
+    if (!check.valid || !check.value) {
+      setValidationError(check.error);
+      return;
+    }
+
+    sendingRef.current = true;
     setIsSending(true);
+    setValidationError(null);
     try {
-      await onSend?.({
-        to: to.split(",").map((e) => e.trim()).filter(Boolean),
-        cc: cc.split(",").map((e) => e.trim()).filter(Boolean),
-        bcc: bcc.split(",").map((e) => e.trim()).filter(Boolean),
-        subject,
-        body: editor?.getHTML() || "",
+      await onSend({
+        mailboxId: effectiveMailboxId,
+        to: check.value.to,
+        cc: check.value.cc,
+        bcc: check.value.bcc,
+        subject: check.value.subject,
+        bodyText: check.value.bodyText,
+        bodyHtml: check.value.bodyHtml,
         attachments,
       });
-      router.push("/mail/inbox");
-    } catch (error) {
-      console.error("Failed to send:", error);
     } finally {
+      sendingRef.current = false;
       setIsSending(false);
     }
-  }, [to, cc, bcc, subject, editor, attachments, onSend, router]);
+  }, [
+    deliveredRecovery,
+    effectiveMailboxId,
+    editor,
+    to,
+    cc,
+    bcc,
+    subject,
+    attachments,
+    onSend,
+  ]);
 
-  const handleDiscard = useCallback(() => {
-    if (onDiscard) {
-      onDiscard();
-    } else {
-      router.push("/mail/inbox");
+  // Wire advertised Cmd/Ctrl + Enter shortcut to send
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        if (discardDialogOpen || linkPopoverOpen || isLocked) return;
+        event.preventDefault();
+        void handleSend();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [discardDialogOpen, linkPopoverOpen, isLocked, handleSend]);
+
+  const hasUnsavedContent =
+    Boolean(to.trim()) ||
+    Boolean(cc.trim()) ||
+    Boolean(bcc.trim()) ||
+    Boolean(subject.trim()) ||
+    Boolean(editor?.getText().trim()) ||
+    attachments.length > 0;
+
+  const handleRequestDiscard = useCallback(() => {
+    if (isSending) return;
+    if (deliveredRecovery) {
+      onDismissRecovery?.();
+      return;
     }
-  }, [onDiscard, router]);
+    if (hasUnsavedContent) {
+      setDiscardDialogOpen(true);
+    } else {
+      onDiscard();
+    }
+  }, [
+    isSending,
+    deliveredRecovery,
+    onDismissRecovery,
+    hasUnsavedContent,
+    onDiscard,
+  ]);
 
-  const handleAttachment = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    setAttachments((prev) => [...prev, ...files]);
-    e.target.value = "";
-  }, []);
+  const handleAttachmentChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const incoming = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (incoming.length === 0) return;
+
+      const combined = [...attachments, ...incoming];
+      const check = validateAttachmentFiles(
+        combined.map((f) => ({ name: f.name, size: f.size, type: f.type }))
+      );
+      if (!check.valid) {
+        setValidationError(check.error);
+        return;
+      }
+      setValidationError(null);
+      setAttachments(combined);
+    },
+    [attachments]
+  );
 
   const removeAttachment = useCallback((index: number) => {
     setAttachments((prev) => prev.filter((_, i) => i !== index));
+    setValidationError(null);
   }, []);
+
+  const handleApplyLink = (e: React.FormEvent) => {
+    e.preventDefault();
+    const safeUrl = toSafeMailHref(linkUrlInput);
+    if (!safeUrl) {
+      setLinkUrlError("Enter a valid https://, http://, or mailto: URL.");
+      return;
+    }
+    editor?.chain().focus().setLink({ href: safeUrl }).run();
+    setLinkUrlInput("");
+    setLinkUrlError(null);
+    setLinkPopoverOpen(false);
+  };
+
+  const activeError = validationError
+    ? { message: validationError }
+    : submitError;
 
   return (
     <div className="flex flex-col h-full bg-background">
       {/* Header */}
       <div className="flex items-center gap-2 px-4 py-3 border-b shrink-0">
-        <h2 className="font-semibold">
-          {replyTo ? "Reply" : "New Message"}
-        </h2>
+        <h1 className="font-semibold text-base">{modeTitle}</h1>
         <div className="flex-1" />
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" onClick={handleDiscard}>
-              <X className="h-4 w-4" />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              disabled={isSending}
+              aria-label="Discard draft"
+              onClick={handleRequestDiscard}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Discard</TooltipContent>
         </Tooltip>
       </div>
 
-      {/* Recipients */}
+      {/* Frozen Recovery Banner (if /api/send delivered 200 but recordSentMessage failed) */}
+      {deliveredRecovery && (
+        <div
+          role="alert"
+          data-testid="compose-delivered-recovery"
+          className="mx-4 mt-3 rounded-lg border border-amber-500/50 bg-amber-950/20 p-4 space-y-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2
+              className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500"
+              aria-hidden="true"
+            />
+            <div className="space-y-1 text-sm">
+              <p className="font-semibold">
+                Email delivered — failed to save copy in Sent
+              </p>
+              <p className="text-muted-foreground">
+                Your message &ldquo;{deliveredRecovery.subject}&rdquo; to{" "}
+                {deliveredRecovery.recipientSummary} was delivered by the relay,
+                but saving it to your Sent folder failed:{" "}
+                {deliveredRecovery.errorMessage}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Retrying below saves the exact sent copy without sending the
+                email a second time.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={isRetryingSave}
+              onClick={() => void onRetrySaveToSent?.()}
+            >
+              {isRetryingSave ? (
+                <>
+                  <Loader2
+                    className="mr-2 h-4 w-4 animate-spin"
+                    aria-hidden="true"
+                  />
+                  Saving to Sent…
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Retry Save to Sent
+                </>
+              )}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isRetryingSave}
+              onClick={() => onDismissRecovery?.()}
+            >
+              Dismiss &amp; Start New Message
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Active error banner */}
+      {activeError && !deliveredRecovery && (
+        <div
+          role="alert"
+          data-testid="compose-error-banner"
+          className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle
+              className="mt-0.5 h-4 w-4 shrink-0"
+              aria-hidden="true"
+            />
+            <span>{activeError.message}</span>
+          </div>
+          {activeError.upgradeUrl && (
+            <Button asChild size="sm" variant="default" className="shrink-0">
+              <Link href={activeError.upgradeUrl}>Upgrade to Pro</Link>
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Envelope fields */}
       <div className="border-b shrink-0">
-        <div className="flex items-center px-4 py-2 gap-2">
-          <span className="text-sm text-muted-foreground w-12">To</span>
+        {/* From / Reply-To Mailbox */}
+        <div className="flex flex-wrap items-center px-4 py-2 gap-2">
+          <label
+            htmlFor="compose-from"
+            className="text-sm text-muted-foreground w-14 shrink-0"
+          >
+            From
+          </label>
+          <select
+            id="compose-from"
+            value={effectiveMailboxId}
+            disabled={isLocked || mailboxes.length <= 1}
+            onChange={(e) => setMailboxId(e.target.value)}
+            className="flex h-8 min-w-[12rem] flex-1 sm:flex-none rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-75"
+          >
+            {mailboxes.map((mb) => (
+              <option key={mb._id} value={mb._id}>
+                {getMailboxEmailAddress(mb)}
+              </option>
+            ))}
+          </select>
+          {selectedMailbox && (
+            <span className="text-xs text-muted-foreground">
+              Delivered via HustleMail managed relay · Reply-To:{" "}
+              {getMailboxEmailAddress(selectedMailbox)}
+            </span>
+          )}
+        </div>
+
+        {/* To */}
+        <div className="flex items-center px-4 py-2 gap-2 border-t">
+          <label
+            htmlFor="compose-to"
+            className="text-sm text-muted-foreground w-14 shrink-0"
+          >
+            To
+          </label>
           <Input
-            type="email"
-            placeholder="recipients@example.com"
+            id="compose-to"
+            type="text"
+            inputMode="email"
+            autoComplete="off"
+            placeholder="recipient@example.com, second@example.com"
             value={to}
-            onChange={(e) => setTo(e.target.value)}
+            disabled={isLocked}
+            onChange={(e) => {
+              setTo(e.target.value);
+              if (validationError) setValidationError(null);
+            }}
             className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
           />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" className="text-xs text-muted-foreground">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isLocked}
+                className="text-xs text-muted-foreground shrink-0"
+              >
                 Cc/Bcc
-                <ChevronDown className="ml-1 h-3 w-3" />
+                <ChevronDown className="ml-1 h-3 w-3" aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <DropdownMenuItem onClick={() => setShowCc(!showCc)}>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => setShowCc((v) => !v)}>
                 {showCc ? "Hide" : "Show"} Cc
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setShowBcc(!showBcc)}>
+              <DropdownMenuItem onSelect={() => setShowBcc((v) => !v)}>
                 {showBcc ? "Hide" : "Show"} Bcc
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -197,12 +507,24 @@ export function ComposeEditor({
 
         {showCc && (
           <div className="flex items-center px-4 py-2 gap-2 border-t">
-            <span className="text-sm text-muted-foreground w-12">Cc</span>
+            <label
+              htmlFor="compose-cc"
+              className="text-sm text-muted-foreground w-14 shrink-0"
+            >
+              Cc
+            </label>
             <Input
-              type="email"
+              id="compose-cc"
+              type="text"
+              inputMode="email"
+              autoComplete="off"
               placeholder="cc@example.com"
               value={cc}
-              onChange={(e) => setCc(e.target.value)}
+              disabled={isLocked}
+              onChange={(e) => {
+                setCc(e.target.value);
+                if (validationError) setValidationError(null);
+              }}
               className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
             />
           </div>
@@ -210,41 +532,66 @@ export function ComposeEditor({
 
         {showBcc && (
           <div className="flex items-center px-4 py-2 gap-2 border-t">
-            <span className="text-sm text-muted-foreground w-12">Bcc</span>
+            <label
+              htmlFor="compose-bcc"
+              className="text-sm text-muted-foreground w-14 shrink-0"
+            >
+              Bcc
+            </label>
             <Input
-              type="email"
+              id="compose-bcc"
+              type="text"
+              inputMode="email"
+              autoComplete="off"
               placeholder="bcc@example.com"
               value={bcc}
-              onChange={(e) => setBcc(e.target.value)}
+              disabled={isLocked}
+              onChange={(e) => {
+                setBcc(e.target.value);
+                if (validationError) setValidationError(null);
+              }}
               className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
             />
           </div>
         )}
 
         <div className="flex items-center px-4 py-2 gap-2 border-t">
-          <span className="text-sm text-muted-foreground w-12">Subject</span>
+          <label
+            htmlFor="compose-subject"
+            className="text-sm text-muted-foreground w-14 shrink-0"
+          >
+            Subject
+          </label>
           <Input
+            id="compose-subject"
             type="text"
             placeholder="Subject"
             value={subject}
-            onChange={(e) => setSubject(e.target.value)}
+            disabled={isLocked}
+            onChange={(e) => {
+              setSubject(e.target.value);
+              if (validationError) setValidationError(null);
+            }}
             className="border-0 shadow-none focus-visible:ring-0 px-0 h-auto py-1"
           />
         </div>
       </div>
 
       {/* Editor toolbar */}
-      <div className="flex items-center gap-1 px-4 py-2 border-b shrink-0">
+      <div className="flex flex-wrap items-center gap-1 px-4 py-2 border-b shrink-0">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant="ghost"
+              type="button"
+              variant={editor?.isActive("bold") ? "secondary" : "ghost"}
               size="icon"
               className="h-8 w-8"
+              disabled={isLocked}
+              aria-label="Bold"
+              aria-pressed={Boolean(editor?.isActive("bold"))}
               onClick={() => editor?.chain().focus().toggleBold().run()}
-              data-active={editor?.isActive("bold")}
             >
-              <Bold className="h-4 w-4" />
+              <Bold className="h-4 w-4" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Bold</TooltipContent>
@@ -253,13 +600,16 @@ export function ComposeEditor({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant="ghost"
+              type="button"
+              variant={editor?.isActive("italic") ? "secondary" : "ghost"}
               size="icon"
               className="h-8 w-8"
+              disabled={isLocked}
+              aria-label="Italic"
+              aria-pressed={Boolean(editor?.isActive("italic"))}
               onClick={() => editor?.chain().focus().toggleItalic().run()}
-              data-active={editor?.isActive("italic")}
             >
-              <Italic className="h-4 w-4" />
+              <Italic className="h-4 w-4" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Italic</TooltipContent>
@@ -270,13 +620,16 @@ export function ComposeEditor({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant="ghost"
+              type="button"
+              variant={editor?.isActive("bulletList") ? "secondary" : "ghost"}
               size="icon"
               className="h-8 w-8"
+              disabled={isLocked}
+              aria-label="Bullet list"
+              aria-pressed={Boolean(editor?.isActive("bulletList"))}
               onClick={() => editor?.chain().focus().toggleBulletList().run()}
-              data-active={editor?.isActive("bulletList")}
             >
-              <List className="h-4 w-4" />
+              <List className="h-4 w-4" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Bullet list</TooltipContent>
@@ -285,13 +638,16 @@ export function ComposeEditor({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant="ghost"
+              type="button"
+              variant={editor?.isActive("orderedList") ? "secondary" : "ghost"}
               size="icon"
               className="h-8 w-8"
+              disabled={isLocked}
+              aria-label="Numbered list"
+              aria-pressed={Boolean(editor?.isActive("orderedList"))}
               onClick={() => editor?.chain().focus().toggleOrderedList().run()}
-              data-active={editor?.isActive("orderedList")}
             >
-              <ListOrdered className="h-4 w-4" />
+              <ListOrdered className="h-4 w-4" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Numbered list</TooltipContent>
@@ -302,17 +658,27 @@ export function ComposeEditor({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant="ghost"
+              type="button"
+              variant={
+                linkPopoverOpen || editor?.isActive("link")
+                  ? "secondary"
+                  : "ghost"
+              }
               size="icon"
               className="h-8 w-8"
+              disabled={isLocked}
+              aria-label="Insert link"
+              aria-expanded={linkPopoverOpen}
               onClick={() => {
-                const url = window.prompt("Enter URL:");
-                if (url) {
-                  editor?.chain().focus().setLink({ href: url }).run();
-                }
+                setLinkUrlError(null);
+                setLinkUrlInput(
+                  (editor?.getAttributes("link").href as string | undefined) ??
+                    ""
+                );
+                setLinkPopoverOpen((v) => !v);
               }}
             >
-              <LinkIcon className="h-4 w-4" />
+              <LinkIcon className="h-4 w-4" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Insert link</TooltipContent>
@@ -320,49 +686,123 @@ export function ComposeEditor({
 
         <div className="flex-1" />
 
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="sr-only"
+          aria-hidden="true"
+          tabIndex={-1}
+          onChange={handleAttachmentChange}
+        />
         <Tooltip>
           <TooltipTrigger asChild>
-            <label>
-              <Button variant="ghost" size="icon" className="h-8 w-8" asChild>
-                <span>
-                  <Paperclip className="h-4 w-4" />
-                  <input
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={handleAttachment}
-                  />
-                </span>
-              </Button>
-            </label>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1.5 text-xs text-muted-foreground"
+              disabled={isLocked}
+              aria-label="Attach files (up to 10 files, 3 MB total)"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Paperclip className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Attach (max 3 MB)</span>
+            </Button>
           </TooltipTrigger>
-          <TooltipContent>Attach file</TooltipContent>
+          <TooltipContent>Attach files (up to 10 files, 3 MB total)</TooltipContent>
         </Tooltip>
       </div>
 
-      {/* Editor */}
+      {/* Inline accessible link editor */}
+      {linkPopoverOpen && !isLocked && (
+        <form
+          onSubmit={handleApplyLink}
+          noValidate
+          className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-4 py-2"
+        >
+          <label htmlFor="compose-link-url" className="text-xs font-medium">
+            Link URL
+          </label>
+          <Input
+            id="compose-link-url"
+            type="text"
+            inputMode="url"
+            placeholder="https://example.com"
+            value={linkUrlInput}
+            onChange={(e) => {
+              setLinkUrlInput(e.target.value);
+              if (linkUrlError) setLinkUrlError(null);
+            }}
+            className="h-8 flex-1 min-w-[12rem] text-sm"
+            autoFocus
+          />
+          <Button type="submit" size="sm" className="h-8">
+            Apply
+          </Button>
+          {editor?.isActive("link") && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8"
+              onClick={() => {
+                editor.chain().focus().unsetLink().run();
+                setLinkPopoverOpen(false);
+              }}
+            >
+              Remove
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-8"
+            onClick={() => {
+              setLinkPopoverOpen(false);
+              setLinkUrlError(null);
+            }}
+          >
+            Cancel
+          </Button>
+          {linkUrlError && (
+            <p role="alert" className="w-full text-xs text-destructive">
+              {linkUrlError}
+            </p>
+          )}
+        </form>
+      )}
+
+      {/* Editor body */}
       <div className="flex-1 overflow-auto">
         <EditorContent editor={editor} />
       </div>
 
-      {/* Attachments */}
+      {/* Attachments list */}
       {attachments.length > 0 && (
-        <div className="border-t p-4 shrink-0">
+        <div className="border-t p-3 shrink-0">
           <div className="flex flex-wrap gap-2">
             {attachments.map((file, i) => (
               <div
-                key={i}
+                key={`${file.name}-${file.size}-${i}`}
                 className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-muted text-sm"
               >
-                <Paperclip className="h-3.5 w-3.5" />
-                <span className="truncate max-w-[150px]">{file.name}</span>
+                <Paperclip className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate max-w-[160px]">{file.name}</span>
+                <span className="text-xs text-muted-foreground shrink-0">
+                  ({formatFileSize(file.size)})
+                </span>
                 <Button
+                  type="button"
                   variant="ghost"
                   size="icon"
+                  disabled={isLocked}
+                  aria-label={`Remove attachment ${file.name}`}
                   className="h-5 w-5"
                   onClick={() => removeAttachment(i)}
                 >
-                  <X className="h-3 w-3" />
+                  <X className="h-3 w-3" aria-hidden="true" />
                 </Button>
               </div>
             ))}
@@ -371,20 +811,72 @@ export function ComposeEditor({
       )}
 
       {/* Footer */}
-      <div className="flex items-center gap-2 px-4 py-3 border-t shrink-0">
-        <Button onClick={handleSend} disabled={!to.trim() || isSending}>
-          <Send className="mr-2 h-4 w-4" />
-          {isSending ? "Sending..." : "Send"}
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-t shrink-0">
+        <Button
+          type="button"
+          onClick={() => void handleSend()}
+          disabled={!to.trim() || isLocked}
+        >
+          {isSending ? (
+            <>
+              <Loader2
+                className="mr-2 h-4 w-4 animate-spin"
+                aria-hidden="true"
+              />
+              Sending…
+            </>
+          ) : (
+            <>
+              <Send className="mr-2 h-4 w-4" aria-hidden="true" />
+              Send
+            </>
+          )}
         </Button>
-        <Button variant="outline" onClick={handleDiscard}>
-          <Trash className="mr-2 h-4 w-4" />
+        <Button
+          type="button"
+          variant="outline"
+          disabled={isSending}
+          onClick={handleRequestDiscard}
+        >
+          <Trash className="mr-2 h-4 w-4" aria-hidden="true" />
           Discard
         </Button>
         <div className="flex-1" />
-        <span className="text-xs text-muted-foreground font-mono">
-          ⌘ + Enter to send
+        <span className="hidden sm:inline text-xs text-muted-foreground font-mono">
+          ⌘/Ctrl + Enter to send
         </span>
       </div>
+
+      {/* Discard Confirmation Dialog */}
+      <Dialog open={discardDialogOpen} onOpenChange={setDiscardDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Discard this draft?</DialogTitle>
+            <DialogDescription>
+              Your unsent message and attachments will be lost.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDiscardDialogOpen(false)}
+            >
+              Keep editing
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                setDiscardDialogOpen(false);
+                onDiscard();
+              }}
+            >
+              Discard Draft
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

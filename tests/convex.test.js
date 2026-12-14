@@ -27,11 +27,17 @@ import {
 import {
   getDomainHandler,
   getMessageHandler,
+  getWritableMailboxForSendHandler,
   listDomainsHandler,
   listMailboxesHandler,
   listMessagesHandler,
   listUsersHandler,
 } from "../convex/lib/queries";
+import {
+  recordSentMessageHandler,
+  restoreMessageHandler,
+  unarchiveMessageHandler,
+} from "../convex/lib/messages";
 import {
   backfillStatsStep,
   purgeDomainDataBatch,
@@ -2288,5 +2294,338 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     });
     expect(updatedAtCap.invitationId).toBe("p_inv_0");
     expect((await capInvCtx.db.get("p_inv_0")).role).toBe("member");
+  });
+
+  test("webmail queries & mutations enforce RBAC, owner fallback, bounded reads, attachment URL gating, idempotent recordSentMessage, and counter updates", async () => {
+    // 1. Static check: markAsRead & messages:markRead both enforce "member" role
+    const mutationsSrc = fs.readFileSync(path.join(CONVEX_DIR, "mutations.ts"), "utf8");
+    const messagesSrc = fs.readFileSync(path.join(CONVEX_DIR, "messages.ts"), "utf8");
+    expect(mutationsSrc).toMatch(/markAsRead[\s\S]*?requireMessageAccess\([\s\S]*?"member"/);
+    expect(messagesSrc).toMatch(/markRead[\s\S]*?requireMessageAccess\([\s\S]*?"member"/);
+
+    // 2. listMailboxesHandler Branch 1 returns owned mailboxes even when users=[] and honors owner precedence + sequential cap <= 100
+    const ownerNoUserCtx = createFakeCtx(
+      {
+        domains: [
+          { _id: "dom_b", name: "beta.com", ownerId: "clerk_owner", dkimPrivateKey: "SECRET_B" },
+          { _id: "dom_a", name: "acme.com", ownerId: "clerk_owner", dkimPrivateKey: "SECRET_A" },
+          { _id: "dom_ext", name: "ext.com", ownerId: "clerk_ext", dkimPrivateKey: "SECRET_E" },
+        ],
+        mailboxes: [
+          { _id: "mb_alias", domainId: "dom_a", name: "aaa", type: "alias", createdAt: 1 },
+          { _id: "mb_b", domainId: "dom_b", name: "ops", type: "shared", createdAt: 2 },
+          { _id: "mb_a", domainId: "dom_a", name: "support", type: "personal", createdAt: 3 },
+          { _id: "mb_ext", domainId: "dom_ext", name: "help", type: "shared", createdAt: 4 },
+        ],
+        users: [],
+        mailboxAccess: [],
+      },
+      { subject: "clerk_owner" }
+    );
+    const ownerBoxes = await listMailboxesHandler(ownerNoUserCtx, {});
+    expect(ownerBoxes.map((m) => m._id)).toEqual(["mb_a", "mb_b", "mb_alias"]);
+    for (const mb of ownerBoxes) {
+      expect(mb.role).toBe("owner");
+      expect("dkimPrivateKey" in mb.domain).toBe(false);
+      expect("ownerId" in mb.domain).toBe(false);
+    }
+
+    // Owner precedence over explicit readonly row + cross-domain shared mailbox merged cleanly
+    const mixedCtx = createFakeCtx(
+      {
+        domains: [
+          { _id: "dom_a", name: "acme.com", ownerId: "clerk_owner", dkimPrivateKey: "SECRET_A" },
+          { _id: "dom_ext", name: "ext.com", ownerId: "clerk_ext", dkimPrivateKey: "SECRET_E" },
+        ],
+        mailboxes: [
+          { _id: "mb_a", domainId: "dom_a", name: "support", type: "shared", createdAt: 1 },
+          { _id: "mb_ext", domainId: "dom_ext", name: "help", type: "shared", createdAt: 2 },
+        ],
+        users: [{ _id: "u_owner", clerkId: "clerk_owner", email: "o@acme.com", name: "Owner" }],
+        mailboxAccess: [
+          { _id: "ma_1", userId: "u_owner", mailboxId: "mb_a", role: "readonly" },
+          { _id: "ma_2", userId: "u_owner", mailboxId: "mb_ext", role: "readonly" },
+          { _id: "ma_3", userId: "u_owner", mailboxId: "mb_ext", role: "member" },
+        ],
+      },
+      { subject: "clerk_owner" }
+    );
+    const mergedBoxes = await listMailboxesHandler(mixedCtx, {});
+    expect(mergedBoxes.find((m) => m._id === "mb_a")?.role).toBe("owner");
+    expect(mergedBoxes.find((m) => m._id === "mb_ext")?.role).toBe("member");
+
+    // 3. getWritableMailboxForSendHandler uniform non-oracle deny vs allow
+    const sendAuthTables = () => ({
+      domains: [
+        { _id: "dom_1", name: "acme.com", ownerId: "clerk_owner" },
+        { _id: "dom_2", name: "other.com", ownerId: "clerk_other" },
+      ],
+      mailboxes: [
+        { _id: "mb_shared", domainId: "dom_1", name: "support", type: "shared", displayName: "Support" },
+        { _id: "mb_alias", domainId: "dom_1", name: "info", type: "alias" },
+        { _id: "mb_other", domainId: "dom_2", name: "ceo", type: "personal" },
+      ],
+      users: [
+        { _id: "u_mem", clerkId: "clerk_member", email: "m@acme.com", name: "M" },
+        { _id: "u_ro", clerkId: "clerk_ro", email: "r@acme.com", name: "R" },
+      ],
+      mailboxAccess: [
+        { _id: "ma_m", userId: "u_mem", mailboxId: "mb_shared", role: "member" },
+        { _id: "ma_r", userId: "u_ro", mailboxId: "mb_shared", role: "readonly" },
+      ],
+    });
+    const deniedShape = { allowed: false, role: null, address: null, type: null };
+    expect(
+      await getWritableMailboxForSendHandler(createFakeCtx(sendAuthTables(), null), {
+        mailboxId: "mb_shared",
+      })
+    ).toEqual(deniedShape);
+    expect(
+      await getWritableMailboxForSendHandler(
+        createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
+        { mailboxId: "not-a-valid-id" }
+      )
+    ).toEqual(deniedShape);
+    expect(
+      await getWritableMailboxForSendHandler(
+        createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
+        { mailboxId: "mb_alias" }
+      )
+    ).toEqual(deniedShape);
+    expect(
+      await getWritableMailboxForSendHandler(
+        createFakeCtx(sendAuthTables(), { subject: "clerk_ro" }),
+        { mailboxId: "mb_shared" }
+      )
+    ).toEqual(deniedShape);
+    expect(
+      await getWritableMailboxForSendHandler(
+        createFakeCtx(sendAuthTables(), { subject: "clerk_owner" }),
+        { mailboxId: "mb_other" }
+      )
+    ).toEqual(deniedShape);
+    expect(
+      await getWritableMailboxForSendHandler(
+        createFakeCtx(sendAuthTables(), { subject: "clerk_member" }),
+        { mailboxId: "mb_shared" }
+      )
+    ).toEqual({
+      allowed: true,
+      role: "member",
+      address: "support@acme.com",
+      type: "shared",
+    });
+
+    // 4. getMessageHandler: normalizeId malformed ID -> null, mailboxRole, deduplicated storage URLs
+    let storageCalls = 0;
+    const msgCtx = createFakeCtx(
+      {
+        ...sendAuthTables(),
+        messages: [
+          {
+            _id: "msg_1",
+            domainId: "dom_1",
+            mailboxId: "mb_shared",
+            messageId: "<in-1@partner.com>",
+            threadId: "t_1",
+            from: { address: "a@partner.com" },
+            to: [{ address: "support@acme.com" }],
+            subject: "Help",
+            snippet: "Need help",
+            attachments: [
+              { filename: "a.pdf", contentType: "application/pdf", size: 10, storageId: "st_1" },
+            ],
+            labels: [],
+            isRead: false,
+            isStarred: false,
+            isArchived: true,
+            isDraft: false,
+            isSent: false,
+            isSpam: false,
+            isTrashed: false,
+            date: 1000,
+            receivedAt: 1000,
+            statsRecorded: true,
+          },
+          {
+            _id: "msg_2",
+            domainId: "dom_1",
+            mailboxId: "mb_shared",
+            messageId: "<in-2@partner.com>",
+            threadId: "t_1",
+            from: { address: "a@partner.com" },
+            to: [{ address: "support@acme.com" }],
+            subject: "Re: Help",
+            snippet: "Followup",
+            attachments: [
+              { filename: "a.pdf", contentType: "application/pdf", size: 10, storageId: "st_1" },
+              { filename: "b.png", contentType: "image/png", size: 20, storageId: "st_2" },
+            ],
+            labels: [],
+            isRead: false,
+            isStarred: false,
+            isArchived: false,
+            isDraft: false,
+            isSent: false,
+            isSpam: false,
+            isTrashed: true,
+            date: 2000,
+            receivedAt: 2000,
+            statsRecorded: true,
+          },
+        ],
+        mailboxCounters: [
+          { _id: "mc_1", mailboxId: "mb_shared", domainId: "dom_1", unreadInbox: 0, unreadSpam: 0, updatedAt: 1000 },
+        ],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+      },
+      { subject: "clerk_ro" }
+    );
+    msgCtx.storage = {
+      async getUrl(sid) {
+        storageCalls++;
+        return `https://storage.convex.cloud/${sid}`;
+      },
+    };
+
+    expect(await getMessageHandler(msgCtx, { messageId: "invalid-id" })).toBeNull();
+    const roDetail = await getMessageHandler(msgCtx, { messageId: "msg_1" });
+    expect(roDetail?.mailboxRole).toBe("readonly");
+    expect(roDetail?.mailboxAddress).toBe("support@acme.com");
+    expect(roDetail?.attachments[0].downloadUrl).toBe("https://storage.convex.cloud/st_1");
+    expect(roDetail?.thread[1].attachments[1].downloadUrl).toBe("https://storage.convex.cloud/st_2");
+    expect(storageCalls).toBe(2); // st_1 deduplicated across primary + thread!
+
+    // Readonly cannot unarchive, restore, or recordSentMessage
+    await expect(unarchiveMessageHandler(msgCtx, { messageId: "msg_1" })).rejects.toThrow("Member access required");
+    await expect(restoreMessageHandler(msgCtx, { messageId: "msg_2" })).rejects.toThrow("Member access required");
+    await expect(
+      recordSentMessageHandler(msgCtx, {
+        mailboxId: "mb_shared",
+        to: ["sink@acme.com"],
+        subject: "Hi",
+        bodyText: "Body",
+        providerMessageId: "resend_ro",
+      })
+    ).rejects.toThrow("Member access required");
+
+    // 5. Member unarchive & restore update mailboxCounters.unreadInbox accurately
+    msgCtx.auth.getUserIdentity = async () => ({ subject: "clerk_member" });
+    await unarchiveMessageHandler(msgCtx, { messageId: "msg_1" });
+    expect((await msgCtx.db.get("msg_1")).isArchived).toBe(false);
+    expect((await msgCtx.db.get("mc_1")).unreadInbox).toBe(1);
+
+    await restoreMessageHandler(msgCtx, { messageId: "msg_2" });
+    expect((await msgCtx.db.get("msg_2")).isTrashed).toBe(false);
+    expect((await msgCtx.db.get("mc_1")).unreadInbox).toBe(2);
+
+    // 6. recordSentMessageHandler: rejects alias, bad providerId/recipients/size, enforces server from/replyTo, threading, stats, and idempotency
+    const ownerCtx = createFakeCtx(
+      {
+        ...sendAuthTables(),
+        messages: [
+          {
+            _id: "msg_orig",
+            domainId: "dom_1",
+            mailboxId: "mb_shared",
+            messageId: "<orig-1@partner.com>",
+            threadId: "thread_orig",
+            from: { address: "a@partner.com" },
+            to: [{ address: "support@acme.com" }],
+            subject: "Original",
+            snippet: "Orig",
+            attachments: [],
+            labels: [],
+            isRead: true,
+            isStarred: false,
+            isArchived: false,
+            isDraft: false,
+            isSent: false,
+            isSpam: false,
+            isTrashed: false,
+            date: 1000,
+            receivedAt: 1000,
+          },
+        ],
+        mailboxCounters: [
+          { _id: "mc_1", mailboxId: "mb_shared", domainId: "dom_1", unreadInbox: 0, unreadSpam: 0, updatedAt: 1000 },
+        ],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+      },
+      { subject: "clerk_owner" }
+    );
+
+    await expect(
+      recordSentMessageHandler(ownerCtx, {
+        mailboxId: "mb_alias",
+        to: ["sink@acme.com"],
+        subject: "Test",
+        bodyText: "Hi",
+        providerMessageId: "id_1",
+      })
+    ).rejects.toThrow("Alias mailboxes cannot send email");
+
+    await expect(
+      recordSentMessageHandler(ownerCtx, {
+        mailboxId: "mb_shared",
+        to: ["sink@acme.com"],
+        subject: "Test",
+        bodyText: "Hi",
+        providerMessageId: "bad<id>@x",
+      })
+    ).rejects.toThrow("Invalid sent message identifier");
+
+    const sent1 = await recordSentMessageHandler(ownerCtx, {
+      mailboxId: "mb_shared",
+      to: ["Alice@Acme.com", "alice@acme.com"],
+      cc: ["ops@acme.com"],
+      subject: "Re: Original",
+      bodyText: "Reply text",
+      bodyHtml: "<p>Reply text</p>",
+      inReplyTo: "<orig-1@partner.com>",
+      providerMessageId: "resend_42",
+      attachments: [
+        { filename: "notes.txt", contentType: "text/plain; charset=utf-8", size: 120 },
+      ],
+    });
+    expect(sent1.success).toBe(true);
+    expect(sent1.deduplicated).toBe(false);
+
+    const savedDoc = await ownerCtx.db.get(sent1.messageId);
+    expect(savedDoc.isSent).toBe(true);
+    expect(savedDoc.isRead).toBe(true);
+    expect(savedDoc.from).toEqual({ name: "Support", address: "support@acme.com" });
+    expect(savedDoc.replyTo).toEqual({ name: "Support", address: "support@acme.com" });
+    expect(savedDoc.to).toEqual([{ address: "alice@acme.com" }]);
+    expect(savedDoc.cc).toEqual([{ address: "ops@acme.com" }]);
+    expect(savedDoc.threadId).toBe("thread_orig");
+    expect(savedDoc.messageId).toBe("<sent-resend_42@acme.com>");
+    expect(savedDoc.attachments).toEqual([
+      { filename: "notes.txt", contentType: "text/plain", size: 120 },
+    ]);
+    expect("bcc" in savedDoc).toBe(false);
+
+    // Daily stats incremented once; unreadInbox stays 0
+    expect(ownerCtx.tables.get("domainDailyStats")[0].sent).toBe(1);
+    expect(ownerCtx.tables.get("mailboxDailyStats")[0].sent).toBe(1);
+    expect((await ownerCtx.db.get("mc_1")).unreadInbox).toBe(0);
+
+    // Idempotent retry with same providerMessageId returns same _id and does NOT double-count stats
+    const sent2 = await recordSentMessageHandler(ownerCtx, {
+      mailboxId: "mb_shared",
+      to: ["alice@acme.com"],
+      subject: "Re: Original",
+      bodyText: "Reply text",
+      providerMessageId: "resend_42",
+    });
+    expect(sent2).toEqual({
+      success: true,
+      messageId: sent1.messageId,
+      deduplicated: true,
+    });
+    expect(ownerCtx.tables.get("domainDailyStats")[0].sent).toBe(1);
+    expect(ownerCtx.tables.get("mailboxDailyStats")[0].sent).toBe(1);
   });
 });

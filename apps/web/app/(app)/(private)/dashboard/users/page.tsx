@@ -562,41 +562,44 @@ function UsersLiveContent({
 
     const failedMailboxes: string[] = [];
     let lastErr: unknown = null;
+    let skippedRevokesBecauseGrantFailed = false;
 
-    // Always run grantAccess BEFORE revokeAccess, and NEVER run revokes if any grant failed
-    // so moving a user from their only mailbox A -> B cannot eject them on partial failure.
-    for (const op of grants) {
-      try {
-        await grantAccess({
-          mailboxId: op.mailboxId,
-          userId: editingUser._id,
-          role: op.role,
-        });
-      } catch (err: unknown) {
-        failedMailboxes.push(op.mailboxName);
-        lastErr = err;
-      }
-    }
-
-    const skippedRevokesBecauseGrantFailed =
-      failedMailboxes.length > 0 && revokes.length > 0;
-
-    if (failedMailboxes.length === 0) {
-      for (const op of revokes) {
+    try {
+      // Always run grantAccess BEFORE revokeAccess, and NEVER run revokes if any grant failed
+      // so moving a user from their only mailbox A -> B cannot eject them on partial failure.
+      for (const op of grants) {
         try {
-          await revokeAccess({
+          await grantAccess({
             mailboxId: op.mailboxId,
             userId: editingUser._id,
+            role: op.role,
           });
         } catch (err: unknown) {
           failedMailboxes.push(op.mailboxName);
           lastErr = err;
         }
       }
-    }
 
-    savingPermsRef.current = false;
-    setIsSavingPerms(false);
+      skippedRevokesBecauseGrantFailed =
+        failedMailboxes.length > 0 && revokes.length > 0;
+
+      if (failedMailboxes.length === 0) {
+        for (const op of revokes) {
+          try {
+            await revokeAccess({
+              mailboxId: op.mailboxId,
+              userId: editingUser._id,
+            });
+          } catch (err: unknown) {
+            failedMailboxes.push(op.mailboxName);
+            lastErr = err;
+          }
+        }
+      }
+    } finally {
+      savingPermsRef.current = false;
+      setIsSavingPerms(false);
+    }
 
     if (failedMailboxes.length > 0) {
       const reason = formatConvexError(

@@ -209,7 +209,7 @@ export async function requireMessageAccess(
 
   const message = await ctx.db.get(messageId);
   if (!message) {
-    throw new Error("Message not found");
+    throw new Error("Unauthorized: Message not found or access denied");
   }
 
   const result = await resolveMailboxAccess(
@@ -220,7 +220,7 @@ export async function requireMessageAccess(
   );
 
   if (!result.mailbox || !result.role) {
-    throw new Error("Unauthorized: No access to this mailbox");
+    throw new Error("Unauthorized: Message not found or access denied");
   }
 
   if (!result.allowed) {

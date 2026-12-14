@@ -764,7 +764,9 @@ function MailboxesLiveContent({
                         <DropdownMenuContent align="end" className="w-48">
                           {mb.type !== "alias" && (
                             <DropdownMenuItem asChild>
-                              <Link href="/mail/inbox">
+                              <Link
+                                href={`/mail/inbox?mailboxId=${encodeURIComponent(mb._id)}`}
+                              >
                                 <Mail
                                   className="mr-2 h-4 w-4"
                                   aria-hidden="true"

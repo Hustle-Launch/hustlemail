@@ -11,7 +11,13 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
+import { ConvexHttpClient } from "convex/browser";
 import { Resend } from "resend";
+import { normalizeConvexDeploymentUrl } from "@/lib/convex-url";
+import {
+  queriesGetWritableMailboxForSendRef,
+  type WritableMailboxForSendResult,
+} from "@/lib/convex-api";
 
 const EMAIL_RE =
   /^[^\s@<>()[\]\\,;:"\u0000-\u001f\u007f]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
@@ -37,6 +43,7 @@ const PRIVATE_HEADERS = {
 export interface SendAuthContext {
   userId: string | null;
   has: (params: { feature?: string; plan?: string }) => boolean;
+  getToken?: (options?: { template?: string }) => Promise<string | null>;
 }
 
 export interface SendAttachmentInput {
@@ -64,6 +71,11 @@ export interface SendPayload {
 export interface SendHandlerDeps {
   getAuth?: () => Promise<SendAuthContext>;
   getEnv?: () => Record<string, string | undefined>;
+  resolveAuthorizedMailbox?: (args: {
+    mailboxId: string;
+    userId: string;
+    token: string | null;
+  }) => Promise<WritableMailboxForSendResult | null>;
   sendEmail?: (
     apiKey: string,
     payload: SendPayload
@@ -110,12 +122,16 @@ export async function handleSendPost(
     deps.getAuth ??
     (async () => {
       const a = await auth();
-      return { userId: a.userId, has: a.has };
+      return {
+        userId: a.userId,
+        has: a.has,
+        getToken: a.getToken,
+      };
     });
   const env = deps.getEnv ? deps.getEnv() : process.env;
 
   // 1. Require authenticated Clerk session
-  const { userId, has } = await getAuthFn();
+  const { userId, has, getToken } = await getAuthFn();
   if (!userId) {
     return NextResponse.json(
       { error: "Authentication required" },
@@ -170,21 +186,35 @@ export async function handleSendPost(
     );
   }
 
-  let replyTo: string | undefined;
-  if (body.replyTo !== undefined && body.replyTo !== null && body.replyTo !== "") {
+  let mailboxId: string | undefined;
+  if (body.mailboxId !== undefined) {
     if (
-      typeof body.replyTo !== "string" ||
-      body.replyTo.trim().length > MAX_EMAIL_CHARS ||
-      CONTROL_CHAR_RE.test(body.replyTo) ||
-      !EMAIL_RE.test(body.replyTo.trim())
+      typeof body.mailboxId !== "string" ||
+      body.mailboxId.trim().length === 0 ||
+      body.mailboxId.trim().length > 128 ||
+      CONTROL_CHAR_RE.test(body.mailboxId)
     ) {
       return NextResponse.json(
-        { error: "Invalid replyTo email address" },
+        { error: "Invalid mailboxId" },
         { status: 400, headers: PRIVATE_HEADERS }
       );
     }
-    replyTo = body.replyTo.trim();
+    mailboxId = body.mailboxId.trim();
   }
+
+  // Never allow unverified client-supplied replyTo overrides (prevents cross-tenant spoofing).
+  // When mailboxId is supplied, replyTo is derived strictly from the authorized Convex mailbox.
+  if (body.replyTo !== undefined && body.replyTo !== null && body.replyTo !== "") {
+    return NextResponse.json(
+      {
+        error: mailboxId
+          ? "replyTo is derived from the selected mailbox"
+          : "Custom replyTo requires an authorized mailboxId",
+      },
+      { status: 400, headers: PRIVATE_HEADERS }
+    );
+  }
+  let replyTo: string | undefined;
 
   if (
     typeof body.subject !== "string" ||
@@ -287,6 +317,72 @@ export async function handleSendPost(
       { error: "Custom sender addresses require verified domain configuration" },
       { status: 400, headers: PRIVATE_HEADERS }
     );
+  }
+
+  // 3b. When mailboxId is supplied (webmail compose), enforce server-side Convex mailbox RBAC
+  // (`member` or `owner`, non-alias) and lock `replyTo` strictly to the authorized mailbox address.
+  if (mailboxId) {
+    let token: string | null = null;
+    if (getToken) {
+      try {
+        token = await getToken({ template: "convex" });
+      } catch {
+        token = null;
+      }
+    }
+
+    const resolveMailboxFn =
+      deps.resolveAuthorizedMailbox ??
+      (async ({
+        mailboxId: targetId,
+        token: convexToken,
+      }: {
+        mailboxId: string;
+        userId: string;
+        token: string | null;
+      }): Promise<WritableMailboxForSendResult | null> => {
+        const convexUrl = normalizeConvexDeploymentUrl(
+          env.NEXT_PUBLIC_CONVEX_URL
+        );
+        if (!convexUrl || !convexToken) return null;
+        const client = new ConvexHttpClient(convexUrl);
+        client.setAuth(convexToken);
+        return await client.query(queriesGetWritableMailboxForSendRef, {
+          mailboxId: targetId,
+        });
+      });
+
+    let authz: WritableMailboxForSendResult | null;
+    try {
+      authz = await resolveMailboxFn({ mailboxId, userId, token });
+    } catch {
+      return NextResponse.json(
+        { error: "Mailbox authorization service unavailable" },
+        { status: 503, headers: PRIVATE_HEADERS }
+      );
+    }
+
+    if (!authz) {
+      return NextResponse.json(
+        { error: "Mailbox authorization service unavailable" },
+        { status: 503, headers: PRIVATE_HEADERS }
+      );
+    }
+
+    if (
+      !authz.allowed ||
+      !authz.address ||
+      authz.address.length > MAX_EMAIL_CHARS ||
+      CONTROL_CHAR_RE.test(authz.address) ||
+      !EMAIL_RE.test(authz.address)
+    ) {
+      return NextResponse.json(
+        { error: "You do not have permission to send from this mailbox" },
+        { status: 403, headers: PRIVATE_HEADERS }
+      );
+    }
+
+    replyTo = authz.address;
   }
 
   // 4. Prevent live Resend relay abuse when Clerk billing runs on test keys (4242 test card)

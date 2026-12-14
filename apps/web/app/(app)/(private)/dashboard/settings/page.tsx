@@ -103,9 +103,12 @@ function DomainSettingsForm({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const savingRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       onBusyChange(false);
     };
   }, [onBusyChange]);
@@ -207,6 +210,7 @@ function DomainSettingsForm({
           catchAllMailbox: validation.value.catchAllMailbox,
         },
       });
+      if (!isMountedRef.current) return;
       // Canonicalize numeric formatting so equivalent inputs ("0.70", "10.0") clear isDirty
       setSpamThresholdText(String(validation.value.spamThreshold));
       setMaxAttachmentSizeMbText(
@@ -217,6 +221,7 @@ function DomainSettingsForm({
       setSavedNotice(msg);
       onStatusAnnounce(msg);
     } catch (err: unknown) {
+      if (!isMountedRef.current) return;
       setSubmitError(
         formatConvexError(
           err,
@@ -225,8 +230,10 @@ function DomainSettingsForm({
       );
     } finally {
       savingRef.current = false;
-      setIsSaving(false);
-      onBusyChange(false);
+      if (isMountedRef.current) {
+        setIsSaving(false);
+        onBusyChange(false);
+      }
     }
   };
 

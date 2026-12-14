@@ -1,0 +1,497 @@
+import { describe, expect, test } from "bun:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  EMAIL_IFRAME_CSP,
+  MAX_COMPOSE_ATTACHMENT_BYTES,
+  MAX_COMPOSE_BODY_BYTES,
+  arrayBufferToBase64,
+  buildForwardHtml,
+  buildForwardSubject,
+  buildMailRouteHref,
+  buildQuotedReplyHtml,
+  buildReplyRecipients,
+  buildReplySubject,
+  buildSafeEmailSrcDoc,
+  escapeHtml,
+  filterMessageSummaries,
+  formatMailSendApiError,
+  isSafeHttpUrl,
+  isSafeMailHref,
+  parseComposeRecipients,
+  parseMailSearchQuery,
+  resolveSelectedMailboxId,
+  sanitizeAttachmentMimeType,
+  sanitizeEmailHtml,
+  stripHtmlToPlainText,
+  toSafeHttpUrl,
+  toSafeMailHref,
+  validateAttachmentFiles,
+  validateComposeDraft,
+} from "./lib/mail";
+import { formatConvexError } from "./lib/domains";
+import { ConvexEnabledContext } from "./components/convex-provider";
+import { ClerkEnabledContext } from "./components/clerk-provider";
+import InboxPage from "./app/(app)/(private)/mail/inbox/page";
+import SentPage from "./app/(app)/(private)/mail/sent/page";
+import StarredPage from "./app/(app)/(private)/mail/starred/page";
+import ArchivePage from "./app/(app)/(private)/mail/archive/page";
+import TrashPage from "./app/(app)/(private)/mail/trash/page";
+import SearchPage from "./app/(app)/(private)/mail/search/page";
+import ComposePage from "./app/(app)/(private)/mail/compose/page";
+import MessagePage from "./app/(app)/(private)/mail/[id]/page";
+
+describe("Email HTML sanitization & hardened sandboxed srcDoc (apps/web/lib/mail.ts)", () => {
+  test("strips scripts, event handlers, dangerous containers, tracking pixels, and disallowed URLs", () => {
+    const malicious = `
+      <base href="https://evil.example/">
+      <script>alert("xss")</script>
+      <style>body { background: url(https://tracker.evil/px); }</style>
+      <svg onload="alert(1)"><script>bad()</script></svg>
+      <noscript><img src=x onerror=alert(2)></noscript>
+      <template><script>alert(3)</script></template>
+      <textarea><script>alert(4)</script></textarea>
+      <title><script>alert(5)</script></title>
+      <xmp><script>alert(6)</script></xmp>
+      <iframe src="https://evil.example"></iframe>
+      <form action="https://phish.example"><input name="pw"><button>Steal</button></form>
+      <img src="https://tracker.evil/open.gif" onerror="alert(7)">
+      <p onclick="alert(8)" style="color:red">Hello <strong>World</strong></p>
+      <a href="javascript:alert(9)">JS Link</a>
+      <a href="&#106;&#97;vascript:alert(10)">Entity JS</a>
+      <a href="java&#x09;script:alert(11)">Tab JS</a>
+      <a href="data:text/html,<script>alert(12)</script>">Data Link</a>
+      <a href="//evil.example/proto-rel">Proto Rel</a>
+      <a href="/relative/path">Relative</a>
+      <a href="https://docs.example.com/guide?a=1&amp;b=2" onclick="evil()">Safe Link</a>
+      <a href="mailto:support@example.com">Mailto Link</a>
+    `;
+
+    const clean = sanitizeEmailHtml(malicious, { forceTokenizer: true });
+
+    expect(clean).toContain("<p>Hello <strong>World</strong></p>");
+    expect(clean).toContain(
+      '<a href="https://docs.example.com/guide?a=1&amp;b=2" target="_blank" rel="noopener noreferrer nofollow">Safe Link</a>'
+    );
+    expect(clean).toContain(
+      '<a href="mailto:support@example.com" target="_blank" rel="noopener noreferrer nofollow">Mailto Link</a>'
+    );
+    // Disallowed links downgrade to inert spans (text preserved, href stripped)
+    expect(clean).toContain("<span>JS Link</span>");
+    expect(clean).toContain("<span>Entity JS</span>");
+    expect(clean).toContain("<span>Tab JS</span>");
+    expect(clean).toContain("<span>Data Link</span>");
+    expect(clean).toContain("<span>Proto Rel</span>");
+    expect(clean).toContain("<span>Relative</span>");
+
+    for (const forbidden of [
+      "<script",
+      "<style",
+      "<svg",
+      "<noscript",
+      "<template",
+      "<textarea",
+      "<title",
+      "<xmp",
+      "<iframe",
+      "<form",
+      "<input",
+      "<button",
+      "<base",
+      "<img",
+      "onerror",
+      "onload",
+      "onclick",
+      "javascript:",
+      "data:text/html",
+      "alert(",
+      "tracker.evil",
+      "phish.example",
+    ]) {
+      expect(clean.toLowerCase()).not.toContain(forbidden.toLowerCase());
+    }
+
+    // Regression: stray '/' inside HTML tags must never stall the tokenizer (DoS fix)
+    const unclosedSvg = sanitizeEmailHtml("<img/onerror=alert(1)><svg/onload=alert(2)>", {
+      forceTokenizer: true,
+    });
+    expect(unclosedSvg).toBe("");
+
+    const slashPayloads =
+      '<img/onerror=alert(1)><svg/onload=alert(2)></svg><a/href="https://example.com">ok</a><br / ><p / >hi</p>';
+    const slashClean = sanitizeEmailHtml(slashPayloads, { forceTokenizer: true });
+    expect(slashClean).toContain(
+      '<a href="https://example.com/" target="_blank" rel="noopener noreferrer nofollow">ok</a>'
+    );
+    expect(slashClean).toContain("<br>");
+    expect(slashClean).toContain("<p>hi</p>");
+    expect(slashClean.toLowerCase()).not.toContain("onerror");
+    expect(slashClean.toLowerCase()).not.toContain("onload");
+  });
+
+  test("buildSafeEmailSrcDoc embeds hardened CSP (base-uri/form-action/script/img none) and no-referrer", () => {
+    const doc = buildSafeEmailSrcDoc('<p>Hi</p><script>evil()</script>');
+    expect(doc).toContain(`content="${EMAIL_IFRAME_CSP}"`);
+    expect(doc).toContain("default-src 'none'");
+    expect(doc).toContain("script-src 'none'");
+    expect(doc).toContain("object-src 'none'");
+    expect(doc).toContain("base-uri 'none'");
+    expect(doc).toContain("form-action 'none'");
+    expect(doc).toContain("img-src 'none'");
+    expect(doc).toContain('<meta name="referrer" content="no-referrer">');
+    expect(doc).toContain("background: #ffffff");
+    expect(doc).toContain("<body><p>Hi</p></body>");
+    expect(doc).not.toContain("evil()");
+  });
+
+  test("isSafeHttpUrl & isSafeMailHref enforce strict protocol allowlists without base-URL bypasses", () => {
+    expect(isSafeHttpUrl("https://files.example.com/doc.pdf")).toBe(true);
+    expect(isSafeHttpUrl("http://example.com/a")).toBe(true);
+    expect(isSafeHttpUrl("mailto:hi@example.com")).toBe(false);
+    expect(isSafeMailHref("mailto:hi@example.com")).toBe(true);
+    expect(toSafeHttpUrl("https://files.example.com/a")).toBe(
+      "https://files.example.com/a"
+    );
+    expect(toSafeMailHref("mailto:hi@example.com")).toBe(
+      "mailto:hi@example.com"
+    );
+
+    for (const unsafe of [
+      "",
+      "   ",
+      "/relative/path",
+      "//evil.com/path",
+      "javascript:alert(1)",
+      "&#106;avascript:alert(1)",
+      "java\tscript:alert(1)",
+      "vbscript:msgbox(1)",
+      "data:text/html,hi",
+      "file:///etc/passwd",
+    ]) {
+      expect(isSafeHttpUrl(unsafe)).toBe(false);
+      expect(isSafeMailHref(unsafe)).toBe(false);
+    }
+  });
+
+  test("stripHtmlToPlainText extracts safe readable plain text for print and quote fallbacks", () => {
+    const plain = stripHtmlToPlainText(
+      "<p>First line<br>Second line</p><script>bad()</script><p>Third &amp; last</p>"
+    );
+    expect(plain).toBe("First line\nSecond line\nThird & last");
+  });
+});
+
+describe("Compose validation, reply/forward builders, mailbox selection & search operators", () => {
+  test("resolveSelectedMailboxId filters out alias mailboxes and detects onlyAliases & invalid requests", () => {
+    const aliasOnly = [
+      {
+        _id: "mb_alias",
+        domainId: "dom_1",
+        name: "info",
+        type: "alias",
+        createdAt: 1,
+        role: "owner",
+        domain: { _id: "dom_1", name: "acme.com" },
+      },
+    ];
+    expect(resolveSelectedMailboxId(aliasOnly, null)).toMatchObject({
+      selectedId: null,
+      onlyAliases: true,
+      wasInvalidRequest: false,
+    });
+
+    const mixed = [
+      ...aliasOnly,
+      {
+        _id: "mb_shared",
+        domainId: "dom_1",
+        name: "support",
+        type: "shared",
+        createdAt: 2,
+        role: "owner",
+        domain: { _id: "dom_1", name: "acme.com" },
+      },
+      {
+        _id: "mb_ro",
+        domainId: "dom_1",
+        name: "billing",
+        type: "personal",
+        createdAt: 3,
+        role: "readonly",
+        domain: { _id: "dom_1", name: "acme.com" },
+      },
+    ];
+    expect(resolveSelectedMailboxId(mixed, null).selectedId).toBe("mb_shared");
+    expect(resolveSelectedMailboxId(mixed, "mb_alias")).toMatchObject({
+      selectedId: "mb_shared",
+      wasInvalidRequest: true,
+    });
+    expect(resolveSelectedMailboxId(mixed, "mb_ro")).toMatchObject({
+      selectedId: "mb_ro",
+      wasInvalidRequest: false,
+    });
+  });
+
+  test("validateComposeDraft enforces recipients (including bcc), subject, non-empty visible body, UTF-8 byte cap, and 3 MB attachment cap", () => {
+    expect(parseComposeRecipients(" Alice@Test.com; alice@test.com, bob@test.com ")).toEqual({
+      valid: true,
+      addresses: ["alice@test.com", "bob@test.com"],
+      error: null,
+    });
+
+    expect(
+      validateComposeDraft({
+        toRaw: "alice@test.com",
+        ccRaw: "",
+        bccRaw: "",
+        subject: "Hello",
+        bodyText: "   ",
+        bodyHtml: "<p></p>",
+        attachments: [],
+      }).valid
+    ).toBe(false);
+
+    // Total recipients across To+Cc+Bcc > 50 rejected
+    const fiftyOne = Array.from({ length: 51 }, (_, i) => `u${i}@test.com`).join(",");
+    expect(
+      validateComposeDraft({
+        toRaw: "a@test.com",
+        ccRaw: "",
+        bccRaw: fiftyOne,
+        subject: "Bulk",
+        bodyText: "Hi",
+        bodyHtml: "<p>Hi</p>",
+        attachments: [],
+      }).valid
+    ).toBe(false);
+
+    // UTF-8 body > 256 KB rejected
+    expect(
+      validateComposeDraft({
+        toRaw: "a@test.com",
+        ccRaw: "",
+        bccRaw: "",
+        subject: "Huge",
+        bodyText: "x".repeat(MAX_COMPOSE_BODY_BYTES + 10),
+        bodyHtml: "<p>x</p>",
+        attachments: [],
+      }).valid
+    ).toBe(false);
+
+    // Attachment filename safety & 3 MB Vercel ceiling
+    expect(
+      validateAttachmentFiles([
+        { name: "../bad.txt", size: 10, type: "text/plain" },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateAttachmentFiles([
+        { name: "large.bin", size: MAX_COMPOSE_ATTACHMENT_BYTES + 1, type: "" },
+      ]).valid
+    ).toBe(false);
+    expect(
+      validateAttachmentFiles([
+        { name: "report.pdf", size: 1024, type: "application/pdf; charset=utf-8" },
+      ]).valid
+    ).toBe(true);
+
+    // MIME sanitizer strips parameters and rejects header injection
+    expect(sanitizeAttachmentMimeType("text/plain; charset=utf-8")).toBe(
+      "text/plain"
+    );
+    expect(sanitizeAttachmentMimeType("")).toBeUndefined();
+    expect(sanitizeAttachmentMimeType("bad/type\r\nX-Inject: 1")).toBeUndefined();
+
+    // Chunked base64 matches Node Buffer encoding on large payloads
+    const bytes = new Uint8Array(70_000);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;
+    expect(arrayBufferToBase64(bytes.buffer)).toBe(
+      Buffer.from(bytes).toString("base64")
+    );
+  });
+
+  test("reply/replyAll/forward builders exclude self address, deduplicate, and escape untrusted HTML", () => {
+    expect(buildReplySubject("Hello")).toBe("Re: Hello");
+    expect(buildReplySubject("Re: Hello")).toBe("Re: Hello");
+    expect(buildForwardSubject("Hello")).toBe("Fwd: Hello");
+    expect(buildForwardSubject("Fwd: Hello")).toBe("Fwd: Hello");
+
+    const incoming = {
+      from: { name: '<b>Alice</b>', address: "alice@partner.com" },
+      replyTo: { address: "reply-alice@partner.com" },
+      to: [
+        { address: "support@acme.com" },
+        { address: "team@acme.com" },
+      ],
+      cc: [{ address: "TEAM@acme.com" }, { address: "ops@partner.com" }],
+      subject: '<script>alert(1)</script> Budget',
+      date: Date.UTC(2026, 11, 14, 12, 0, 0),
+      bodyText: 'Line 1\n<img src=x onerror=alert(2)>',
+      bodyHtml: '<script>alert(3)</script><p>Hidden</p>',
+      snippet: "Line 1",
+      isSent: false,
+    };
+
+    expect(buildReplyRecipients(incoming, "reply", "support@acme.com")).toEqual({
+      to: ["reply-alice@partner.com"],
+      cc: [],
+    });
+    expect(
+      buildReplyRecipients(incoming, "replyAll", "support@acme.com")
+    ).toEqual({
+      to: ["reply-alice@partner.com"],
+      cc: ["team@acme.com", "ops@partner.com"],
+    });
+
+    // Replying to own sent message replies to original recipients, not self
+    const ownSent = {
+      ...incoming,
+      from: { address: "support@acme.com" },
+      replyTo: undefined,
+      to: [{ address: "customer@partner.com" }],
+      cc: [],
+      isSent: true,
+    };
+    expect(buildReplyRecipients(ownSent, "reply", "support@acme.com")).toEqual({
+      to: ["customer@partner.com"],
+      cc: [],
+    });
+
+    const quoted = buildQuotedReplyHtml(incoming);
+    expect(quoted).toContain("&lt;b&gt;Alice&lt;/b&gt;");
+    expect(quoted).toContain("&lt;img src=x onerror=alert(2)&gt;");
+    expect(quoted).not.toContain("<script>");
+    expect(quoted).not.toContain("<img ");
+
+    const fwd = buildForwardHtml(incoming);
+    expect(fwd).toContain("&lt;script&gt;alert(1)&lt;/script&gt; Budget");
+    expect(fwd).not.toContain("<script>");
+    expect(escapeHtml(`"a'&<>`)).toBe("&quot;a&#39;&amp;&lt;&gt;");
+  });
+
+  test("parseMailSearchQuery & filterMessageSummaries support all operators and exclude trash/spam by default", () => {
+    const sample = [
+      {
+        _id: "m1",
+        from: { name: "Alex", address: "alex@partner.com" },
+        to: [{ address: "support@acme.com" }],
+        subject: "Q4 Invoice",
+        snippet: "Attached invoice",
+        labels: ["Work"],
+        attachments: [{ filename: "inv.pdf", contentType: "application/pdf", size: 100 }],
+        isRead: false,
+        isStarred: true,
+        isArchived: false,
+        isTrashed: false,
+        isSpam: false,
+        date: Date.UTC(2026, 5, 15),
+      },
+      {
+        _id: "m2",
+        from: { name: "Bob", address: "bob@other.com" },
+        to: [{ address: "billing@acme.com" }],
+        subject: "Q4 Invoice Trashed",
+        snippet: "Old",
+        labels: [],
+        attachments: [],
+        isRead: true,
+        isStarred: false,
+        isArchived: false,
+        isTrashed: true,
+        isSpam: false,
+        date: Date.UTC(2026, 5, 16),
+      },
+    ];
+
+    const q1 = parseMailSearchQuery(
+      "from:alex to:support has:attachment is:unread is:starred label:work after:2026-06-01 before:2026-06-30"
+    );
+    expect(q1.subjectQuery).toBe("");
+    expect(filterMessageSummaries(sample, q1).map((m) => m._id)).toEqual(["m1"]);
+
+    // Trash excluded by default even on subject match; included with in:trash
+    const q2 = parseMailSearchQuery("Invoice");
+    expect(filterMessageSummaries(sample, q2).map((m) => m._id)).toEqual(["m1"]);
+    const q3 = parseMailSearchQuery("Invoice in:trash");
+    expect(filterMessageSummaries(sample, q3).map((m) => m._id)).toEqual(["m2"]);
+  });
+
+  test("formatMailSendApiError & formatConvexError map 403 Pro upgrade, 413, 503, and message errors cleanly", () => {
+    expect(
+      formatMailSendApiError(403, {
+        error: "Pro plan required",
+        upgradeUrl: "/dashboard/billing",
+      })
+    ).toEqual({
+      message: "HustleMail Pro is required to send managed outbound email.",
+      upgradeUrl: "/dashboard/billing",
+    });
+    // Protocol-relative upgradeUrl must be rejected (not treated as an internal link)
+    expect(
+      formatMailSendApiError(403, {
+        error: "Forbidden",
+        upgradeUrl: "//evil.example/phish",
+      })
+    ).toEqual({
+      message: "Forbidden",
+    });
+    expect(formatMailSendApiError(413, null).message).toContain("3 MB");
+    expect(formatMailSendApiError(503, { error: "Live outbound email sending is disabled in billing test mode" }).message).toContain("billing test mode");
+    expect(
+      formatConvexError(new Error("Unauthorized: Message not found or access denied"))
+    ).toBe("Message not found or you do not have access.");
+    expect(
+      formatConvexError(new Error("Alias mailboxes cannot send email"))
+    ).toContain("Forwarding alias mailboxes cannot send email");
+    expect(
+      buildMailRouteHref("/mail/compose", "mb_1", { replyTo: "msg_9" })
+    ).toBe("/mail/compose?mailboxId=mb_1&replyTo=msg_9");
+  });
+});
+
+describe("Webmail route fallback render safety (SSR, zero mock data)", () => {
+  test("all 8 /mail/* pages render accessible unavailable fallbacks with zero mock strings when ConvexProvider is unmounted", () => {
+    const renderRoute = (Component) =>
+      renderToStaticMarkup(
+        React.createElement(
+          ClerkEnabledContext.Provider,
+          { value: false },
+          React.createElement(
+            ConvexEnabledContext.Provider,
+            { value: false },
+            React.createElement(Component)
+          )
+        )
+      );
+
+    const routes = [
+      [InboxPage, "mail-inbox-backend-unavailable"],
+      [SentPage, "mail-sent-backend-unavailable"],
+      [StarredPage, "mail-starred-backend-unavailable"],
+      [ArchivePage, "mail-archive-backend-unavailable"],
+      [TrashPage, "mail-trash-backend-unavailable"],
+      [SearchPage, "mail-search-backend-unavailable"],
+      [ComposePage, "mail-compose-backend-unavailable"],
+      [MessagePage, "mail-message-backend-unavailable"],
+    ];
+
+    const bannedMockStrings = [
+      "noreply@github.com",
+      "mergify[bot]",
+      "notifications@linear.app",
+      "Alex Thompson",
+      "Pull request #42",
+      "sarah@startup.io",
+      "team@hustlemail.dev",
+    ];
+
+    for (const [Component, expectedTestId] of routes) {
+      const html = renderRoute(Component);
+      expect(html).toContain(`data-testid="${expectedTestId}"`);
+      expect(html).toContain('role="alert"');
+      for (const mockStr of bannedMockStrings) {
+        expect(html).not.toContain(mockStr);
+      }
+    }
+  });
+});

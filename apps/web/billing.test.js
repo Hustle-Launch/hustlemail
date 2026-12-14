@@ -1544,4 +1544,136 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     );
     expect(paddedWebhookRes.status).toBe(200);
   });
+
+  test("POST /api/send enforces server-side mailboxId RBAC, locks replyTo, and fails closed on service unavailability", async () => {
+    const makeReq = (body) =>
+      new NextRequest("https://mail.hustlelaunch.com/api/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const proAuth = async () => ({
+      userId: "user_pro",
+      has: ({ feature }) => feature === "managed_outbound",
+      getToken: async () => "jwt_convex_token",
+    });
+
+    const liveEnv = () => ({
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+      RESEND_API_KEY: "re_live_123",
+      HUSTLEMAIL_DOMAIN: "mail.hustlelaunch.com",
+    });
+
+    // Rejects invalid/blank/non-string mailboxId and arbitrary replyTo overrides with 400
+    for (const badBody of [
+      { mailboxId: "", to: "a@test.invalid", subject: "Hi", text: "Hello" },
+      { mailboxId: "   ", to: "a@test.invalid", subject: "Hi", text: "Hello" },
+      { mailboxId: null, to: "a@test.invalid", subject: "Hi", text: "Hello" },
+      { mailboxId: 123, to: "a@test.invalid", subject: "Hi", text: "Hello" },
+      {
+        mailboxId: "mb_1",
+        replyTo: "spoof@victim.com",
+        to: "a@test.invalid",
+        subject: "Hi",
+        text: "Hello",
+      },
+      {
+        replyTo: "spoof@victim.com",
+        to: "a@test.invalid",
+        subject: "Hi",
+        text: "Hello",
+      },
+    ]) {
+      const res = await handleSendPost(makeReq(badBody), {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => {
+          throw new Error("Should not resolve mailbox on 400");
+        },
+        sendEmail: async () => {
+          throw new Error("Should not invoke Resend on 400");
+        },
+      });
+      expect(res.status).toBe(400);
+    }
+
+    // Readonly / cross-tenant / alias mailbox rejected with 403 BEFORE Resend
+    const deniedRes = await handleSendPost(
+      makeReq({
+        mailboxId: "mb_readonly",
+        to: "sink@test.invalid",
+        subject: "Hi",
+        text: "Hello",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: false,
+          role: null,
+          address: null,
+          type: null,
+        }),
+        sendEmail: async () => {
+          throw new Error("Should not invoke Resend on 403");
+        },
+      }
+    );
+    expect(deniedRes.status).toBe(403);
+
+    // Unavailable Convex auth service fails closed with 503 BEFORE Resend
+    const unavailableRes = await handleSendPost(
+      makeReq({
+        mailboxId: "mb_1",
+        to: "sink@test.invalid",
+        subject: "Hi",
+        text: "Hello",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => null,
+        sendEmail: async () => {
+          throw new Error("Should not invoke Resend on 503");
+        },
+      }
+    );
+    expect(unavailableRes.status).toBe(503);
+
+    // Authorized non-alias member/owner derives replyTo strictly from Convex mailbox
+    let capturedPayload = null;
+    const okRes = await handleSendPost(
+      makeReq({
+        mailboxId: "mb_1",
+        to: "sink@test.invalid",
+        subject: "Workspace test",
+        text: "Hello internal sink",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async ({ mailboxId, token }) => {
+          expect(mailboxId).toBe("mb_1");
+          expect(token).toBe("jwt_convex_token");
+          return {
+            allowed: true,
+            role: "owner",
+            address: "support@workspace.test",
+            type: "shared",
+          };
+        },
+        sendEmail: async (_apiKey, payload) => {
+          capturedPayload = payload;
+          return { data: { id: "resend_msg_42" }, error: null };
+        },
+      }
+    );
+    expect(okRes.status).toBe(200);
+    expect(capturedPayload?.from).toBe(
+      "HustleMail <noreply@mail.hustlelaunch.com>"
+    );
+    expect(capturedPayload?.replyTo).toBe("support@workspace.test");
+    expect((await okRes.json()).id).toBe("resend_msg_42");
+  });
 });

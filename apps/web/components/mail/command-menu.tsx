@@ -1,7 +1,7 @@
 /**
  * Command menu (⌘+K palette) for quick navigation and actions.
- * Uses real Clerk signOut when ClerkProvider is mounted and routes cleanly
- * to /dashboard, /dashboard/billing, and /dashboard/settings.
+ * Preserves active `?mailboxId=` across mail routes, respects readonly compose gating,
+ * and uses real Clerk signOut when ClerkProvider is mounted.
  * @module components/mail/command-menu
  */
 
@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useClerkEnabled } from "@/components/clerk-provider";
+import { useMailWorkspace } from "@/components/mail/mail-workspace-provider";
 import {
   CommandDialog,
   CommandEmpty,
@@ -37,11 +38,22 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { useCommandMenu } from "@/hooks/use-command-menu";
+import { buildMailRouteHref } from "@/lib/mail";
 
 function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
   const router = useRouter();
   const { open, setOpen } = useCommandMenu();
   const { theme, setTheme } = useTheme();
+  const {
+    convexEnabled,
+    isAuthenticated,
+    mailboxesLoading,
+    selectedMailboxId,
+    canCompose,
+  } = useMailWorkspace();
+
+  const composeAllowed =
+    !convexEnabled || !isAuthenticated || mailboxesLoading || canCompose;
 
   const runCommand = (command: () => void) => {
     setOpen(false);
@@ -55,15 +67,29 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
         <CommandEmpty>No results found.</CommandEmpty>
 
         <CommandGroup heading="Actions">
+          {composeAllowed && (
+            <CommandItem
+              onSelect={() =>
+                runCommand(() =>
+                  router.push(
+                    buildMailRouteHref("/mail/compose", selectedMailboxId)
+                  )
+                )
+              }
+            >
+              <PenSquare className="mr-2 h-4 w-4" aria-hidden="true" />
+              Compose new email
+              <CommandShortcut>C</CommandShortcut>
+            </CommandItem>
+          )}
           <CommandItem
-            onSelect={() => runCommand(() => router.push("/mail/compose"))}
-          >
-            <PenSquare className="mr-2 h-4 w-4" aria-hidden="true" />
-            Compose new email
-            <CommandShortcut>C</CommandShortcut>
-          </CommandItem>
-          <CommandItem
-            onSelect={() => runCommand(() => router.push("/mail/search"))}
+            onSelect={() =>
+              runCommand(() =>
+                router.push(
+                  buildMailRouteHref("/mail/search", selectedMailboxId)
+                )
+              )
+            }
           >
             <Search className="mr-2 h-4 w-4" aria-hidden="true" />
             Search emails
@@ -75,31 +101,59 @@ function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
 
         <CommandGroup heading="Navigation">
           <CommandItem
-            onSelect={() => runCommand(() => router.push("/mail/inbox"))}
+            onSelect={() =>
+              runCommand(() =>
+                router.push(
+                  buildMailRouteHref("/mail/inbox", selectedMailboxId)
+                )
+              )
+            }
           >
             <Inbox className="mr-2 h-4 w-4" aria-hidden="true" />
             Go to Inbox
           </CommandItem>
           <CommandItem
-            onSelect={() => runCommand(() => router.push("/mail/sent"))}
+            onSelect={() =>
+              runCommand(() =>
+                router.push(buildMailRouteHref("/mail/sent", selectedMailboxId))
+              )
+            }
           >
             <Send className="mr-2 h-4 w-4" aria-hidden="true" />
             Go to Sent
           </CommandItem>
           <CommandItem
-            onSelect={() => runCommand(() => router.push("/mail/starred"))}
+            onSelect={() =>
+              runCommand(() =>
+                router.push(
+                  buildMailRouteHref("/mail/starred", selectedMailboxId)
+                )
+              )
+            }
           >
             <Star className="mr-2 h-4 w-4" aria-hidden="true" />
             Go to Starred
           </CommandItem>
           <CommandItem
-            onSelect={() => runCommand(() => router.push("/mail/archive"))}
+            onSelect={() =>
+              runCommand(() =>
+                router.push(
+                  buildMailRouteHref("/mail/archive", selectedMailboxId)
+                )
+              )
+            }
           >
             <Archive className="mr-2 h-4 w-4" aria-hidden="true" />
             Go to Archive
           </CommandItem>
           <CommandItem
-            onSelect={() => runCommand(() => router.push("/mail/trash"))}
+            onSelect={() =>
+              runCommand(() =>
+                router.push(
+                  buildMailRouteHref("/mail/trash", selectedMailboxId)
+                )
+              )
+            }
           >
             <Trash className="mr-2 h-4 w-4" aria-hidden="true" />
             Go to Trash

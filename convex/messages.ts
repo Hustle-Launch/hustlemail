@@ -210,7 +210,7 @@ export const markRead = mutation({
     isRead: v.boolean(),
   },
   handler: async (ctx, args) => {
-    const { message } = await requireMessageAccess(ctx, args.id);
+    const { message } = await requireMessageAccess(ctx, args.id, "member");
     await ctx.db.patch(args.id, { isRead: args.isRead });
     await applyMessageCounterDelta(ctx, message, {
       ...message,

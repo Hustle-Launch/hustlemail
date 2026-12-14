@@ -31,6 +31,99 @@ export interface SafeDomainRecord {
   verifiedAt?: number;
 }
 
+export type MemberSafeDomainRecord = Omit<SafeDomainRecord, "ownerId">;
+
+export interface AccessibleMailboxItem extends MailboxSummary {
+  domain: MemberSafeDomainRecord;
+  role: MailboxRole;
+}
+
+export interface WritableMailboxForSendResult {
+  allowed: boolean;
+  role: MailboxRole | null;
+  address: string | null;
+  type: MailboxType | null;
+}
+
+export interface MailAddress {
+  name?: string;
+  address: string;
+}
+
+export interface MessageAttachment {
+  filename: string;
+  contentType: string;
+  size: number;
+  storageId?: string;
+  externalUrl?: string;
+  downloadUrl?: string;
+}
+
+export type MailFolder =
+  | "inbox"
+  | "unread"
+  | "sent"
+  | "starred"
+  | "archive"
+  | "trash"
+  | "spam";
+
+export interface MessageSummaryItem {
+  _id: string;
+  _creationTime?: number;
+  domainId: string;
+  mailboxId: string;
+  messageId: string;
+  inReplyTo?: string;
+  threadId?: string;
+  from: MailAddress;
+  to: MailAddress[];
+  cc?: MailAddress[];
+  replyTo?: MailAddress;
+  subject: string;
+  snippet: string;
+  attachments: MessageAttachment[];
+  labels: string[];
+  isRead: boolean;
+  isStarred: boolean;
+  isArchived: boolean;
+  isDraft: boolean;
+  isSent: boolean;
+  isSpam: boolean;
+  isTrashed: boolean;
+  spamScore?: number;
+  spamReason?: string;
+  spfResult?: string;
+  dkimResult?: string;
+  date: number;
+  receivedAt: number;
+}
+
+export interface MessageFullItem extends MessageSummaryItem {
+  bodyText?: string;
+  bodyHtml?: string;
+  authHeaders?: string;
+  references?: string[];
+}
+
+export interface MessageDetailItem extends MessageFullItem {
+  thread: MessageFullItem[];
+  mailboxRole: MailboxRole;
+  mailboxAddress?: string;
+}
+
+export interface UnreadCountsResult {
+  inbox: number;
+  spam: number;
+  capped: boolean;
+}
+
+export interface RecordSentMessageResult {
+  success: boolean;
+  messageId: string;
+  deduplicated: boolean;
+}
+
 export interface DashboardDomainItem extends SafeDomainRecord {
   mailboxCount: number;
   messagesThisWeek: number;
@@ -268,6 +361,121 @@ export const queriesListMailboxesRef = makeFunctionReference<
   { domainId?: string; sinceDay?: string },
   DomainMailboxListItem[]
 >("queries:listMailboxes");
+
+export const queriesListAccessibleMailboxesRef = makeFunctionReference<
+  "query",
+  Record<string, never>,
+  AccessibleMailboxItem[]
+>("queries:listMailboxes");
+
+export const queriesGetWritableMailboxForSendRef = makeFunctionReference<
+  "query",
+  { mailboxId: string },
+  WritableMailboxForSendResult
+>("queries:getWritableMailboxForSend");
+
+export const queriesListMessagesRef = makeFunctionReference<
+  "query",
+  {
+    mailboxId: string;
+    folder?: MailFolder;
+    limit?: number;
+    cursor?: number;
+  },
+  MessageSummaryItem[]
+>("queries:listMessages");
+
+export const queriesGetMessageRef = makeFunctionReference<
+  "query",
+  { messageId: string },
+  MessageDetailItem | null
+>("queries:getMessage");
+
+export const queriesGetUnreadCountsRef = makeFunctionReference<
+  "query",
+  { mailboxId: string },
+  UnreadCountsResult
+>("queries:getUnreadCounts");
+
+export const queriesSearchMessagesRef = makeFunctionReference<
+  "query",
+  { mailboxId: string; query: string; limit?: number },
+  MessageSummaryItem[]
+>("queries:searchMessages");
+
+export const queriesGetMessagesByMailboxRef = makeFunctionReference<
+  "query",
+  { mailboxId: string; limit?: number },
+  MessageSummaryItem[]
+>("queries:getMessagesByMailbox");
+
+export const mutationsMarkAsReadRef = makeFunctionReference<
+  "mutation",
+  { messageId: string; isRead: boolean },
+  { success: boolean }
+>("mutations:markAsRead");
+
+export const mutationsToggleStarRef = makeFunctionReference<
+  "mutation",
+  { messageId: string },
+  { success: boolean; isStarred: boolean }
+>("mutations:toggleStar");
+
+export const mutationsArchiveMessageRef = makeFunctionReference<
+  "mutation",
+  { messageId: string },
+  { success: boolean }
+>("mutations:archiveMessage");
+
+export const mutationsUnarchiveMessageRef = makeFunctionReference<
+  "mutation",
+  { messageId: string },
+  { success: boolean }
+>("mutations:unarchiveMessage");
+
+export const mutationsTrashMessageRef = makeFunctionReference<
+  "mutation",
+  { messageId: string },
+  { success: boolean }
+>("mutations:trashMessage");
+
+export const mutationsRestoreMessageRef = makeFunctionReference<
+  "mutation",
+  { messageId: string },
+  { success: boolean }
+>("mutations:restoreMessage");
+
+export const mutationsDeleteMessageRef = makeFunctionReference<
+  "mutation",
+  { messageId: string },
+  { success: boolean }
+>("mutations:deleteMessage");
+
+export const mutationsMarkAsSpamRef = makeFunctionReference<
+  "mutation",
+  { messageId: string; isSpam: boolean },
+  { success: boolean }
+>("mutations:markAsSpam");
+
+export const mutationsRecordSentMessageRef = makeFunctionReference<
+  "mutation",
+  {
+    mailboxId: string;
+    to: string[];
+    cc?: string[];
+    subject: string;
+    bodyText?: string;
+    bodyHtml?: string;
+    inReplyTo?: string;
+    providerMessageId: string;
+    attachments?: Array<{
+      filename: string;
+      contentType: string;
+      size: number;
+    }>;
+  },
+  RecordSentMessageResult
+>("mutations:recordSentMessage");
 
 export const queriesListUsersRef = makeFunctionReference<
   "query",

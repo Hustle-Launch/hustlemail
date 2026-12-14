@@ -1,17 +1,24 @@
 /**
- * Message view component for displaying a single email or thread.
- * Supports thread expansion, attachments, and reply actions.
+ * Secure, accessible message/thread detail view component.
+ * - Renders untrusted email HTML exclusively via `buildSafeEmailSrcDoc` inside
+ *   a sandboxed `<iframe>` (zero `dangerouslySetInnerHTML`, no `allow-scripts`,
+ *   no `allow-same-origin`, hardened CSP) with a plain-text toggle and clean print fallback.
+ * - Validates attachment download/external URLs strictly to `http:`/`https:`.
+ * - Gates write actions cleanly for readonly mailboxes and supports Archive/Unarchive,
+ *   Trash/Restore/Delete, Star, Mark Unread, Spam/Not Spam, Reply, Reply All, Forward, Print.
  * @module components/mail/message-view
  */
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
   Star,
   Archive,
+  ArchiveRestore,
+  RotateCcw,
   Trash,
   Reply,
   ReplyAll,
@@ -19,16 +26,19 @@ import {
   MoreHorizontal,
   Paperclip,
   Download,
-  ExternalLink,
   ChevronDown,
   ChevronUp,
+  Mail,
+  ShieldAlert,
+  Printer,
+  FileText,
+  Eye,
 } from "lucide-react";
 import { cn, formatDate, formatFileSize, getInitials } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,180 +51,225 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useMailShortcuts } from "@/hooks/use-keyboard-shortcuts";
+import type { MessageAttachment, MessageFullItem } from "@/lib/convex-api";
+import {
+  buildSafeEmailSrcDoc,
+  stripHtmlToPlainText,
+  toSafeHttpUrl,
+} from "@/lib/mail";
 
-/** Email attachment metadata. */
-interface Attachment {
-  filename: string;
-  contentType: string;
-  size: number;
-  storageId?: string;
-  externalUrl?: string;
-}
-
-/** Full message data structure for detail view. */
-interface Message {
-  _id: string;
-  from: { name?: string; address: string };
-  to: { name?: string; address: string }[];
-  cc?: { name?: string; address: string }[];
-  subject: string;
-  bodyHtml?: string;
-  bodyText?: string;
-  date: number;
-  isRead: boolean;
-  isStarred: boolean;
-  labels: string[];
-  attachments: Attachment[];
-  threadId?: string;
-}
-
-/** Thread message with expansion state. */
-interface ThreadMessage extends Message {
-  isExpanded?: boolean;
-}
-
-/** Props for the MessageView component. */
-interface MessageViewProps {
-  message: Message;
-  threadMessages?: ThreadMessage[];
+export interface MessageViewProps {
+  message: MessageFullItem;
+  threadMessages?: MessageFullItem[];
+  backHref: string;
+  canMutate: boolean;
+  canReply: boolean;
+  isBusy?: boolean;
   onStar?: () => void;
   onArchive?: () => void;
-  onDelete?: () => void;
+  onUnarchive?: () => void;
+  onTrash?: () => void;
+  onRestore?: () => void;
+  onDeletePermanent?: () => void;
+  onMarkUnread?: () => void;
+  onToggleSpam?: () => void;
   onReply?: () => void;
+  onReplyAll?: () => void;
   onForward?: () => void;
 }
 
-/**
- * Renders a single attachment with download action.
- * @param attachment - Attachment metadata to display.
- * @returns The attachment item element.
- */
-function AttachmentItem({ attachment }: { attachment: Attachment }) {
+function AttachmentItem({ attachment }: { attachment: MessageAttachment }) {
   const isImage = attachment.contentType.startsWith("image/");
-  
+  const safeUrl =
+    toSafeHttpUrl(attachment.downloadUrl) ??
+    toSafeHttpUrl(attachment.externalUrl);
+
   return (
     <div className="flex items-center gap-3 p-3 rounded-md border bg-muted/30 hover:bg-muted/50 transition-colors group">
-      <div className="h-10 w-10 rounded bg-muted flex items-center justify-center">
+      <div className="h-10 w-10 rounded bg-muted flex items-center justify-center shrink-0">
         {isImage ? (
-          <div className="h-10 w-10 rounded bg-gradient-to-br from-blue-500/20 to-purple-500/20" />
+          <div
+            className="h-10 w-10 rounded bg-gradient-to-br from-blue-500/20 to-purple-500/20 flex items-center justify-center"
+            aria-hidden="true"
+          >
+            <Paperclip className="h-4 w-4 text-muted-foreground" />
+          </div>
         ) : (
-          <Paperclip className="h-5 w-5 text-muted-foreground" />
+          <Paperclip
+            className="h-5 w-5 text-muted-foreground"
+            aria-hidden="true"
+          />
         )}
       </div>
       <div className="flex-1 min-w-0">
-        <div className="text-sm font-medium truncate">{attachment.filename}</div>
+        <div className="text-sm font-medium truncate">
+          {attachment.filename}
+        </div>
         <div className="text-xs text-muted-foreground">
           {formatFileSize(attachment.size)}
+          {!safeUrl && " · Metadata only"}
         </div>
       </div>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity"
-          >
-            <Download className="h-4 w-4" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Download</TooltipContent>
-      </Tooltip>
+      {safeUrl && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              asChild
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity print:hidden"
+            >
+              <a
+                href={safeUrl}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                aria-label={`Download ${attachment.filename}`}
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+              </a>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Download</TooltipContent>
+        </Tooltip>
+      )}
     </div>
   );
 }
 
-/**
- * Renders a single message in a thread with expand/collapse.
- * @param message - The message data.
- * @param isExpanded - Whether the message body is visible.
- * @param onToggle - Callback to toggle expansion.
- * @returns The thread message item element.
- */
 function ThreadMessageItem({
   message,
   isExpanded,
   onToggle,
 }: {
-  message: ThreadMessage;
+  message: MessageFullItem;
   isExpanded: boolean;
   onToggle: () => void;
 }) {
-  const senderName = message.from.name || message.from.address.split("@")[0];
+  const [preferPlainText, setPreferPlainText] = useState(false);
+  const senderName =
+    message.from.name || message.from.address.split("@")[0] || message.from.address;
+  const hasHtml = Boolean(message.bodyHtml?.trim());
+  const plainFallback =
+    message.bodyText?.trim() ||
+    (message.bodyHtml ? stripHtmlToPlainText(message.bodyHtml) : "") ||
+    message.snippet ||
+    "(No message body)";
+  const collapsedPreview =
+    message.snippet || plainFallback.slice(0, 120) || "No preview available";
 
   return (
     <div className="border-b border-border last:border-0">
       <button
+        type="button"
+        aria-expanded={isExpanded}
         onClick={onToggle}
         className="w-full flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors text-left"
       >
-        <Avatar className="h-8 w-8">
+        <Avatar className="h-8 w-8 shrink-0">
           <AvatarFallback className="text-xs">
-            {getInitials(senderName)}
+            {getInitials(senderName) || "?"}
           </AvatarFallback>
         </Avatar>
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-sm">{senderName}</span>
-            <span className="text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-sm truncate">{senderName}</span>
+            <span className="text-xs text-muted-foreground truncate">
+              &lt;{message.from.address}&gt;
+            </span>
+            <span className="text-xs text-muted-foreground ml-auto shrink-0">
               {formatDate(message.date)}
             </span>
           </div>
           {!isExpanded && (
-            <div className="text-xs text-muted-foreground truncate">
-              {message.bodyText?.slice(0, 100) || "No preview available"}
+            <div className="text-xs text-muted-foreground truncate mt-0.5">
+              {collapsedPreview}
             </div>
           )}
         </div>
         {isExpanded ? (
-          <ChevronUp className="h-4 w-4 text-muted-foreground" />
+          <ChevronUp
+            className="h-4 w-4 text-muted-foreground shrink-0 print:hidden"
+            aria-hidden="true"
+          />
         ) : (
-          <ChevronDown className="h-4 w-4 text-muted-foreground" />
+          <ChevronDown
+            className="h-4 w-4 text-muted-foreground shrink-0 print:hidden"
+            aria-hidden="true"
+          />
         )}
       </button>
-      
+
       {isExpanded && (
         <div className="px-4 pb-4">
-          <div className="pl-11">
-            {/* Recipients */}
-            <div className="text-xs text-muted-foreground mb-4">
-              <span>to: </span>
-              {message.to.map((r, i) => (
-                <span key={r.address}>
-                  {r.name || r.address}
-                  {i < message.to.length - 1 && ", "}
-                </span>
-              ))}
-              {message.cc && message.cc.length > 0 && (
-                <>
-                  <br />
-                  <span>cc: </span>
-                  {message.cc.map((r, i) => (
-                    <span key={r.address}>
-                      {r.name || r.address}
-                      {i < message.cc!.length - 1 && ", "}
+          <div className="sm:pl-11 space-y-3">
+            {/* Recipients + plain-text toggle */}
+            <div className="flex flex-wrap items-start justify-between gap-2 text-xs text-muted-foreground">
+              <div className="space-y-0.5 min-w-0">
+                <div>
+                  <span className="font-medium">To: </span>
+                  {message.to.map((r, i) => (
+                    <span key={`${r.address}-${i}`}>
+                      {r.name ? `${r.name} <${r.address}>` : r.address}
+                      {i < message.to.length - 1 && ", "}
                     </span>
                   ))}
-                </>
+                </div>
+                {message.cc && message.cc.length > 0 && (
+                  <div>
+                    <span className="font-medium">Cc: </span>
+                    {message.cc.map((r, i) => (
+                      <span key={`${r.address}-${i}`}>
+                        {r.name ? `${r.name} <${r.address}>` : r.address}
+                        {i < message.cc!.length - 1 && ", "}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {hasHtml && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-muted-foreground print:hidden"
+                  onClick={() => setPreferPlainText((v) => !v)}
+                >
+                  <FileText className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  {preferPlainText ? "View formatted" : "View plain text"}
+                </Button>
               )}
             </div>
 
-            {/* Body */}
-            {message.bodyHtml ? (
-              <div
-                className="prose prose-sm dark:prose-invert max-w-none"
-                dangerouslySetInnerHTML={{ __html: message.bodyHtml }}
-              />
+            {/* Message body: dual-layer sanitized HTML inside opaque-origin sandboxed iframe */}
+            {hasHtml && !preferPlainText ? (
+              <>
+                <iframe
+                  sandbox="allow-popups allow-popups-to-escape-sandbox"
+                  referrerPolicy="no-referrer"
+                  title={`Email content: ${message.subject || "(no subject)"}`}
+                  srcDoc={buildSafeEmailSrcDoc(message.bodyHtml!)}
+                  className="w-full min-h-[280px] h-[440px] rounded-md border border-border bg-white print:hidden"
+                />
+                <pre className="hidden print:block text-sm whitespace-pre-wrap font-sans leading-relaxed">
+                  {plainFallback}
+                </pre>
+              </>
             ) : (
-              <pre className="text-sm whitespace-pre-wrap font-sans">
-                {message.bodyText}
+              <pre className="text-sm whitespace-pre-wrap font-sans leading-relaxed rounded-md border border-border bg-muted/20 p-4">
+                {plainFallback}
               </pre>
             )}
 
             {/* Attachments */}
             {message.attachments.length > 0 && (
-              <div className="mt-4 space-y-2">
+              <div className="pt-2 space-y-2">
                 {message.attachments.map((attachment, i) => (
-                  <AttachmentItem key={i} attachment={attachment} />
+                  <AttachmentItem
+                    key={`${attachment.filename}-${i}`}
+                    attachment={attachment}
+                  />
                 ))}
               </div>
             )}
@@ -225,31 +280,45 @@ function ThreadMessageItem({
   );
 }
 
-/**
- * Full message/thread view with header actions and reply.
- * @param message - Primary message to display.
- * @param threadMessages - Optional array of thread messages.
- * @param onStar - Star action callback.
- * @param onArchive - Archive action callback.
- * @param onDelete - Delete action callback.
- * @param onReply - Reply action callback.
- * @param onForward - Forward action callback.
- * @returns The message view element.
- */
 export function MessageView({
   message,
   threadMessages = [],
+  backHref,
+  canMutate,
+  canReply,
+  isBusy = false,
   onStar,
   onArchive,
-  onDelete,
+  onUnarchive,
+  onTrash,
+  onRestore,
+  onDeletePermanent,
+  onMarkUnread,
+  onToggleSpam,
   onReply,
+  onReplyAll,
   onForward,
 }: MessageViewProps) {
   const [expandedMessages, setExpandedMessages] = useState<Set<string>>(
-    new Set([message._id])
+    () => new Set([message._id])
   );
-  const senderName = message.from.name || message.from.address.split("@")[0];
-  const allMessages = threadMessages.length > 0 ? threadMessages : [message];
+
+  // Ensure the active message is expanded when switching between messages
+  useEffect(() => {
+    setExpandedMessages((prev) => {
+      if (prev.has(message._id)) return prev;
+      const next = new Set(prev);
+      next.add(message._id);
+      return next;
+    });
+  }, [message._id]);
+
+  const allMessages =
+    threadMessages.length > 0
+      ? threadMessages.some((m) => m._id === message._id)
+        ? threadMessages
+        : [message, ...threadMessages]
+      : [message];
 
   const toggleMessage = (id: string) => {
     setExpandedMessages((prev) => {
@@ -263,126 +332,273 @@ export function MessageView({
     });
   };
 
+  useMailShortcuts({
+    onArchive: canMutate
+      ? message.isArchived
+        ? onUnarchive
+        : onArchive
+      : undefined,
+    onStar: canMutate ? onStar : undefined,
+    onDelete: canMutate
+      ? message.isTrashed
+        ? onDeletePermanent
+        : onTrash
+      : undefined,
+    onMarkRead: canMutate ? onMarkUnread : undefined,
+    onReply: canReply ? onReply : undefined,
+  });
+
   return (
-    <div className="flex flex-col h-full">
-      {/* Header */}
-      <div className="flex items-center gap-2 p-4 border-b shrink-0">
+    <div className="flex flex-col h-full print:block print:h-auto">
+      {/* Toolbar */}
+      <div className="flex items-center gap-1.5 px-3 py-3 sm:px-4 border-b shrink-0 print:hidden">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" asChild>
-              <Link href="/mail/inbox">
-                <ArrowLeft className="h-4 w-4" />
+            <Button
+              variant="ghost"
+              size="icon"
+              asChild
+              aria-label="Back to folder"
+            >
+              <Link href={backHref}>
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               </Link>
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Back to inbox</TooltipContent>
+          <TooltipContent>Back</TooltipContent>
         </Tooltip>
 
-        <Separator orientation="vertical" className="h-6" />
+        <Separator orientation="vertical" className="h-6 mx-0.5" />
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" onClick={onArchive}>
-              <Archive className="h-4 w-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Archive (e)</TooltipContent>
-        </Tooltip>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" onClick={onDelete}>
-              <Trash className="h-4 w-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Delete (#)</TooltipContent>
-        </Tooltip>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" onClick={onStar}>
-              <Star
-                className={cn(
-                  "h-4 w-4",
-                  message.isStarred
-                    ? "fill-yellow-400 text-yellow-400"
-                    : ""
+        {canMutate && !message.isTrashed && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={isBusy}
+                aria-label={
+                  message.isArchived ? "Move to Inbox" : "Archive message"
+                }
+                onClick={message.isArchived ? onUnarchive : onArchive}
+              >
+                {message.isArchived ? (
+                  <ArchiveRestore className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Archive className="h-4 w-4" aria-hidden="true" />
                 )}
-              />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Star (s)</TooltipContent>
-        </Tooltip>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {message.isArchived ? "Move to Inbox (e)" : "Archive (e)"}
+            </TooltipContent>
+          </Tooltip>
+        )}
+
+        {canMutate && message.isTrashed && onRestore && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={isBusy}
+                aria-label="Restore from Trash"
+                onClick={onRestore}
+              >
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Restore from Trash</TooltipContent>
+          </Tooltip>
+        )}
+
+        {canMutate && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={isBusy}
+                aria-label={
+                  message.isTrashed ? "Delete permanently" : "Move to Trash"
+                }
+                onClick={message.isTrashed ? onDeletePermanent : onTrash}
+              >
+                <Trash className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {message.isTrashed ? "Delete permanently (#)" : "Move to Trash (#)"}
+            </TooltipContent>
+          </Tooltip>
+        )}
+
+        {canMutate && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                disabled={isBusy}
+                aria-label={
+                  message.isStarred ? "Remove star" : "Star message"
+                }
+                aria-pressed={message.isStarred}
+                onClick={onStar}
+              >
+                <Star
+                  className={cn(
+                    "h-4 w-4",
+                    message.isStarred ? "fill-yellow-400 text-yellow-400" : ""
+                  )}
+                  aria-hidden="true"
+                />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {message.isStarred ? "Unstar (s)" : "Star (s)"}
+            </TooltipContent>
+          </Tooltip>
+        )}
+
+        {!canMutate && (
+          <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+            <Eye className="h-3 w-3" aria-hidden="true" />
+            Read-only
+          </span>
+        )}
 
         <div className="flex-1" />
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" onClick={onReply}>
-              <Reply className="h-4 w-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Reply (r)</TooltipContent>
-        </Tooltip>
+        {canReply && (
+          <>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Reply"
+                  onClick={onReply}
+                >
+                  <Reply className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Reply (r)</TooltipContent>
+            </Tooltip>
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon">
-              <ReplyAll className="h-4 w-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Reply all</TooltipContent>
-        </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Reply all"
+                  onClick={onReplyAll}
+                >
+                  <ReplyAll className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Reply all</TooltipContent>
+            </Tooltip>
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon" onClick={onForward}>
-              <Forward className="h-4 w-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Forward</TooltipContent>
-        </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Forward"
+                  onClick={onForward}
+                >
+                  <Forward className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Forward</TooltipContent>
+            </Tooltip>
+          </>
+        )}
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon">
-              <MoreHorizontal className="h-4 w-4" />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="More message actions"
+            >
+              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem>
-              <ExternalLink className="mr-2 h-4 w-4" />
-              Open in new window
+            <DropdownMenuItem onSelect={() => window.print()}>
+              <Printer className="mr-2 h-4 w-4" aria-hidden="true" />
+              Print
             </DropdownMenuItem>
-            <DropdownMenuItem>Print</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem>Mark as spam</DropdownMenuItem>
-            <DropdownMenuItem>Block sender</DropdownMenuItem>
+            {canMutate && onMarkUnread && (
+              <DropdownMenuItem onSelect={onMarkUnread}>
+                <Mail className="mr-2 h-4 w-4" aria-hidden="true" />
+                Mark as unread
+              </DropdownMenuItem>
+            )}
+            {canMutate && onToggleSpam && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={onToggleSpam}>
+                  <ShieldAlert className="mr-2 h-4 w-4" aria-hidden="true" />
+                  {message.isSpam ? "Not spam" : "Mark as spam"}
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
 
       {/* Subject */}
       <div className="p-4 border-b shrink-0">
-        <h1 className="text-xl font-semibold">
+        <h1 className="text-xl font-semibold break-words">
           {message.subject || "(no subject)"}
         </h1>
-        <div className="flex items-center gap-2 mt-2">
+        <div className="flex flex-wrap items-center gap-2 mt-2">
+          {message.isSent && (
+            <Badge variant="outline" className="text-xs">
+              Sent
+            </Badge>
+          )}
+          {message.isArchived && (
+            <Badge variant="outline" className="text-xs">
+              Archived
+            </Badge>
+          )}
+          {message.isTrashed && (
+            <Badge variant="destructive" className="text-xs">
+              Trash
+            </Badge>
+          )}
+          {message.isSpam && (
+            <Badge variant="destructive" className="text-xs">
+              Spam
+            </Badge>
+          )}
           {message.labels.map((label) => (
             <Badge key={label} variant="secondary" className="text-xs">
               {label}
             </Badge>
           ))}
-          {threadMessages.length > 1 && (
+          {allMessages.length > 1 && (
             <span className="text-xs text-muted-foreground">
-              {threadMessages.length} messages in thread
+              {allMessages.length} messages in thread
             </span>
           )}
         </div>
       </div>
 
-      {/* Thread / Messages */}
-      <ScrollArea className="flex-1">
+      {/* Thread / Messages — plain overflow container so window.print() never clips inside Radix ScrollArea Viewport */}
+      <div className="flex-1 overflow-y-auto print:overflow-visible print:h-auto">
         <div className="divide-y divide-border">
           {allMessages.map((msg) => (
             <ThreadMessageItem
@@ -393,15 +609,22 @@ export function MessageView({
             />
           ))}
         </div>
-      </ScrollArea>
+      </div>
 
       {/* Quick reply */}
-      <div className="p-4 border-t shrink-0">
-        <Button onClick={onReply} className="w-full" variant="outline">
-          <Reply className="mr-2 h-4 w-4" />
-          Reply
-        </Button>
-      </div>
+      {canReply && (
+        <div className="p-4 border-t shrink-0 print:hidden">
+          <Button
+            type="button"
+            onClick={onReply}
+            className="w-full"
+            variant="outline"
+          >
+            <Reply className="mr-2 h-4 w-4" aria-hidden="true" />
+            Reply
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

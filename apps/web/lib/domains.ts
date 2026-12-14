@@ -566,6 +566,24 @@ export function formatConvexError(
   if (/Unauthorized: Domain not found or access denied/i.test(raw)) {
     return "Domain not found or you do not have access.";
   }
+  if (/Unauthorized: Message not found or access denied|Message not found/i.test(raw)) {
+    return "Message not found or you do not have access.";
+  }
+  if (/Message must be in trash to delete permanently/i.test(raw)) {
+    return "Move this message to Trash before deleting it permanently.";
+  }
+  if (/Alias mailboxes cannot send email/i.test(raw)) {
+    return "Forwarding alias mailboxes cannot send email. Select a personal or shared mailbox.";
+  }
+  if (/Unauthorized: Member access required/i.test(raw)) {
+    return "This mailbox is read-only for your account.";
+  }
+  if (/Unauthorized: Owner access required/i.test(raw)) {
+    return "Owner permissions are required for this action.";
+  }
+  if (/Unauthorized: No access to this mailbox/i.test(raw)) {
+    return "You do not have access to this mailbox.";
+  }
   if (/Unauthorized: Use mailbox invitations/i.test(raw)) {
     return "Only existing domain members can be granted mailbox access directly. Invite external users first.";
   }

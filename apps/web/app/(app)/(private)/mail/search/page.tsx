@@ -1,17 +1,20 @@
 /**
- * Search folder page displaying search messages.
+ * Live email search page backed by auth-scoped Convex queries
+ * (`queries:searchMessages` for subject search, `queries:getMessagesByMailbox` for
+ * operator-only filtering on the most recent 100 messages).
+ * Zero mock data; all advertised search operators are implemented and scope is disclosed honestly.
  * @module app/(private)/mail/search/page
  */
 
 "use client";
 
-import { Suspense, useState, useCallback, useEffect } from "react";
+import { Suspense, useState, useCallback, useEffect, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useQuery } from "convex/react";
 import { Search, X, SlidersHorizontal, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,250 +23,343 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  DashboardErrorBoundary,
+  DashboardUnauthenticatedState,
+} from "@/components/dashboard/dashboard-convex-states";
+import {
+  MailFallbackNoticeBanner,
+  MailFolderLoadingSkeleton,
+  MailNoMailboxesState,
+  MailUnavailableState,
+  useMailWorkspace,
+} from "@/components/mail/mail-workspace-provider";
 import { MessageList } from "@/components/mail/message-list";
+import {
+  queriesGetMessagesByMailboxRef,
+  queriesSearchMessagesRef,
+} from "@/lib/convex-api";
+import {
+  buildMailRouteHref,
+  filterMessageSummaries,
+  getMailboxEmailAddress,
+  parseMailSearchQuery,
+} from "@/lib/mail";
 
-// Mock search results
-const mockResults = [
-  {
-    _id: "search-1",
-    from: { name: "GitHub", address: "noreply@github.com" },
-    subject: "[hustlemail/api] Pull request #42: Add spam detection",
-    snippet: "mergify[bot] merged 1 commit into main from feature/spam-detection...",
-    date: Date.now() - 1000 * 60 * 15,
-    isRead: true,
-    isStarred: true,
-    labels: ["Work"],
-    attachments: [],
-  },
-  {
-    _id: "search-2",
-    from: { name: "Linear", address: "notifications@linear.app" },
-    subject: "Issue CM-89: Spam filter improvements needed",
-    snippet: "The current spam detection is flagging too many legitimate emails...",
-    date: Date.now() - 1000 * 60 * 60 * 24 * 3,
-    isRead: true,
-    isStarred: false,
-    labels: ["Work"],
-    attachments: [],
-  },
-  {
-    _id: "search-3",
-    from: { name: "Alex Thompson", address: "alex@example.com" },
-    subject: "Re: Spam detection feature spec",
-    snippet: "I reviewed the spec for the spam detection feature. Here are my thoughts...",
-    date: Date.now() - 1000 * 60 * 60 * 24 * 7,
-    isRead: true,
-    isStarred: false,
-    labels: [],
-    attachments: [{ filename: "spam-spec-v2.pdf" }],
-  },
+const SEARCH_FILTERS = [
+  { token: "from:", example: "from:sender@example.com" },
+  { token: "to:", example: "to:recipient@example.com" },
+  { token: "subject:", example: "subject:invoice" },
+  { token: "label:", example: "label:work" },
+  { token: "has:attachment", example: "has:attachment" },
+  { token: "is:unread", example: "is:unread" },
+  { token: "is:starred", example: "is:starred" },
+  { token: "in:trash", example: "in:trash" },
+  { token: "in:spam", example: "in:spam" },
+  { token: "after:", example: "after:2026-01-01" },
+  { token: "before:", example: "before:2026-12-31" },
 ];
 
-const searchFilters = [
-  { label: "from:", example: "from:alex@example.com" },
-  { label: "to:", example: "to:me" },
-  { label: "subject:", example: "subject:meeting" },
-  { label: "has:attachment", example: "has:attachment" },
-  { label: "is:unread", example: "is:unread" },
-  { label: "is:starred", example: "is:starred" },
-  { label: "after:", example: "after:2024/01/01" },
-  { label: "before:", example: "before:2024/12/31" },
+const QUICK_OPERATOR_CHIPS = [
+  "is:unread",
+  "is:starred",
+  "has:attachment",
+  "label:work",
 ];
 
-function filterMockResults(q: string) {
-  const trimmed = q.trim().toLowerCase();
-  if (!trimmed) return [];
-
-  const tokens = trimmed.split(/\s+/).filter(Boolean);
-  return mockResults.filter((m) =>
-    tokens.every((token) => {
-      if (token.startsWith("label:")) {
-        const target = token.slice("label:".length);
-        return target
-          ? m.labels.some((l) => l.toLowerCase() === target)
-          : true;
-      }
-      if (token.startsWith("from:")) {
-        const target = token.slice("from:".length);
-        return target
-          ? m.from.address.toLowerCase().includes(target) ||
-              (m.from.name?.toLowerCase().includes(target) ?? false)
-          : true;
-      }
-      if (token.startsWith("subject:")) {
-        const target = token.slice("subject:".length);
-        return target ? m.subject.toLowerCase().includes(target) : true;
-      }
-      if (token === "has:attachment") {
-        return m.attachments.length > 0;
-      }
-      if (token === "is:starred") {
-        return m.isStarred;
-      }
-      if (token === "is:unread") {
-        return !m.isRead;
-      }
-      return (
-        m.subject.toLowerCase().includes(token) ||
-        m.snippet.toLowerCase().includes(token) ||
-        m.from.address.toLowerCase().includes(token) ||
-        (m.from.name?.toLowerCase().includes(token) ?? false) ||
-        m.labels.some((l) => l.toLowerCase().includes(token))
-      );
-    })
-  );
-}
-
-function SearchContent() {
+function SearchLiveInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const urlQuery = searchParams.get("q") || "";
+  const {
+    isAuthLoading,
+    isAuthenticated,
+    mailboxesLoading,
+    selectedMailbox,
+    selectedMailboxId,
+    onlyAliases,
+  } = useMailWorkspace();
 
-  const [query, setQuery] = useState(urlQuery);
-  const [results, setResults] = useState(() => filterMockResults(urlQuery));
-  const [isSearching, setIsSearching] = useState(false);
-  const [recentSearches] = useState(["spam detection", "label:work", "from:github.com"]);
+  const urlQuery = searchParams.get("q") || "";
+  const [queryInput, setQueryInput] = useState(urlQuery);
 
   useEffect(() => {
-    setQuery(urlQuery);
-    setResults(filterMockResults(urlQuery));
+    setQueryInput(urlQuery);
   }, [urlQuery]);
 
-  const handleSearch = useCallback(async (q: string) => {
-    if (!q.trim()) {
-      setResults([]);
-      router.push("/mail/search");
-      return;
-    }
+  const parsedQuery = useMemo(
+    () => parseMailSearchQuery(urlQuery),
+    [urlQuery]
+  );
 
-    setIsSearching(true);
-    await new Promise((r) => setTimeout(r, 150));
-    setResults(filterMockResults(q));
-    setIsSearching(false);
+  const shouldUseSubjectSearch =
+    isAuthenticated &&
+    Boolean(selectedMailboxId) &&
+    Boolean(parsedQuery.subjectQuery);
 
-    router.push(`/mail/search?q=${encodeURIComponent(q)}`);
-  }, [router]);
+  const shouldUseOperatorScan =
+    isAuthenticated &&
+    Boolean(selectedMailboxId) &&
+    !parsedQuery.subjectQuery &&
+    parsedQuery.hasAnyFilter;
 
-  const handleSelect = (id: string) => {
-    router.push(`/mail/${id}`);
+  const subjectResults = useQuery(
+    queriesSearchMessagesRef,
+    shouldUseSubjectSearch && selectedMailboxId
+      ? {
+          mailboxId: selectedMailboxId,
+          query: parsedQuery.subjectQuery,
+          limit: 50,
+        }
+      : "skip"
+  );
+
+  const recentResults = useQuery(
+    queriesGetMessagesByMailboxRef,
+    shouldUseOperatorScan && selectedMailboxId
+      ? { mailboxId: selectedMailboxId, limit: 100 }
+      : "skip"
+  );
+
+  const isLoadingResults =
+    (shouldUseSubjectSearch && subjectResults === undefined) ||
+    (shouldUseOperatorScan && recentResults === undefined);
+
+  const filteredResults = useMemo(() => {
+    if (!parsedQuery.hasAnyFilter) return [];
+    const base = shouldUseSubjectSearch
+      ? (subjectResults ?? [])
+      : (recentResults ?? []);
+    return filterMessageSummaries(base, parsedQuery);
+  }, [parsedQuery, shouldUseSubjectSearch, subjectResults, recentResults]);
+
+  const handleSubmitSearch = useCallback(
+    (q: string) => {
+      const trimmed = q.trim();
+      if (!trimmed) {
+        router.replace(buildMailRouteHref("/mail/search", selectedMailboxId));
+        return;
+      }
+      router.push(
+        buildMailRouteHref("/mail/search", selectedMailboxId, { q: trimmed })
+      );
+    },
+    [router, selectedMailboxId]
+  );
+
+  const handleSelect = useCallback(
+    (id: string) => {
+      router.push(
+        buildMailRouteHref(`/mail/${encodeURIComponent(id)}`, selectedMailboxId)
+      );
+    },
+    [router, selectedMailboxId]
+  );
+
+  const addFilterToken = (token: string) => {
+    setQueryInput((prev) => (prev.trim() ? `${prev.trim()} ${token}` : token));
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") {
-      handleSearch(query);
-    }
-  };
+  if (isAuthLoading || mailboxesLoading) {
+    return (
+      <div className="flex flex-col h-full">
+        <div className="px-4 py-3 border-b shrink-0">
+          <h1 className="text-lg font-semibold">Search</h1>
+        </div>
+        <MailFolderLoadingSkeleton label="Loading search workspace…" />
+      </div>
+    );
+  }
 
-  const addFilter = (filter: string) => {
-    setQuery((q) => (q ? `${q} ${filter}` : filter));
-  };
+  if (!isAuthenticated) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <div className="w-full max-w-lg">
+          <DashboardUnauthenticatedState
+            redirectPath={buildMailRouteHref(
+              "/mail/search",
+              selectedMailboxId,
+              urlQuery ? { q: urlQuery } : undefined
+            )}
+            resourceLabel="email search"
+            testId="mail-search-unauthenticated"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (!selectedMailbox) {
+    return <MailNoMailboxesState onlyAliases={onlyAliases} />;
+  }
+
+  const mailboxAddr = getMailboxEmailAddress(selectedMailbox);
 
   return (
     <div className="flex flex-col h-full">
       {/* Search header */}
       <div className="p-4 border-b space-y-3 shrink-0">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h1 className="text-lg font-semibold">Search</h1>
+            <p className="text-xs text-muted-foreground">
+              Searching {mailboxAddr} · Matches message subjects or filters the
+              100 most recent messages with operators (body full-text search is
+              not yet supported).
+            </p>
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSubmitSearch(queryInput);
+          }}
+          className="flex items-center gap-2"
+        >
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              type="text"
-              placeholder="Search emails... (try: from:github.com or has:attachment)"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={handleKeyDown}
-              className="pl-9 pr-9 font-mono text-sm"
-              autoFocus
+            <label htmlFor="mail-search-input" className="sr-only">
+              Search emails in {mailboxAddr}
+            </label>
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground"
+              aria-hidden="true"
             />
-            {query && (
+            <Input
+              id="mail-search-input"
+              type="text"
+              placeholder="Search subjects or use operators (e.g. from:alex is:unread)…"
+              value={queryInput}
+              onChange={(e) => setQueryInput(e.target.value)}
+              className="pl-9 pr-9 font-mono text-sm"
+            />
+            {queryInput && (
               <Button
+                type="button"
                 variant="ghost"
                 size="icon"
                 aria-label="Clear search"
                 className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7"
                 onClick={() => {
-                  setQuery("");
-                  setResults([]);
-                  router.replace("/mail/search");
+                  setQueryInput("");
+                  router.replace(
+                    buildMailRouteHref("/mail/search", selectedMailboxId)
+                  );
                 }}
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
           </div>
-          
+
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="icon">
-                <SlidersHorizontal className="h-4 w-4" />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label="Insert search filter"
+              >
+                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel>Search filters</DropdownMenuLabel>
+            <DropdownMenuContent align="end" className="w-60">
+              <DropdownMenuLabel>Search operators</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              {searchFilters.map((filter) => (
+              {SEARCH_FILTERS.map((filter) => (
                 <DropdownMenuItem
-                  key={filter.label}
-                  onClick={() => addFilter(filter.label)}
-                  className="font-mono text-sm"
+                  key={filter.token}
+                  onSelect={() => addFilterToken(filter.token)}
+                  className="font-mono text-xs"
                 >
                   {filter.example}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-          
-          <Button onClick={() => handleSearch(query)} disabled={isSearching}>
-            {isSearching ? "Searching..." : "Search"}
-          </Button>
-        </div>
 
-        {/* Quick filters */}
+          <Button type="submit" disabled={isLoadingResults}>
+            {isLoadingResults ? "Searching…" : "Search"}
+          </Button>
+        </form>
+
+        {/* Accessible quick filter buttons */}
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-xs text-muted-foreground">Quick:</span>
-          {recentSearches.map((search) => (
-            <Badge
-              key={search}
-              variant="secondary"
-              className="cursor-pointer hover:bg-secondary/80 font-mono text-xs"
+          <span className="text-xs text-muted-foreground">Quick filters:</span>
+          {QUICK_OPERATOR_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
               onClick={() => {
-                setQuery(search);
-                handleSearch(search);
+                setQueryInput(chip);
+                handleSubmitSearch(chip);
               }}
+              className="inline-flex items-center rounded-md border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-secondary-foreground hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {search}
-            </Badge>
+              {chip}
+            </button>
           ))}
         </div>
       </div>
 
+      <MailFallbackNoticeBanner />
+
       {/* Results */}
       <ScrollArea className="flex-1">
-        {results.length > 0 ? (
-          <>
-            <div className="px-4 py-2 text-xs text-muted-foreground border-b bg-muted/30">
-              {results.length} results for "{query}"
+        {isLoadingResults ? (
+          <MailFolderLoadingSkeleton label="Searching messages…" />
+        ) : parsedQuery.hasAnyFilter ? (
+          filteredResults.length > 0 ? (
+            <>
+              <div className="px-4 py-2 text-xs text-muted-foreground border-b bg-muted/30">
+                {filteredResults.length} result
+                {filteredResults.length !== 1 ? "s" : ""} for &ldquo;{urlQuery}
+                &rdquo;
+              </div>
+              <MessageList
+                messages={filteredResults}
+                mailboxId={selectedMailboxId}
+                canMutate={false}
+                focusResetKey={`search:${selectedMailboxId}:${urlQuery}`}
+                onSelect={handleSelect}
+              />
+            </>
+          ) : (
+            <div
+              data-testid="mail-search-empty"
+              className="flex flex-col items-center justify-center min-h-[300px] text-center p-8"
+            >
+              <Search
+                className="h-12 w-12 text-muted-foreground/50 mb-4"
+                aria-hidden="true"
+              />
+              <h2 className="text-lg font-medium">No matching messages</h2>
+              <p className="text-muted-foreground text-sm mt-1 max-w-md">
+                No messages in {mailboxAddr} matched &ldquo;{urlQuery}&rdquo;.
+                Try different subject keywords or add{" "}
+                <code className="font-mono bg-muted px-1 rounded">
+                  in:trash
+                </code>{" "}
+                to search Trash.
+              </p>
             </div>
-            <MessageList
-              messages={results}
-              onSelect={handleSelect}
-            />
-          </>
-        ) : query ? (
-          <div className="flex flex-col items-center justify-center h-full text-center p-8">
-            <Search className="h-12 w-12 text-muted-foreground/50 mb-4" />
-            <h3 className="text-lg font-medium">No results found</h3>
-            <p className="text-muted-foreground text-sm mt-1">
-              Try different keywords or search filters
-            </p>
-          </div>
+          )
         ) : (
-          <div className="flex flex-col items-center justify-center h-full text-center p-8">
-            <Search className="h-12 w-12 text-muted-foreground/50 mb-4" />
-            <h3 className="text-lg font-medium">Search your emails</h3>
+          <div className="flex flex-col items-center justify-center min-h-[300px] text-center p-8">
+            <Search
+              className="h-12 w-12 text-muted-foreground/50 mb-4"
+              aria-hidden="true"
+            />
+            <h2 className="text-lg font-medium">Search {mailboxAddr}</h2>
             <p className="text-muted-foreground text-sm mt-1 max-w-md">
-              Use filters like <code className="font-mono bg-muted px-1 rounded">from:</code>,{" "}
-              <code className="font-mono bg-muted px-1 rounded">has:attachment</code>, or{" "}
+              Search message subjects or filter recent mail with{" "}
+              <code className="font-mono bg-muted px-1 rounded">from:</code>,{" "}
+              <code className="font-mono bg-muted px-1 rounded">to:</code>,{" "}
+              <code className="font-mono bg-muted px-1 rounded">
+                has:attachment
+              </code>
+              , or{" "}
               <code className="font-mono bg-muted px-1 rounded">is:unread</code>
+              .
             </p>
           </div>
         )}
@@ -273,15 +369,36 @@ function SearchContent() {
 }
 
 export default function SearchPage() {
+  const { convexEnabled, selectedMailboxId } = useMailWorkspace();
+
+  if (!convexEnabled) {
+    return (
+      <MailUnavailableState
+        title="Live email search is unavailable"
+        testId="mail-search-backend-unavailable"
+      />
+    );
+  }
+
   return (
-    <Suspense
-      fallback={
-        <div className="flex h-full items-center justify-center">
-          <Loader2 className="h-8 w-8 animate-spin text-zinc-500" />
-        </div>
-      }
+    <DashboardErrorBoundary
+      resetKey={`search:${selectedMailboxId ?? ""}`}
+      title="Unable to search messages"
+      fallbackMessage="We could not run your search right now. Please try again."
+      testId="mail-search-error-state"
     >
-      <SearchContent />
-    </Suspense>
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center">
+            <Loader2
+              className="h-8 w-8 animate-spin text-muted-foreground"
+              aria-hidden="true"
+            />
+          </div>
+        }
+      >
+        <SearchLiveInner />
+      </Suspense>
+    </DashboardErrorBoundary>
   );
 }

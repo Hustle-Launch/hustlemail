@@ -1,274 +1,167 @@
 /**
- * Hooks for managing email messages.
- * Provides mock data for demo purposes.
+ * Live Convex hooks for managing email messages and accessible mailboxes.
+ * Zero mock data; all queries are auth-scoped and bounded.
  */
 
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useCallback } from "react";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import {
+  mutationsArchiveMessageRef,
+  mutationsDeleteMessageRef,
+  mutationsMarkAsReadRef,
+  mutationsMarkAsSpamRef,
+  mutationsRestoreMessageRef,
+  mutationsToggleStarRef,
+  mutationsTrashMessageRef,
+  mutationsUnarchiveMessageRef,
+  queriesGetMessageRef,
+  queriesGetUnreadCountsRef,
+  queriesListAccessibleMailboxesRef,
+  queriesListMessagesRef,
+  type MailFolder,
+  type MessageDetailItem,
+  type MessageSummaryItem,
+} from "@/lib/convex-api";
 
-/** Email message type. */
-export interface Message {
-  /** Unique message ID. */
-  _id: string;
-  /** Sender information. */
-  from: { name?: string; address: string };
-  /** Recipients. */
-  to: { name?: string; address: string }[];
-  /** Email subject. */
-  subject: string;
-  /** Preview snippet. */
-  snippet: string;
-  /** Plain text body. */
+export type Message = MessageSummaryItem & {
   bodyText?: string;
-  /** HTML body. */
   bodyHtml?: string;
-  /** Email date timestamp. */
-  date: number;
-  /** When message was received. */
-  receivedAt: number;
-  /** Whether message has been read. */
-  isRead: boolean;
-  /** Whether message is starred. */
-  isStarred: boolean;
-  /** Whether message is archived. */
-  isArchived: boolean;
-  /** Whether message is in trash. */
-  isTrashed: boolean;
-  /** Whether message is spam. */
-  isSpam: boolean;
-  /** Whether message was sent (outbound). */
-  isSent: boolean;
-  /** Message labels. */
-  labels: string[];
-  /** Attachment metadata. */
-  attachments: { filename: string; contentType: string; size: number }[];
-  /** Thread ID for grouping. */
-  threadId?: string;
-}
+};
 
-/** Mock messages for demo purposes. */
-const mockMessages: Message[] = [
-  {
-    _id: "1",
-    from: { name: "GitHub", address: "noreply@github.com" },
-    to: [{ address: "team@hustlemail.dev" }],
-    subject: "[hustlemail/api] Pull request #42: Add spam detection",
-    snippet: "mergify[bot] merged 1 commit into main from feature/spam-detection...",
-    bodyText: "mergify[bot] merged 1 commit into main from feature/spam-detection.\n\nView pull request: https://github.com/hustlemail/api/pull/42",
-    date: Date.now() - 1000 * 60 * 15,
-    receivedAt: Date.now() - 1000 * 60 * 15,
-    isRead: false,
-    isStarred: true,
-    isArchived: false,
-    isTrashed: false,
-    isSpam: false,
-    isSent: false,
-    labels: ["Work"],
-    attachments: [],
-  },
-  {
-    _id: "2",
-    from: { name: "Vercel", address: "notifications@vercel.com" },
-    to: [{ address: "team@hustlemail.dev" }],
-    subject: "Deployment successful: hustlemail-web",
-    snippet: "Your deployment is live at hustlemail.dev. Build time: 23s...",
-    bodyText: "Your deployment is live!\n\nProject: hustlemail-web\nURL: https://hustlemail.dev\nBuild time: 23s\nRegion: iad1",
-    date: Date.now() - 1000 * 60 * 60,
-    receivedAt: Date.now() - 1000 * 60 * 60,
-    isRead: true,
-    isStarred: false,
-    isArchived: false,
-    isTrashed: false,
-    isSpam: false,
-    isSent: false,
-    labels: ["Updates"],
-    attachments: [],
-  },
-  {
-    _id: "3",
-    from: { name: "Linear", address: "notifications@linear.app" },
-    to: [{ address: "team@hustlemail.dev" }],
-    subject: "Issue CM-89: Spam filter improvements",
-    snippet: "The current spam detection is flagging too many legitimate emails...",
-    bodyText: "Issue updated\n\nCM-89: Spam filter improvements\nStatus: In Progress\nAssignee: You\n\nThe current spam detection is flagging too many legitimate emails. We need to tune the AI model thresholds.",
-    date: Date.now() - 1000 * 60 * 60 * 3,
-    receivedAt: Date.now() - 1000 * 60 * 60 * 3,
-    isRead: false,
-    isStarred: false,
-    isArchived: false,
-    isTrashed: false,
-    isSpam: false,
-    isSent: false,
-    labels: ["Work"],
-    attachments: [],
-  },
-  {
-    _id: "4",
-    from: { name: "Stripe", address: "notifications@stripe.com" },
-    to: [{ address: "billing@hustlemail.dev" }],
-    subject: "Payment received: $99.00",
-    snippet: "You received a payment of $99.00 from customer@example.com...",
-    bodyText: "Payment successful!\n\nAmount: $99.00\nCustomer: customer@example.com\nDescription: hustlemail Pro - Monthly\n\nView in dashboard: https://dashboard.stripe.com",
-    date: Date.now() - 1000 * 60 * 60 * 24,
-    receivedAt: Date.now() - 1000 * 60 * 60 * 24,
-    isRead: true,
-    isStarred: true,
-    isArchived: false,
-    isTrashed: false,
-    isSpam: false,
-    isSent: false,
-    labels: [],
-    attachments: [],
-  },
-  {
-    _id: "5",
-    from: { name: "Alex Thompson", address: "alex@example.com" },
-    to: [{ address: "support@hustlemail.dev" }],
-    subject: "Question about DKIM setup",
-    snippet: "Hi, I'm having trouble setting up DKIM for my domain. The DNS records...",
-    bodyText: "Hi,\n\nI'm having trouble setting up DKIM for my domain. The DNS records seem to be correct but the verification is failing.\n\nCan you help?\n\nThanks,\nAlex",
-    date: Date.now() - 1000 * 60 * 60 * 24 * 2,
-    receivedAt: Date.now() - 1000 * 60 * 60 * 24 * 2,
-    isRead: true,
-    isStarred: false,
-    isArchived: false,
-    isTrashed: false,
-    isSpam: false,
-    isSent: false,
-    labels: ["Support"],
-    attachments: [{ filename: "dns-screenshot.png", contentType: "image/png", size: 245000 }],
-  },
-];
-
-/** Folder types for filtering messages. */
-type Folder = "inbox" | "sent" | "starred" | "archive" | "trash" | "spam";
-
-/**
- * Hook for fetching and managing messages in a folder.
- * @param folder - The folder to display messages from.
- * @returns Object with messages array, loading state, and action functions.
- */
-export function useMessages(folder: Folder = "inbox") {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    // Simulate loading
-    setLoading(true);
-    const timer = setTimeout(() => {
-      let filtered = mockMessages;
-      
-      if (folder === "inbox") {
-        filtered = mockMessages.filter(
-          (m) => !m.isArchived && !m.isTrashed && !m.isSpam && !m.isSent
-        );
-      } else if (folder === "sent") {
-        filtered = mockMessages.filter((m) => m.isSent);
-      } else if (folder === "starred") {
-        filtered = mockMessages.filter((m) => m.isStarred);
-      } else if (folder === "archive") {
-        filtered = mockMessages.filter((m) => m.isArchived);
-      } else if (folder === "trash") {
-        filtered = mockMessages.filter((m) => m.isTrashed);
-      } else if (folder === "spam") {
-        filtered = mockMessages.filter((m) => m.isSpam);
-      }
-
-      setMessages(filtered);
-      setLoading(false);
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [folder]);
-
-  /**
-   * Marks a message as read or unread.
-   * @param id - Message ID.
-   * @param isRead - New read state.
-   */
-  const markAsRead = useCallback((id: string, isRead: boolean) => {
-    setMessages((prev) =>
-      prev.map((m) => (m._id === id ? { ...m, isRead } : m))
-    );
-  }, []);
-
-  /**
-   * Toggles the starred state of a message.
-   * @param id - Message ID.
-   */
-  const toggleStar = useCallback((id: string) => {
-    setMessages((prev) =>
-      prev.map((m) => (m._id === id ? { ...m, isStarred: !m.isStarred } : m))
-    );
-  }, []);
-
-  /**
-   * Archives a message.
-   * @param id - Message ID.
-   */
-  const archive = useCallback((id: string) => {
-    setMessages((prev) =>
-      prev.map((m) => (m._id === id ? { ...m, isArchived: true } : m))
-    );
-  }, []);
-
-  /**
-   * Moves a message to trash.
-   * @param id - Message ID.
-   */
-  const trash = useCallback((id: string) => {
-    setMessages((prev) =>
-      prev.map((m) => (m._id === id ? { ...m, isTrashed: true } : m))
-    );
-  }, []);
+export function useAccessibleMailboxes() {
+  const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+  const mailboxes = useQuery(
+    queriesListAccessibleMailboxesRef,
+    isAuthenticated ? {} : "skip"
+  );
 
   return {
-    messages,
-    loading,
-    markAsRead,
-    toggleStar,
-    archive,
-    trash,
+    mailboxes: mailboxes ?? [],
+    loading: isAuthLoading || (isAuthenticated && mailboxes === undefined),
+    isAuthenticated,
   };
 }
 
-/**
- * Hook for fetching a single message by ID.
- * @param id - The message ID to fetch.
- * @returns Object with message data and loading state.
- */
-export function useMessage(id: string) {
-  const [message, setMessage] = useState<Message | null>(null);
-  const [loading, setLoading] = useState(true);
+export function useMessages(
+  mailboxId: string | null | undefined,
+  folder: MailFolder = "inbox",
+  limit = 50
+) {
+  const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+  const messages = useQuery(
+    queriesListMessagesRef,
+    isAuthenticated && mailboxId ? { mailboxId, folder, limit } : "skip"
+  );
 
-  useEffect(() => {
-    setLoading(true);
-    const timer = setTimeout(() => {
-      const found = mockMessages.find((m) => m._id === id);
-      setMessage(found || null);
-      setLoading(false);
-    }, 200);
+  const markAsReadMutation = useMutation(mutationsMarkAsReadRef);
+  const toggleStarMutation = useMutation(mutationsToggleStarRef);
+  const archiveMutation = useMutation(mutationsArchiveMessageRef);
+  const unarchiveMutation = useMutation(mutationsUnarchiveMessageRef);
+  const trashMutation = useMutation(mutationsTrashMessageRef);
+  const restoreMutation = useMutation(mutationsRestoreMessageRef);
+  const deleteMutation = useMutation(mutationsDeleteMessageRef);
+  const markAsSpamMutation = useMutation(mutationsMarkAsSpamRef);
 
-    return () => clearTimeout(timer);
-  }, [id]);
+  const markAsRead = useCallback(
+    async (id: string, isRead: boolean) => {
+      await markAsReadMutation({ messageId: id, isRead });
+    },
+    [markAsReadMutation]
+  );
 
-  return { message, loading };
+  const toggleStar = useCallback(
+    async (id: string) => {
+      await toggleStarMutation({ messageId: id });
+    },
+    [toggleStarMutation]
+  );
+
+  const archive = useCallback(
+    async (id: string) => {
+      await archiveMutation({ messageId: id });
+    },
+    [archiveMutation]
+  );
+
+  const unarchive = useCallback(
+    async (id: string) => {
+      await unarchiveMutation({ messageId: id });
+    },
+    [unarchiveMutation]
+  );
+
+  const trash = useCallback(
+    async (id: string) => {
+      await trashMutation({ messageId: id });
+    },
+    [trashMutation]
+  );
+
+  const restore = useCallback(
+    async (id: string) => {
+      await restoreMutation({ messageId: id });
+    },
+    [restoreMutation]
+  );
+
+  const deletePermanently = useCallback(
+    async (id: string) => {
+      await deleteMutation({ messageId: id });
+    },
+    [deleteMutation]
+  );
+
+  const markAsSpam = useCallback(
+    async (id: string, isSpam: boolean) => {
+      await markAsSpamMutation({ messageId: id, isSpam });
+    },
+    [markAsSpamMutation]
+  );
+
+  return {
+    messages: messages ?? [],
+    loading:
+      isAuthLoading ||
+      (isAuthenticated && Boolean(mailboxId) && messages === undefined),
+    markAsRead,
+    toggleStar,
+    archive,
+    unarchive,
+    trash,
+    restore,
+    deletePermanently,
+    markAsSpam,
+  };
 }
 
-/**
- * Hook for getting the unread message count.
- * @returns The number of unread messages in the inbox.
- */
-export function useUnreadCount() {
-  const [count, setCount] = useState(0);
+export function useMessage(id: string | null | undefined): {
+  message: MessageDetailItem | null | undefined;
+  loading: boolean;
+} {
+  const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
+  const message = useQuery(
+    queriesGetMessageRef,
+    isAuthenticated && id ? { messageId: id } : "skip"
+  );
 
-  useEffect(() => {
-    const unread = mockMessages.filter(
-      (m) => !m.isRead && !m.isArchived && !m.isTrashed && !m.isSpam
-    ).length;
-    setCount(unread);
-  }, []);
+  return {
+    message,
+    loading:
+      isAuthLoading || (isAuthenticated && Boolean(id) && message === undefined),
+  };
+}
 
-  return count;
+export function useUnreadCount(mailboxId: string | null | undefined): {
+  inbox: number;
+  spam: number;
+  capped: boolean;
+} {
+  const { isAuthenticated } = useConvexAuth();
+  const counts = useQuery(
+    queriesGetUnreadCountsRef,
+    isAuthenticated && mailboxId ? { mailboxId } : "skip"
+  );
+  return counts ?? { inbox: 0, spam: 0, capped: false };
 }

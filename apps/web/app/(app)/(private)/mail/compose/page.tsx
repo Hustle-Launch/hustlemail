@@ -1,63 +1,505 @@
 /**
- * Compose page for creating new emails.
+ * Live Compose page wired to auth-scoped Convex mailboxes/messages (`queries:getMessage`,
+ * `mutations:recordSentMessage`) and `POST /api/send`.
+ * - Hydrates live Reply / Reply-All / Forward context with escaped quoting.
+ * - Verifies writable non-alias mailbox access; shows clear read-only / no-mailbox states.
+ * - Sends via `POST /api/send` with server-side `mailboxId` RBAC (never sends `from`/`replyTo`).
+ * - Handles 401/403 (with `/dashboard/billing` upgrade link)/400/413/502/503/5xx cleanly.
+ * - On `/api/send` 200 + `recordSentMessage` failure, freezes the delivered payload into
+ *   a safe Retry-Save recovery flow using a stable idempotency key (zero double-sends).
  * @module app/(private)/mail/compose/page
  */
 
 "use client";
 
-import { Suspense } from "react";
-import { useSearchParams } from "next/navigation";
-import { ComposeEditor } from "@/components/mail/compose-editor";
-import { Loader2 } from "lucide-react";
+import { Suspense, useCallback, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useMutation, useQuery } from "convex/react";
+import { AlertCircle, ArrowLeft, Eye, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  DashboardErrorBoundary,
+  DashboardUnauthenticatedState,
+} from "@/components/dashboard/dashboard-convex-states";
+import {
+  MailFolderLoadingSkeleton,
+  MailNoMailboxesState,
+  MailUnavailableState,
+  useMailWorkspace,
+} from "@/components/mail/mail-workspace-provider";
+import {
+  ComposeEditor,
+  type ComposeErrorBanner,
+  type ComposeSubmitPayload,
+  type DeliveredRecoveryState,
+} from "@/components/mail/compose-editor";
+import {
+  mutationsRecordSentMessageRef,
+  queriesGetMessageRef,
+} from "@/lib/convex-api";
+import { formatConvexError } from "@/lib/domains";
+import {
+  arrayBufferToBase64,
+  buildForwardHtml,
+  buildForwardSubject,
+  buildMailRouteHref,
+  buildQuotedReplyHtml,
+  buildReplyRecipients,
+  buildReplySubject,
+  formatMailSendApiError,
+  getMailboxEmailAddress,
+  sanitizeAttachmentMimeType,
+} from "@/lib/mail";
 
-function ComposeContent() {
+type ComposeMode = "new" | "reply" | "replyAll" | "forward";
+
+interface FrozenSentRecord {
+  mailboxId: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  bodyText: string;
+  bodyHtml: string;
+  inReplyTo?: string;
+  providerMessageId: string;
+  attachments: Array<{ filename: string; contentType: string; size: number }>;
+  errorMessage: string;
+}
+
+function generateAttemptId(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return `attempt-${crypto.randomUUID()}`;
+  }
+  return `attempt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function ComposeLiveInner() {
+  const router = useRouter();
   const searchParams = useSearchParams();
-  const replyToId = searchParams.get("replyTo");
-  const forwardId = searchParams.get("forward");
+  const {
+    isAuthLoading,
+    isAuthenticated,
+    mailboxesLoading,
+    webmailMailboxes,
+    writableMailboxes,
+    selectedMailboxId,
+    onlyAliases,
+  } = useMailWorkspace();
 
-  // In real app, fetch the original message if replying/forwarding
-  const replyTo = replyToId
-    ? {
-        from: { name: "GitHub", address: "noreply@github.com" },
-        subject: "[hustlemail/api] Pull request #42: Add spam detection",
-        body: "mergify[bot] merged 1 commit into main...",
+  const replyToId = searchParams.get("replyTo")?.trim() || null;
+  const replyAllId = searchParams.get("replyAll")?.trim() || null;
+  const forwardId = searchParams.get("forward")?.trim() || null;
+
+  const mode: ComposeMode = replyAllId
+    ? "replyAll"
+    : replyToId
+      ? "reply"
+      : forwardId
+        ? "forward"
+        : "new";
+  const sourceMessageId = replyAllId ?? replyToId ?? forwardId;
+
+  const originalMessage = useQuery(
+    queriesGetMessageRef,
+    isAuthenticated && sourceMessageId
+      ? { messageId: sourceMessageId }
+      : "skip"
+  );
+
+  const recordSentMessage = useMutation(mutationsRecordSentMessageRef);
+
+  const [submitError, setSubmitError] = useState<ComposeErrorBanner | null>(
+    null
+  );
+  const [frozenSent, setFrozenSent] = useState<FrozenSentRecord | null>(null);
+  const [isRetryingSave, setIsRetryingSave] = useState(false);
+  const [resetCounter, setResetCounter] = useState(0);
+  const retryingSaveRef = useRef(false);
+
+  const defaultMailboxId = useMemo(() => {
+    if (
+      originalMessage &&
+      writableMailboxes.some((mb) => mb._id === originalMessage.mailboxId)
+    ) {
+      return originalMessage.mailboxId;
+    }
+    if (
+      selectedMailboxId &&
+      writableMailboxes.some((mb) => mb._id === selectedMailboxId)
+    ) {
+      return selectedMailboxId;
+    }
+    return writableMailboxes[0]?._id ?? "";
+  }, [originalMessage, writableMailboxes, selectedMailboxId]);
+
+  const defaultMailboxAddress = useMemo(() => {
+    const mb = writableMailboxes.find((item) => item._id === defaultMailboxId);
+    return mb ? getMailboxEmailAddress(mb) : null;
+  }, [writableMailboxes, defaultMailboxId]);
+
+  const initialComposeFields = useMemo(() => {
+    if (!originalMessage || mode === "new") {
+      return {
+        modeTitle: "New Message",
+        initialTo: "",
+        initialCc: "",
+        initialSubject: "",
+        initialBodyHtml: "",
+      };
+    }
+
+    if (mode === "forward") {
+      return {
+        modeTitle: "Forward",
+        initialTo: "",
+        initialCc: "",
+        initialSubject: buildForwardSubject(originalMessage.subject),
+        initialBodyHtml: buildForwardHtml(originalMessage),
+      };
+    }
+
+    const recipients = buildReplyRecipients(
+      originalMessage,
+      mode === "replyAll" ? "replyAll" : "reply",
+      defaultMailboxAddress
+    );
+
+    return {
+      modeTitle: mode === "replyAll" ? "Reply All" : "Reply",
+      initialTo: recipients.to.join(", "),
+      initialCc: recipients.cc.join(", "),
+      initialSubject: buildReplySubject(originalMessage.subject),
+      initialBodyHtml: buildQuotedReplyHtml(originalMessage),
+    };
+  }, [originalMessage, mode, defaultMailboxAddress]);
+
+  const handleSend = useCallback(
+    async (data: ComposeSubmitPayload) => {
+      setSubmitError(null);
+      const clientAttemptId = generateAttemptId();
+
+      // Encode attachments safely with chunked base64 (never overflowing stack)
+      const encodedAttachments: Array<{
+        filename: string;
+        content: string;
+        contentType?: string;
+      }> = [];
+      const attachmentMeta: Array<{
+        filename: string;
+        contentType: string;
+        size: number;
+      }> = [];
+
+      for (const file of data.attachments) {
+        const buffer = await file.arrayBuffer();
+        const safeMime = sanitizeAttachmentMimeType(file.type);
+        encodedAttachments.push({
+          filename: file.name.trim(),
+          content: arrayBufferToBase64(buffer),
+          ...(safeMime ? { contentType: safeMime } : {}),
+        });
+        attachmentMeta.push({
+          filename: file.name.trim(),
+          contentType: safeMime ?? "application/octet-stream",
+          size: file.size,
+        });
       }
-    : undefined;
 
-  const handleSend = async (data: {
-    to: string[];
-    cc: string[];
-    bcc: string[];
-    subject: string;
-    body: string;
-    attachments: File[];
-  }) => {
-    // In real app, call Convex mutation to queue outbound email
-    console.log("Sending email:", data);
-    
-    // Simulate API call
-    await new Promise((r) => setTimeout(r, 1000));
-  };
+      let res: Response;
+      try {
+        res = await fetch("/api/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mailboxId: data.mailboxId,
+            to: data.to,
+            cc: data.cc.length > 0 ? data.cc : undefined,
+            bcc: data.bcc.length > 0 ? data.bcc : undefined,
+            subject: data.subject,
+            text: data.bodyText,
+            html: data.bodyHtml,
+            attachments:
+              encodedAttachments.length > 0 ? encodedAttachments : undefined,
+          }),
+        });
+      } catch {
+        setSubmitError({
+          message:
+            "Network error while contacting the outbound email relay. Your draft is intact—please try again.",
+        });
+        return;
+      }
+
+      // Safely parse JSON or non-JSON responses (e.g. Vercel plain-text 413)
+      type SendApiResponseBody = {
+        success?: boolean;
+        id?: string | null;
+        error?: unknown;
+        upgradeUrl?: unknown;
+      };
+      const parsedBody: SendApiResponseBody | null = await (async () => {
+        try {
+          const rawText = await res.text();
+          if (!rawText) return null;
+          return JSON.parse(rawText) as SendApiResponseBody;
+        } catch {
+          return null;
+        }
+      })();
+
+      if (!res.ok) {
+        setSubmitError(formatMailSendApiError(res.status, parsedBody));
+        return;
+      }
+
+      const candidateProviderId =
+        typeof parsedBody?.id === "string" ? parsedBody.id.trim() : "";
+      const rawProviderId = /^[a-zA-Z0-9._:-]{1,128}$/.test(candidateProviderId)
+        ? candidateProviderId
+        : clientAttemptId;
+      const inReplyTo =
+        (mode === "reply" || mode === "replyAll") &&
+        originalMessage &&
+        originalMessage.mailboxId === data.mailboxId
+          ? originalMessage.messageId
+          : undefined;
+
+      // Persist sent message in Convex Sent folder with stable idempotency key
+      try {
+        await recordSentMessage({
+          mailboxId: data.mailboxId,
+          to: data.to,
+          cc: data.cc.length > 0 ? data.cc : undefined,
+          subject: data.subject,
+          bodyText: data.bodyText,
+          bodyHtml: data.bodyHtml,
+          inReplyTo,
+          providerMessageId: rawProviderId,
+          attachments: attachmentMeta.length > 0 ? attachmentMeta : undefined,
+        });
+        router.push(buildMailRouteHref("/mail/sent", data.mailboxId));
+      } catch (err: unknown) {
+        setFrozenSent({
+          mailboxId: data.mailboxId,
+          to: data.to,
+          cc: data.cc,
+          subject: data.subject,
+          bodyText: data.bodyText,
+          bodyHtml: data.bodyHtml,
+          inReplyTo,
+          providerMessageId: rawProviderId,
+          attachments: attachmentMeta,
+          errorMessage: formatConvexError(
+            err,
+            "Temporary backend error while recording Sent message."
+          ),
+        });
+      }
+    },
+    [mode, originalMessage, recordSentMessage, router]
+  );
+
+  const handleRetrySaveToSent = useCallback(async () => {
+    if (!frozenSent || retryingSaveRef.current) return;
+    retryingSaveRef.current = true;
+    setIsRetryingSave(true);
+    try {
+      await recordSentMessage({
+        mailboxId: frozenSent.mailboxId,
+        to: frozenSent.to,
+        cc: frozenSent.cc.length > 0 ? frozenSent.cc : undefined,
+        subject: frozenSent.subject,
+        bodyText: frozenSent.bodyText,
+        bodyHtml: frozenSent.bodyHtml,
+        inReplyTo: frozenSent.inReplyTo,
+        providerMessageId: frozenSent.providerMessageId,
+        attachments:
+          frozenSent.attachments.length > 0
+            ? frozenSent.attachments
+            : undefined,
+      });
+      const targetMailboxId = frozenSent.mailboxId;
+      setFrozenSent(null);
+      router.push(buildMailRouteHref("/mail/sent", targetMailboxId));
+    } catch (err: unknown) {
+      setFrozenSent((prev) =>
+        prev
+          ? {
+              ...prev,
+              errorMessage: formatConvexError(
+                err,
+                "Could not save Sent copy yet. Please retry."
+              ),
+            }
+          : null
+      );
+    } finally {
+      retryingSaveRef.current = false;
+      setIsRetryingSave(false);
+    }
+  }, [frozenSent, recordSentMessage, router]);
+
+  const handleDismissRecovery = useCallback(() => {
+    setFrozenSent(null);
+    setSubmitError(null);
+    setResetCounter((c) => c + 1);
+    router.replace(buildMailRouteHref("/mail/compose", selectedMailboxId));
+  }, [router, selectedMailboxId]);
+
+  const handleDiscard = useCallback(() => {
+    router.push(buildMailRouteHref("/mail/inbox", selectedMailboxId));
+  }, [router, selectedMailboxId]);
+
+  if (
+    isAuthLoading ||
+    mailboxesLoading ||
+    (isAuthenticated && Boolean(sourceMessageId) && originalMessage === undefined)
+  ) {
+    return (
+      <div className="flex flex-col h-full">
+        <div className="px-4 py-3 border-b shrink-0">
+          <h1 className="font-semibold text-base">Compose</h1>
+        </div>
+        <MailFolderLoadingSkeleton label="Loading compose workspace…" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <div className="w-full max-w-lg">
+          <DashboardUnauthenticatedState
+            redirectPath={buildMailRouteHref("/mail/compose", selectedMailboxId)}
+            resourceLabel="compose"
+            testId="mail-compose-unauthenticated"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (webmailMailboxes.length === 0) {
+    return <MailNoMailboxesState onlyAliases={onlyAliases} />;
+  }
+
+  if (writableMailboxes.length === 0) {
+    return (
+      <div
+        data-testid="mail-compose-readonly-state"
+        className="flex h-full flex-col items-center justify-center p-8 text-center"
+      >
+        <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-muted">
+          <Eye className="h-6 w-6 text-muted-foreground" aria-hidden="true" />
+        </div>
+        <h1 className="text-lg font-semibold">Read-only mailbox access</h1>
+        <p className="mt-2 max-w-md text-sm text-muted-foreground">
+          You currently have read-only access to your assigned mailboxes. Ask a
+          domain owner to grant member access, or create your own mailbox to
+          send email.
+        </p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          <Button asChild variant="outline">
+            <Link href={buildMailRouteHref("/mail/inbox", selectedMailboxId)}>
+              <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
+              Back to Inbox
+            </Link>
+          </Button>
+          <Button asChild>
+            <Link href="/dashboard/mailboxes">Manage Mailboxes</Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const missingSourceNotice =
+    Boolean(sourceMessageId) && originalMessage === null;
+
+  const deliveredRecovery: DeliveredRecoveryState | null = frozenSent
+    ? {
+        recipientSummary: frozenSent.to.join(", "),
+        subject: frozenSent.subject,
+        errorMessage: frozenSent.errorMessage,
+      }
+    : null;
 
   return (
-    <ComposeEditor
-      replyTo={replyTo}
-      initialSubject={forwardId ? "Fwd: [hustlemail/api] Pull request #42" : undefined}
-      onSend={handleSend}
-    />
+    <div className="flex flex-col h-full">
+      {missingSourceNotice && (
+        <div
+          role="status"
+          className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/20 px-3.5 py-2.5 text-sm text-amber-700 dark:text-amber-200 shrink-0"
+        >
+          <AlertCircle
+            className="mt-0.5 h-4 w-4 shrink-0"
+            aria-hidden="true"
+          />
+          <span>
+            The original message could not be loaded for quoting. Starting a
+            blank message instead.
+          </span>
+        </div>
+      )}
+
+      <div className="flex-1 min-h-0">
+        <ComposeEditor
+          key={`${mode}:${sourceMessageId ?? "new"}:${resetCounter}`}
+          modeTitle={initialComposeFields.modeTitle}
+          mailboxes={writableMailboxes}
+          initialMailboxId={defaultMailboxId}
+          initialTo={initialComposeFields.initialTo}
+          initialCc={initialComposeFields.initialCc}
+          initialSubject={initialComposeFields.initialSubject}
+          initialBodyHtml={initialComposeFields.initialBodyHtml}
+          submitError={submitError}
+          deliveredRecovery={deliveredRecovery}
+          isRetryingSave={isRetryingSave}
+          onRetrySaveToSent={handleRetrySaveToSent}
+          onDismissRecovery={handleDismissRecovery}
+          onSend={handleSend}
+          onDiscard={handleDiscard}
+        />
+      </div>
+    </div>
   );
 }
 
 export default function ComposePage() {
+  const { convexEnabled, selectedMailboxId } = useMailWorkspace();
+
+  if (!convexEnabled) {
+    return (
+      <MailUnavailableState
+        title="Live email compose is unavailable"
+        testId="mail-compose-backend-unavailable"
+      />
+    );
+  }
+
   return (
-    <Suspense
-      fallback={
-        <div className="flex h-full items-center justify-center">
-          <Loader2 className="h-8 w-8 animate-spin text-zinc-500" />
-        </div>
-      }
+    <DashboardErrorBoundary
+      resetKey={`compose:${selectedMailboxId ?? ""}`}
+      title="Unable to load compose editor"
+      fallbackMessage="We could not prepare the compose workspace right now. Please try again."
+      testId="mail-compose-error-state"
     >
-      <ComposeContent />
-    </Suspense>
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center">
+            <Loader2
+              className="h-8 w-8 animate-spin text-muted-foreground"
+              aria-hidden="true"
+            />
+          </div>
+        }
+      >
+        <ComposeLiveInner />
+      </Suspense>
+    </DashboardErrorBoundary>
   );
 }

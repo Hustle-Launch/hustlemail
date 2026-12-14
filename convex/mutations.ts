@@ -25,6 +25,11 @@ import {
   inviteUserToMailboxHandler,
   revokeDomainUserAccessHandler,
 } from "./lib/invitations";
+import {
+  recordSentMessageHandler,
+  restoreMessageHandler,
+  unarchiveMessageHandler,
+} from "./lib/messages";
 
 export const createDomain = mutation({
   args: {
@@ -83,7 +88,11 @@ export const markAsRead = mutation({
     isRead: v.boolean(),
   },
   handler: async (ctx, args) => {
-    const { message } = await requireMessageAccess(ctx, args.messageId);
+    const { message } = await requireMessageAccess(
+      ctx,
+      args.messageId,
+      "member"
+    );
     await ctx.db.patch(args.messageId, { isRead: args.isRead });
     await applyMessageCounterDelta(ctx, message, {
       ...message,
@@ -115,6 +124,13 @@ export const archiveMessage = mutation({
   },
 });
 
+export const unarchiveMessage = mutation({
+  args: { messageId: v.id("messages") },
+  handler: async (ctx, args) => {
+    return await unarchiveMessageHandler(ctx, args);
+  },
+});
+
 export const trashMessage = mutation({
   args: { messageId: v.id("messages") },
   handler: async (ctx, args) => {
@@ -125,6 +141,38 @@ export const trashMessage = mutation({
       isTrashed: true,
     });
     return { success: true };
+  },
+});
+
+export const restoreMessage = mutation({
+  args: { messageId: v.id("messages") },
+  handler: async (ctx, args) => {
+    return await restoreMessageHandler(ctx, args);
+  },
+});
+
+export const recordSentMessage = mutation({
+  args: {
+    mailboxId: v.id("mailboxes"),
+    to: v.array(v.string()),
+    cc: v.optional(v.array(v.string())),
+    subject: v.string(),
+    bodyText: v.optional(v.string()),
+    bodyHtml: v.optional(v.string()),
+    inReplyTo: v.optional(v.string()),
+    providerMessageId: v.string(),
+    attachments: v.optional(
+      v.array(
+        v.object({
+          filename: v.string(),
+          contentType: v.string(),
+          size: v.number(),
+        })
+      )
+    ),
+  },
+  handler: async (ctx, args) => {
+    return await recordSentMessageHandler(ctx, args);
   },
 });
 
