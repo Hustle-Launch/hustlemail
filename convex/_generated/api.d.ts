@@ -39,6 +39,7 @@ import type * as lib_outbound from "../lib/outbound.js";
 import type * as lib_outbound_worker from "../lib/outbound_worker.js";
 import type * as lib_pro_gate from "../lib/pro_gate.js";
 import type * as lib_queries from "../lib/queries.js";
+import type * as lib_resend_domains from "../lib/resend_domains.js";
 import type * as lib_rules from "../lib/rules.js";
 import type * as lib_sent_receipt from "../lib/sent_receipt.js";
 import type * as lib_stats from "../lib/stats.js";
@@ -90,6 +91,7 @@ declare const fullApi: ApiFromModules<{
   "lib/outbound_worker": typeof lib_outbound_worker;
   "lib/pro_gate": typeof lib_pro_gate;
   "lib/queries": typeof lib_queries;
+  "lib/resend_domains": typeof lib_resend_domains;
   "lib/rules": typeof lib_rules;
   "lib/sent_receipt": typeof lib_sent_receipt;
   "lib/stats": typeof lib_stats;

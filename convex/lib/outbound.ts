@@ -35,7 +35,7 @@ import {
   deleteStorageBlobIfUnreferenced,
 } from "./attachments";
 import { findSuppressedRecipientsForDomain } from "./delivery";
-import { isDomainSendReady } from "./dkim_shared";
+import { isDomainResendVerified, isDomainSendReady } from "./dkim_shared";
 import {
   MAX_ACTIVE_OUTBOUND_PER_MAILBOX,
   MAX_DRAFT_COMPOSE_KEY_CHARS,
@@ -81,6 +81,130 @@ const MAX_FROM_ADDRESS_CHARS = 320;
 
 export function isValidOutboundIdempotencyKey(raw: string): boolean {
   return typeof raw === "string" && IDEMPOTENCY_KEY_RE.test(raw.trim());
+}
+
+const STRICT_FROM_FORBIDDEN_CHAR_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const DISPLAY_NAME_RFC5322_SPECIALS_RE = /[@,;:"\\()[\]<>]/;
+
+/**
+ * Strictly parses a `fromAddress` into a validated lowercase email address.
+ * Accepts ONLY:
+ * - bare email (`user@domain.com`), OR
+ * - safe display name (no RFC 5322 address/header specials, single space before `<`)
+ *   followed by exact `<user@domain.com>` with zero whitespace inside angle brackets,
+ *   zero ASCII/C1 control chars, and zero Unicode line separators.
+ * Returns `null` on any malformed or ambiguous input (fail closed).
+ */
+export function parseStrictOutboundFromEmail(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_FROM_ADDRESS_CHARS ||
+    STRICT_FROM_FORBIDDEN_CHAR_RE.test(trimmed)
+  ) {
+    return null;
+  }
+
+  let candidate = trimmed;
+  if (trimmed.includes("<") || trimmed.includes(">")) {
+    const openIdx = trimmed.indexOf("<");
+    const closeIdx = trimmed.indexOf(">");
+    if (
+      openIdx <= 0 ||
+      closeIdx !== trimmed.length - 1 ||
+      openIdx !== trimmed.lastIndexOf("<") ||
+      closeIdx !== trimmed.lastIndexOf(">") ||
+      closeIdx <= openIdx + 1 ||
+      trimmed[openIdx - 1] !== " "
+    ) {
+      return null;
+    }
+    const displayName = trimmed.slice(0, openIdx - 1).trim();
+    if (!displayName || DISPLAY_NAME_RFC5322_SPECIALS_RE.test(displayName)) {
+      return null;
+    }
+    candidate = trimmed.slice(openIdx + 1, closeIdx);
+    if (/\s/.test(candidate)) {
+      return null;
+    }
+  }
+
+  const normalized = candidate.toLowerCase();
+  if (normalized.indexOf("@") !== normalized.lastIndexOf("@")) {
+    return null;
+  }
+  if (!isValidEmailAddress(normalized)) {
+    return null;
+  }
+  return normalized;
+}
+
+/**
+ * Read-only sender-domain status allowlist for outbound sending:
+ * Allows ONLY:
+ * 1. Exact platform fallback `HustleMail <noreply@${platformSenderDomain}>`, OR
+ * 2. Exact bare mailbox address `${mailbox.name}@${domain.name}` IFF `isDomainResendVerified(domain)` is `true`.
+ * Fails closed on any unverified custom domain, mismatched address, display-name custom sender, or malformed header.
+ */
+export function getPlatformFallbackFromAddress(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const platformDomain = (
+    env.HUSTLEMAIL_DOMAIN?.trim() ||
+    env.hustlemail_DOMAIN?.trim() ||
+    "mail.hustlelaunch.com"
+  ).toLowerCase();
+  return `HustleMail <noreply@${platformDomain}>`;
+}
+
+export function checkOutboundFromAddressAllowed(params: {
+  fromAddress: string;
+  mailboxName: string;
+  domain: Pick<Doc<"domains">, "name" | "resendDomainId" | "resendStatus"> & {
+    status?: Doc<"domains">["status"];
+  };
+  env?: Record<string, string | undefined>;
+}): { ok: true; isCustomDomain: boolean } | { ok: false; reason: "invalid_from" | "resend_unverified" } {
+  const trimmed = typeof params.fromAddress === "string" ? params.fromAddress.trim() : "";
+  const parsedEmail = parseStrictOutboundFromEmail(trimmed);
+  if (!parsedEmail) {
+    return { ok: false, reason: "invalid_from" };
+  }
+
+  const expectedFallback = getPlatformFallbackFromAddress(params.env);
+  if (
+    trimmed.startsWith("HustleMail <") &&
+    trimmed.toLowerCase() === expectedFallback.toLowerCase()
+  ) {
+    return { ok: true, isCustomDomain: false };
+  }
+
+  const expectedMailboxEmail = `${params.mailboxName.trim().toLowerCase()}@${params.domain.name.trim().toLowerCase()}`;
+  // Custom-domain sends must use the exact bare mailbox address (never display-name angle syntax)
+  if (trimmed.toLowerCase() === expectedMailboxEmail) {
+    if (!isDomainResendVerified(params.domain)) {
+      return { ok: false, reason: "resend_unverified" };
+    }
+    return { ok: true, isCustomDomain: true };
+  }
+
+  if (parsedEmail === expectedMailboxEmail) {
+    return { ok: false, reason: "invalid_from" };
+  }
+
+  const atIdx = parsedEmail.lastIndexOf("@");
+  const fromDomain = atIdx >= 0 ? parsedEmail.slice(atIdx + 1) : "";
+  if (fromDomain === params.domain.name.trim().toLowerCase()) {
+    return {
+      ok: false,
+      reason: isDomainResendVerified(params.domain)
+        ? "invalid_from"
+        : "resend_unverified",
+    };
+  }
+
+  return { ok: false, reason: "invalid_from" };
 }
 
 /**
@@ -376,6 +500,19 @@ export async function enqueueOutboundHandler(
     cleanFromAddress.length > MAX_FROM_ADDRESS_CHARS ||
     CONTROL_CHAR_RE.test(cleanFromAddress)
   ) {
+    throw new Error("Invalid sender address");
+  }
+  const fromCheck = checkOutboundFromAddressAllowed({
+    fromAddress: cleanFromAddress,
+    mailboxName: mailbox.name,
+    domain,
+  });
+  if (!fromCheck.ok) {
+    if (fromCheck.reason === "resend_unverified") {
+      throw new Error(
+        "Domain must be verified in Resend before sending from this custom domain"
+      );
+    }
     throw new Error("Invalid sender address");
   }
 
@@ -901,6 +1038,8 @@ export async function getOutboundRetryStateHandler(
     | "cooldown"
     | "domain_inactive"
     | "dkim_unverified"
+    | "resend_unverified"
+    | "invalid_from"
     | "suppressed";
   suppressedRecipients?: string[];
 }> {
@@ -964,6 +1103,22 @@ export async function getOutboundRetryStateHandler(
   }
   if (!isDomainSendReady(access.domain)) {
     return { allowed: false, reason: "dkim_unverified" };
+  }
+  const effectiveRetryFrom =
+    item.fromAddress || getPlatformFallbackFromAddress();
+  const retryFromCheck = checkOutboundFromAddressAllowed({
+    fromAddress: effectiveRetryFrom,
+    mailboxName: access.mailbox.name,
+    domain: access.domain,
+  });
+  if (!retryFromCheck.ok) {
+    return {
+      allowed: false,
+      reason:
+        retryFromCheck.reason === "resend_unverified"
+          ? "resend_unverified"
+          : "invalid_from",
+    };
   }
 
   const allRecipients = Array.from(
@@ -1080,6 +1235,20 @@ export async function retryFailedOutboundHandler(
   if (!isDomainSendReady(access.domain)) {
     throw new Error(
       "Domain DKIM DNS record must be verified before sending email"
+    );
+  }
+  const effectiveManualRetryFrom =
+    item.fromAddress || getPlatformFallbackFromAddress();
+  const manualRetryFromCheck = checkOutboundFromAddressAllowed({
+    fromAddress: effectiveManualRetryFrom,
+    mailboxName: access.mailbox.name,
+    domain: access.domain,
+  });
+  if (!manualRetryFromCheck.ok) {
+    throw new Error(
+      manualRetryFromCheck.reason === "resend_unverified"
+        ? "Domain must be verified in Resend before retrying this message"
+        : "Invalid sender address for this mailbox"
     );
   }
 
@@ -1358,6 +1527,23 @@ export async function claimOutboundAttemptHandler(
       "Sender domain must remain active and DKIM-verified to send email."
     );
   }
+  const effectiveClaimFrom =
+    item.fromAddress || getPlatformFallbackFromAddress();
+  const claimFromCheck = checkOutboundFromAddressAllowed({
+    fromAddress: effectiveClaimFrom,
+    mailboxName: mailbox.name,
+    domain,
+  });
+  if (!claimFromCheck.ok) {
+    return await failTerminally(
+      claimFromCheck.reason === "resend_unverified"
+        ? "domain_not_send_ready"
+        : "invalid_sender_address",
+      claimFromCheck.reason === "resend_unverified"
+        ? "Sender domain must remain verified in Resend to send directly from this custom domain."
+        : "Queued sender address is invalid for this mailbox."
+    );
+  }
 
   let actorClerkId = item.createdByClerkId;
   if (!actorClerkId && item.userId) {
@@ -1402,8 +1588,7 @@ export async function claimOutboundAttemptHandler(
   const nextAttempts = currentAttempts + 1;
   const nextTotal = (item.totalAttempts ?? currentAttempts) + 1;
   const idempotencyKey = item.idempotencyKey ?? String(item._id);
-  const fromAddress =
-    item.fromAddress || "HustleMail <noreply@mail.hustlelaunch.com>";
+  const fromAddress = effectiveClaimFrom;
   const replyToAddress =
     item.replyToAddress || `${mailbox.name}@${domain.name}`;
 

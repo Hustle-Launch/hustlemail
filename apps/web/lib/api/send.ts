@@ -895,11 +895,18 @@ export async function handleSendPost(
     );
   }
 
-  const senderDomain =
+  const senderDomain = (
     env.HUSTLEMAIL_DOMAIN?.trim() ||
     env.hustlemail_DOMAIN?.trim() ||
-    "mail.hustlelaunch.com";
-  const fromAddress = `HustleMail <noreply@${senderDomain}>`;
+    "mail.hustlelaunch.com"
+  ).toLowerCase();
+  // Never send directly from an unverified custom domain: use the custom mailbox address ONLY
+  // when BOTH local DNS/DKIM (`authz.allowed && authz.dkimVerified`) AND Resend (`authz.resendVerified`)
+  // are verified; otherwise preserve the existing platform fallback sender.
+  const fromAddress =
+    authz.resendVerified === true
+      ? authz.address
+      : `HustleMail <noreply@${senderDomain}>`;
 
   // 6b. Queued delivery mode: mint short-lived (5m) server-to-server HMAC enqueue token
   //     and atomically enqueue into Convex outboundQueue (returns 202; NEVER exposes token).
@@ -1036,6 +1043,19 @@ export async function handleSendPost(
               "One or more uploaded attachments are missing or expired. Please re-attach and try again.",
           },
           { status: 404, headers: PRIVATE_HEADERS }
+        );
+      }
+      if (
+        /Domain must be verified in Resend|domain_not_send_ready|Domain DKIM DNS record must be verified|Domain must be active and verified/i.test(
+          rawMsg
+        )
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Verify your custom domain DNS and Resend records before sending directly from this domain.",
+          },
+          { status: 403, headers: PRIVATE_HEADERS }
         );
       }
       if (/Queue service unavailable/i.test(rawMsg)) {

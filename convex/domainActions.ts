@@ -24,6 +24,8 @@ import {
   isDomainSendReady,
   isValidDkimPublicKey,
   isValidDkimSelector,
+  type ResendDnsRecord,
+  type ResendDomainStatus,
 } from "./lib/dkim_shared";
 import {
   DomainVerificationResult,
@@ -31,6 +33,11 @@ import {
   verifyDkimSelectorOnly,
   verifyOwnedDomainActionHandler,
 } from "./lib/dns_verify";
+import {
+  resolveProGateSecret,
+  verifyProGateToken,
+} from "./lib/pro_gate";
+import { createOrLookupResendDomain } from "./lib/resend_domains";
 
 const DNS_PER_QUERY_TIMEOUT_MS = 3000;
 const DNS_OVERALL_TIMEOUT_MS = 5000;
@@ -87,7 +94,148 @@ export const verify = action({
       },
       createResolver: createBoundedResolver,
       timeoutMs: DNS_OVERALL_TIMEOUT_MS,
+      resendApiKey: process.env.RESEND_API_KEY,
+      resendEnv: process.env,
     });
+  },
+});
+
+export interface SyncResendDomainResult {
+  resendDomainId: string;
+  resendStatus: ResendDomainStatus;
+  resendRawStatus: string;
+  resendRegion?: string;
+  resendReturnPath?: string;
+  resendRecords: ResendDnsRecord[];
+  resendSyncedAt: number;
+  resendNextCheckAt?: number;
+  source: "get" | "created" | "lookup";
+}
+
+/**
+ * Pro-gated (`proGateToken` minted server-to-server by `POST /api/domains/resend`),
+ * owner-authenticated Resend domain sync: creates or looks up the custom sending domain
+ * in Resend, stores `resendDomainId` + exact sanitized DNS records, and arms bounded
+ * scheduled verification when pending. Never returns or logs `RESEND_API_KEY`.
+ */
+export const syncResendDomain = action({
+  args: {
+    id: v.id("domains"),
+    proGateToken: v.string(),
+  },
+  handler: async (ctx, args): Promise<SyncResendDomainResult> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      throw new Error("Unauthorized: Must be logged in");
+    }
+
+    const secret = resolveProGateSecret(process.env);
+    const gateCheck = await verifyProGateToken({
+      secret,
+      token: args.proGateToken,
+      payload: {
+        userId: identity.subject,
+        mailboxId: `domain:${String(args.id)}`,
+        action: "domains:resendSync",
+        targetId: String(args.id),
+      },
+    });
+    if (!gateCheck.ok) {
+      throw new Error(`Unauthorized: ${gateCheck.reason}`);
+    }
+
+    const claimed = await ctx.runMutation(internal.domains.claimResendSync, {
+      domainId: args.id,
+      ownerClerkId: identity.subject,
+      ...(typeof identity.email === "string" && identity.emailVerified !== false
+        ? { ownerEmail: identity.email }
+        : {}),
+      ...(typeof identity.name === "string" ? { ownerName: identity.name } : {}),
+    });
+
+    let activeLockId: string | null = claimed.lockId;
+    try {
+      const apiRes = await createOrLookupResendDomain({
+        apiKey: process.env.RESEND_API_KEY,
+        domainName: claimed.domainName,
+        existingResendDomainId: claimed.existingResendDomainId,
+        isLocallySendReady: claimed.isLocallySendReady,
+        env: process.env,
+      });
+
+      if (!apiRes.ok) {
+        await ctx.runMutation(internal.domains.releaseResendLock, {
+          domainId: claimed.domainId,
+          lockId: claimed.lockId,
+          errorMessage: apiRes.safeMessage,
+          ...(apiRes.code === "rate_limited" && apiRes.retryAfterMs !== undefined
+            ? { restoreNextCheckAt: Date.now() + apiRes.retryAfterMs }
+            : {}),
+        });
+        activeLockId = null;
+        const retrySuffix =
+          apiRes.code === "rate_limited" && apiRes.retryAfterMs !== undefined
+            ? ` (retry_after_ms:${apiRes.retryAfterMs})`
+            : "";
+        throw new Error(
+          `Resend sync error [${apiRes.code}]: ${apiRes.safeMessage}${retrySuffix}`
+        );
+      }
+
+      const persisted = await ctx.runMutation(
+        internal.domains.applyResendSyncResult,
+        {
+          domainId: claimed.domainId,
+          lockId: claimed.lockId,
+          resendDomainId: apiRes.domain.id,
+          status: apiRes.domain.status,
+          rawStatus: apiRes.domain.rawStatus,
+          ...(apiRes.domain.region ? { region: apiRes.domain.region } : {}),
+          ...(apiRes.domain.returnPath
+            ? { returnPath: apiRes.domain.returnPath }
+            : {}),
+          records: apiRes.domain.records,
+        }
+      );
+      activeLockId = null;
+
+      if (!persisted.applied) {
+        throw new Error(
+          persisted.errorMessage ??
+            "Resend sync or verification is already in progress for this domain"
+        );
+      }
+
+      return {
+        resendDomainId: persisted.resendDomainId,
+        resendStatus: persisted.resendStatus,
+        resendRawStatus: persisted.resendRawStatus,
+        ...(persisted.resendRegion
+          ? { resendRegion: persisted.resendRegion }
+          : {}),
+        ...(persisted.resendReturnPath
+          ? { resendReturnPath: persisted.resendReturnPath }
+          : {}),
+        resendRecords: persisted.resendRecords,
+        resendSyncedAt: persisted.resendSyncedAt,
+        ...(persisted.resendNextCheckAt !== undefined
+          ? { resendNextCheckAt: persisted.resendNextCheckAt }
+          : {}),
+        source: apiRes.source,
+      };
+    } catch (err) {
+      if (activeLockId) {
+        try {
+          await ctx.runMutation(internal.domains.releaseResendLock, {
+            domainId: claimed.domainId,
+            lockId: activeLockId,
+          });
+        } catch {
+          // ignore secondary release errors; 5m lease auto-expires
+        }
+      }
+      throw err;
+    }
   },
 });
 
@@ -323,6 +471,9 @@ export const runScheduledVerificationBatch = internalAction({
     verified: number;
     failed: number;
     rescheduled: number;
+    resendChecked: number;
+    resendVerified: number;
+    resendFailed: number;
     errors: number;
   }> => {
     return await runScheduledVerificationBatchHandler({
@@ -337,7 +488,16 @@ export const runScheduledVerificationBatch = internalAction({
       releaseLock: async (args) => {
         await ctx.runMutation(internal.domains.releaseVerificationLock, args);
       },
+      claimResendVerification: (args) =>
+        ctx.runMutation(internal.domains.claimResendVerification, args),
+      applyResendResult: (args) =>
+        ctx.runMutation(internal.domains.applyResendVerificationResult, args),
+      releaseResendLock: async (args) => {
+        await ctx.runMutation(internal.domains.releaseResendLock, args);
+      },
       createResolver: createBoundedResolver,
+      resendApiKey: process.env.RESEND_API_KEY,
+      resendEnv: process.env,
       limit: MAX_SCHEDULED_VERIFY_BATCH,
       timeoutMs: DNS_OVERALL_TIMEOUT_MS,
     });

@@ -10,6 +10,8 @@ import type {
   DkimStatus,
   DnsVerificationState,
   DomainStatus,
+  ResendDnsRecord,
+  ResendDomainStatus,
 } from "@/lib/domains";
 import type { LabelColor, RuleMatchMode } from "@/lib/labels";
 
@@ -42,6 +44,18 @@ export interface SafeDomainRecord {
   dnsLastChecks?: DomainVerificationCheck[];
   spfRecord: string;
   dmarcRecord: string;
+  resendDomainId?: string;
+  resendRegion?: string;
+  resendStatus?: ResendDomainStatus;
+  resendRawStatus?: string;
+  resendReturnPath?: string;
+  resendRecords?: ResendDnsRecord[];
+  resendSyncedAt?: number;
+  resendLastVerifiedAt?: number;
+  resendVerifyAttempts?: number;
+  resendNextCheckAt?: number;
+  resendLastSyncAttemptAt?: number;
+  resendLastError?: string;
   config: {
     spamThreshold: number;
     largeFileStrategy: "store" | "bounce" | "byo";
@@ -66,6 +80,17 @@ export type MemberSafeDomainRecord = Omit<
   | "lastManualVerifyAt"
   | "dnsLastError"
   | "dnsLastChecks"
+  | "resendDomainId"
+  | "resendRegion"
+  | "resendRawStatus"
+  | "resendReturnPath"
+  | "resendRecords"
+  | "resendSyncedAt"
+  | "resendLastVerifiedAt"
+  | "resendVerifyAttempts"
+  | "resendNextCheckAt"
+  | "resendLastSyncAttemptAt"
+  | "resendLastError"
 >;
 
 export interface AccessibleMailboxItem extends MailboxSummary {
@@ -81,6 +106,7 @@ export interface WritableMailboxForSendResult {
   domainId?: string;
   dkimVerified?: boolean;
   dkimSelector?: string;
+  resendVerified?: boolean;
   maxAttachmentSize?: number;
   suppressedRecipients?: string[];
   reason?: "unauthorized" | "alias" | "domain_inactive" | "dkim_unverified";
@@ -327,6 +353,8 @@ export interface OutboundRetryStateResult {
     | "cooldown"
     | "domain_inactive"
     | "dkim_unverified"
+    | "resend_unverified"
+    | "invalid_from"
     | "suppressed";
   suppressedRecipients?: string[];
 }
@@ -423,6 +451,19 @@ export interface DomainDnsRecords {
     value: string;
     description: string;
   };
+  resend?: {
+    domainId: string;
+    region?: string;
+    status: ResendDomainStatus;
+    rawStatus?: string;
+    returnPath?: string;
+    records: ResendDnsRecord[];
+    syncedAt?: number;
+    lastVerifiedAt?: number;
+    verifyAttempts: number;
+    nextCheckAt?: number;
+    lastError?: string;
+  };
 }
 
 export interface MailboxSummary {
@@ -515,6 +556,24 @@ export interface DomainVerificationResponse {
   nextCheckAt?: number;
   checks: DomainVerificationCheck[];
   timestamp: string;
+  resendStatus?: ResendDomainStatus;
+  resendRawStatus?: string;
+  resendRecords?: ResendDnsRecord[];
+  resendVerifyAttempts?: number;
+  resendNextCheckAt?: number;
+  resendLastError?: string;
+}
+
+export interface SyncResendDomainResponse {
+  resendDomainId: string;
+  resendStatus: ResendDomainStatus;
+  resendRawStatus: string;
+  resendRegion?: string;
+  resendReturnPath?: string;
+  resendRecords: ResendDnsRecord[];
+  resendSyncedAt: number;
+  resendNextCheckAt?: number;
+  source: "get" | "created" | "lookup";
 }
 
 export interface PrepareDkimRotationResponse {
@@ -595,6 +654,12 @@ export const domainActionsVerifyRef = makeFunctionReference<
   { id: string },
   DomainVerificationResponse
 >("domainActions:verify");
+
+export const domainActionsSyncResendDomainRef = makeFunctionReference<
+  "action",
+  { id: string; proGateToken: string },
+  SyncResendDomainResponse
+>("domainActions:syncResendDomain");
 
 export const domainActionsRetryKeyGenerationRef = makeFunctionReference<
   "action",

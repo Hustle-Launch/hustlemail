@@ -51,7 +51,9 @@ import {
   formatConvexError,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
+  getResendStatusMeta,
   getWeeklySinceDayUtc,
+  isDomainResendVerified,
   isDomainSendReady,
 } from "@/lib/domains";
 
@@ -320,6 +322,14 @@ function DashboardDomainsLive() {
             const dnsSettingsHref = `/dashboard/settings?domainId=${encodedId}#dns-dkim`;
             const sendReady = isDomainSendReady(domain);
             const displayStatus = getEffectiveDomainStatus(domain);
+            const hasResendSync = Boolean(
+              domain.resendDomainId || domain.resendStatus
+            );
+            const resendVerified = isDomainResendVerified(domain);
+            const resendMeta =
+              hasResendSync && domain.status !== "suspended"
+                ? getResendStatusMeta(domain.resendStatus, domain.resendRawStatus)
+                : null;
             return (
               <div
                 key={domain._id}
@@ -339,6 +349,21 @@ function DashboardDomainsLive() {
                           {domain.name}
                         </h2>
                         <StatusBadge status={displayStatus} />
+                        {resendMeta && (
+                          <span
+                            className={
+                              resendMeta.tone === "emerald"
+                                ? "inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-300"
+                                : resendMeta.tone === "amber"
+                                  ? "inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-200"
+                                  : resendMeta.tone === "red"
+                                    ? "inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2 py-0.5 text-xs font-medium text-red-300"
+                                    : "inline-flex items-center gap-1 rounded-full bg-zinc-800 px-2 py-0.5 text-xs font-medium text-zinc-200"
+                            }
+                          >
+                            {resendMeta.label}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-sm text-zinc-400">
                         Added {formatDate(domain.createdAt)}
@@ -455,9 +480,17 @@ function DashboardDomainsLive() {
                             : "Checking MX, SPF & DKIM records…"}
                         </span>
                       ) : sendReady ? (
-                        <span className="text-sm text-emerald-300">
-                          MX, SPF &amp; DKIM verified
-                        </span>
+                        hasResendSync && !resendVerified ? (
+                          <span className="text-sm text-amber-200">
+                            Core DNS verified · Sending via noreply@mail.hustlelaunch.com until Resend verifies
+                          </span>
+                        ) : (
+                          <span className="text-sm text-emerald-300">
+                            {resendVerified
+                              ? "MX, SPF, DKIM & Resend verified"
+                              : "MX, SPF & DKIM verified"}
+                          </span>
+                        )
                       ) : displayStatus === "failed" ? (
                         <span className="text-sm text-red-300">
                           {domain.status === "active"
@@ -486,7 +519,11 @@ function DashboardDomainsLive() {
                           className="text-sm font-medium text-indigo-300 hover:text-indigo-200 hover:underline"
                         >
                           {sendReady
-                            ? "Manage DNS & DKIM →"
+                            ? hasResendSync && !resendVerified
+                              ? domain.resendStatus === "failed"
+                                ? "Fix Resend DNS →"
+                                : "Manage DNS & Resend →"
+                              : "Manage DNS & DKIM →"
                             : displayStatus === "failed" ||
                                 displayStatus === "dkim_unverified" ||
                                 domain.status === "active"

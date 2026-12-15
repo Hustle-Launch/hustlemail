@@ -226,6 +226,21 @@ export async function handleSendRetryPost(
           },
           { status: 403, headers: PRIVATE_HEADERS }
         );
+      case "resend_unverified":
+        return NextResponse.json(
+          {
+            error:
+              "Verify your custom domain in Resend before retrying this message.",
+          },
+          { status: 403, headers: PRIVATE_HEADERS }
+        );
+      case "invalid_from":
+        return NextResponse.json(
+          {
+            error: "Invalid sender address for this mailbox.",
+          },
+          { status: 403, headers: PRIVATE_HEADERS }
+        );
       case "suppressed":
         return NextResponse.json(
           {
@@ -327,11 +342,12 @@ export async function handleSendRetryPost(
         { status: 429, headers: PRIVATE_HEADERS }
       );
     }
-    if (/Unauthorized/i.test(rawMsg)) {
+    if (/Unauthorized|Domain must be verified in Resend/i.test(rawMsg)) {
       return NextResponse.json(
         {
-          error:
-            "You do not have permission to retry this outbound message.",
+          error: /Domain must be verified in Resend/i.test(rawMsg)
+            ? "Verify your custom domain in Resend before retrying this message."
+            : "You do not have permission to retry this outbound message.",
         },
         { status: 403, headers: PRIVATE_HEADERS }
       );

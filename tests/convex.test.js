@@ -201,10 +201,14 @@ import {
 } from "../convex/lib/auth_config";
 import {
   applyDomainVerificationResultHandler,
+  applyResendSyncResultHandler,
+  applyResendVerificationResultHandler,
   buildDomainDnsRecords,
   cancelDkimRotationHandler,
   claimDomainVerificationHandler,
   claimKeyGenerationHandler,
+  claimResendSyncHandler,
+  claimResendVerificationHandler,
   createDomainHandler,
   getDomainDnsRecordsHandler,
   getDomainForDkimSigningHandler,
@@ -218,6 +222,7 @@ import {
   markKeyGenerationFailedHandler,
   promoteStagedDkimKeyHandler,
   recoverStaleVerifyingDomainHandler,
+  releaseResendLockHandler,
   releaseVerificationLockHandler,
   removeDomainHandler,
   storeGeneratedDkimKeyHandler,
@@ -225,19 +230,33 @@ import {
   updateDomainConfigHandler,
 } from "../convex/lib/domains";
 import {
+  MAX_DAILY_RESEND_SYNCS_PER_OWNER,
   MAX_SCHEDULED_DNS_RETRIES,
+  MAX_SCHEDULED_RESEND_RETRIES,
   evaluateDkimTxtLookup,
   formatDkimTxtValue,
+  formatFullDnsHost,
   formatZoneFileTxtValue,
   getNextDnsRetryDelayMs,
   isDomainDkimVerified,
+  isDomainResendVerified,
   isDomainSendReady,
   isValidDkimFqdn,
   isValidDkimPublicKey,
   parseDkimTxtRecord,
+  sanitizeCopyableDnsField,
   sanitizeDnsText,
   splitDnsTxtChunks,
 } from "../convex/lib/dkim_shared";
+import {
+  createOrLookupResendDomain,
+  isReservedPlatformResendDomain,
+  normalizeResendDomainStatus,
+  parseResendRetryAfterMs,
+  sanitizeResendRecords,
+  verifyAndFetchResendDomain,
+} from "../convex/lib/resend_domains";
+import { checkOutboundFromAddressAllowed } from "../convex/lib/outbound";
 import {
   buildDkimKeyAad,
   canonicalizeBodyRelaxed,
@@ -2848,6 +2867,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
       domainId: "dom_1",
       dkimVerified: true,
       dkimSelector: SHARED_TEST_DKIM_SELECTOR,
+      resendVerified: false,
       maxAttachmentSize: 5 * 1024 * 1024,
       suppressedRecipients: [],
     });
@@ -8599,5 +8619,1424 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(
       ctx.tables.get("messageLabels").filter((r) => r.labelId === "lbl_target" && (r.messageId === "m_1" || r.messageId === "m_2"))
     ).toHaveLength(0);
+  });
+
+  test("Resend Domains REST client: create, registered-already paginated lookup, shared-account takeover guard, platform domain block, verify/get, and error classification", async () => {
+    // 1. Platform domain guard blocks reserved hosts + apex/subdomains BEFORE any fetch
+    let calledOnReserved = false;
+    const neverFetch = async () => {
+      calledOnReserved = true;
+      throw new Error("fetch must not be called for reserved platform domains");
+    };
+    for (const reserved of [
+      "mail.hustlelaunch.com",
+      "hustlelaunch.com",
+      "sub.hustlelaunch.com",
+      "resend.dev",
+      "foo.resend.dev",
+      "custom.platform.io",
+      "platform.io",
+      "sub.platform.io",
+      "extra-reserved.example",
+      "a.extra-reserved.example",
+      // Fail closed on space-before-dot, control chars, zero-width, and Unicode/IDN equivalents
+      "hustlelaunch.com .",
+      "hustlelaunch.com\u0000",
+      "hustlelaunch.com\u200b",
+      "hustlelaunch。com",
+      "ｈｕｓｔｌｅｌａｕｎｃｈ.com",
+    ]) {
+      expect(
+        isReservedPlatformResendDomain(reserved, {
+          HUSTLEMAIL_DOMAIN: "custom.platform.io",
+          RESERVED_PLATFORM_DOMAINS: "*.extra-reserved.example",
+        })
+      ).toBe(true);
+    }
+    expect(isReservedPlatformResendDomain("acme.com")).toBe(false);
+    // 2-label public suffix on HUSTLEMAIL_DOMAIN protects `platform.co.uk` without blocking unrelated `*.co.uk`
+    expect(
+      isReservedPlatformResendDomain("tenant.co.uk", {
+        HUSTLEMAIL_DOMAIN: "mail.platform.co.uk",
+      })
+    ).toBe(false);
+    expect(
+      isReservedPlatformResendDomain("platform.co.uk", {
+        HUSTLEMAIL_DOMAIN: "mail.platform.co.uk",
+      })
+    ).toBe(true);
+
+    const blockedCreate = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "mail.hustlelaunch.com",
+      isLocallySendReady: true,
+      fetchImpl: neverFetch,
+    });
+    expect(blockedCreate.ok).toBe(false);
+    if (!blockedCreate.ok) expect(blockedCreate.code).toBe("reserved_platform_domain");
+    expect(calledOnReserved).toBe(false);
+
+    const blockedVerify = await verifyAndFetchResendDomain({
+      apiKey: "re_test_key",
+      resendDomainId: "re_dom_1",
+      expectedDomainName: "sub.hustlelaunch.com",
+      fetchImpl: neverFetch,
+    });
+    expect(blockedVerify.ok).toBe(false);
+    if (!blockedVerify.ok) expect(blockedVerify.code).toBe("reserved_platform_domain");
+    expect(calledOnReserved).toBe(false);
+
+    // 2. Status normalization is strictly fail-closed (ONLY "verified" -> "verified")
+    expect(normalizeResendDomainStatus("verified")).toEqual({ status: "verified", rawStatus: "verified" });
+    for (const raw of ["not_started", "pending", "partially_verified", "temporary_failure"]) {
+      expect(normalizeResendDomainStatus(raw)).toEqual({ status: "pending", rawStatus: raw });
+    }
+    for (const raw of ["failed", "partially_failed"]) {
+      expect(normalizeResendDomainStatus(raw)).toEqual({ status: "failed", rawStatus: raw });
+    }
+    expect(normalizeResendDomainStatus("unexpected_future_state")).toEqual({ status: "pending", rawStatus: "unknown" });
+
+    // 3. Retry-After parsing (delta seconds + HTTP-date) clamped strictly to [5s, 1h]
+    const baseNow = Date.UTC(2026, 11, 14, 12, 0, 0);
+    expect(parseResendRetryAfterMs("1", baseNow)).toBe(5_000);
+    expect(parseResendRetryAfterMs("120", baseNow)).toBe(120_000);
+    expect(parseResendRetryAfterMs("99999", baseNow)).toBe(3_600_000);
+    expect(parseResendRetryAfterMs(new Date(baseNow + 90_000).toUTCString(), baseNow)).toBe(90_000);
+    expect(parseResendRetryAfterMs("invalid", baseNow)).toBeUndefined();
+
+    // 4. Record sanitization: non-ellipsis drop for oversized, numeric ttl coerced, empty name -> "@", integer priority
+    const sanitizedRecs = sanitizeResendRecords([
+      { record: "DKIM", name: "resend._domainkey.mail", type: "txt", value: "p=MIGfMA0GCSqGSIb3DQEBA", ttl: 3600, status: "pending" },
+      { record: "SPF", name: "send.mail", type: "MX", value: "feedback-smtp.us-east-1.amazonses.com", priority: 10, ttl: "Auto", status: "not_started" },
+      { record: "Receiving", name: "", type: "MX", value: "inbound-smtp.us-east-1.amazonaws.com", priority: "10", ttl: "Auto" },
+      { record: "DKIM", name: "oversized._domainkey", type: "TXT", value: "x".repeat(2500), ttl: "Auto" },
+    ]);
+    expect(sanitizedRecs).toHaveLength(3);
+    expect(sanitizedRecs[0]).toEqual({
+      record: "DKIM",
+      name: "resend._domainkey.mail",
+      type: "TXT",
+      value: "p=MIGfMA0GCSqGSIb3DQEBA",
+      ttl: "3600",
+      status: "pending",
+    });
+    expect(sanitizedRecs[2].name).toBe("@");
+    expect(sanitizedRecs[2].priority).toBe(10);
+    expect(sanitizeCopyableDnsField("abc", 2)).toBeNull();
+    expect(formatFullDnsHost("send.mail", "mail.acme.com", { apexRelative: true })).toBe("send.mail.acme.com");
+    expect(formatFullDnsHost("resend._domainkey.mail", "mail.acme.com", { apexRelative: true })).toBe("resend._domainkey.mail.acme.com");
+    expect(formatFullDnsHost("send.mail", "mail.acme.co.uk", { apexRelative: true })).toBe("send.mail.acme.co.uk");
+    expect(formatFullDnsHost("send", "send.co.uk", { apexRelative: true })).toBe("send.send.co.uk");
+    expect(formatFullDnsHost("app", "app.acme.com")).toBe("app.app.acme.com");
+    expect(formatFullDnsHost("send", "send.acme.com")).toBe("send.send.acme.com");
+    expect(formatFullDnsHost("send.mail.acme.com.", "mail.acme.com")).toBe("send.mail.acme.com");
+
+    // 5. POST /domains happy path on subdomain -> derives formatted returnPath
+    const makeJsonResponse = (status, body, extraHeaders = {}) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json", ...extraHeaders },
+      });
+
+    const createdRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "mail.acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async (url, init) => {
+        expect(url).toBe("https://api.resend.com/domains");
+        expect(init.method).toBe("POST");
+        expect(init.redirect).toBe("error");
+        return makeJsonResponse(201, {
+          id: "dom_re_101",
+          name: "mail.acme.com",
+          status: "not_started",
+          region: "us-east-1",
+          records: [
+            { record: "DKIM", name: "resend._domainkey.mail", type: "TXT", value: "p=KEY123", ttl: "Auto", status: "not_started" },
+            { record: "SPF", name: "send.mail", type: "MX", value: "feedback-smtp.us-east-1.amazonses.com", priority: 10, ttl: "Auto", status: "not_started" },
+            { record: "SPF", name: "send.mail", type: "TXT", value: "v=spf1 include:amazonses.com ~all", ttl: "Auto", status: "not_started" },
+          ],
+        });
+      },
+    });
+    expect(createdRes.ok).toBe(true);
+    if (createdRes.ok) {
+      expect(createdRes.source).toBe("created");
+      expect(createdRes.domain.id).toBe("dom_re_101");
+      expect(createdRes.domain.status).toBe("pending");
+      expect(createdRes.domain.rawStatus).toBe("not_started");
+      expect(createdRes.domain.returnPath).toBe("send.mail.acme.com");
+      expect(createdRes.domain.records).toHaveLength(3);
+    }
+
+    // 6. Real Resend error string "The acme.com domain has been registered already." -> paginated lookup + shared-account takeover guard!
+    const buildDuplicateLookupFetch = (matchedStatus) => async (url, init) => {
+      if (init.method === "POST" && url === "https://api.resend.com/domains") {
+        return makeJsonResponse(403, {
+          name: "validation_error",
+          message: "The acme.com domain has been registered already.",
+        });
+      }
+      if (url === "https://api.resend.com/domains?limit=100") {
+        return makeJsonResponse(200, {
+          data: [{ id: "dom_other_1", name: "other1.com", status: "verified" }],
+          has_more: true,
+        });
+      }
+      if (url === "https://api.resend.com/domains?limit=100&after=dom_other_1") {
+        return makeJsonResponse(200, {
+          data: [{ id: "dom_acme_existing", name: "ACME.COM", status: matchedStatus }],
+          has_more: false,
+        });
+      }
+      if (url === "https://api.resend.com/domains/dom_acme_existing") {
+        return makeJsonResponse(200, {
+          id: "dom_acme_existing",
+          name: "acme.com",
+          status: matchedStatus,
+          region: "us-east-1",
+          records: [
+            { record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=EXISTING", ttl: "Auto", status: matchedStatus },
+          ],
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    // Unverified local domain MUST be refused unconditionally from adopting ANY pre-existing Resend domain
+    // (verified, temporary_failure, partially_failed, or mid-setup pending)!
+    for (const st of ["verified", "partially_verified", "temporary_failure", "partially_failed", "pending"]) {
+      const refusedTakeover = await createOrLookupResendDomain({
+        apiKey: "re_test_key",
+        domainName: "acme.com",
+        isLocallySendReady: false,
+        fetchImpl: buildDuplicateLookupFetch(st),
+      });
+      expect(refusedTakeover.ok).toBe(false);
+      if (!refusedTakeover.ok) expect(refusedTakeover.code).toBe("dns_ownership_required");
+    }
+
+    // Once local per-domain RSA-2048 DKIM/DNS is verified (`isLocallySendReady: true`), lookup adoption succeeds!
+    const allowedAdopt = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: true,
+      fetchImpl: buildDuplicateLookupFetch("verified"),
+    });
+    expect(allowedAdopt.ok).toBe(true);
+    if (allowedAdopt.ok) {
+      expect(allowedAdopt.source).toBe("lookup");
+      expect(allowedAdopt.domain.id).toBe("dom_acme_existing");
+      expect(allowedAdopt.domain.status).toBe("verified");
+    }
+
+    // 7. Restricted API key 403 does NOT trigger lookup; 10-page cap -> lookup_limit_exceeded; exhausted list -> registered_elsewhere
+    let restrictedCalls = 0;
+    const restrictedRes = await createOrLookupResendDomain({
+      apiKey: "re_send_only",
+      domainName: "acme.com",
+      isLocallySendReady: true,
+      fetchImpl: async () => {
+        restrictedCalls += 1;
+        return makeJsonResponse(403, {
+          name: "restricted_api_key",
+          message: "This API key is restricted to only send emails",
+        });
+      },
+    });
+    expect(restrictedCalls).toBe(1);
+    expect(restrictedRes.ok).toBe(false);
+    if (!restrictedRes.ok) expect(restrictedRes.code).toBe("restricted_api_key");
+
+    let pageCount = 0;
+    const capRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "missing.com",
+      isLocallySendReady: false,
+      fetchImpl: async (url, init) => {
+        if (init.method === "POST") {
+          return makeJsonResponse(409, { message: "Domain already exists" });
+        }
+        pageCount += 1;
+        return makeJsonResponse(200, {
+          data: [{ id: `dom_p_${pageCount}`, name: `other${pageCount}.com`, status: "pending" }],
+          has_more: true,
+        });
+      },
+    });
+    expect(pageCount).toBe(10);
+    expect(capRes.ok).toBe(false);
+    if (!capRes.ok) expect(capRes.code).toBe("lookup_limit_exceeded");
+
+    const elsewhereRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "other-team.com",
+      isLocallySendReady: false,
+      fetchImpl: async (_url, init) => {
+        if (init.method === "POST") {
+          return makeJsonResponse(409, { message: "Domain already registered" });
+        }
+        return makeJsonResponse(200, { data: [], has_more: false });
+      },
+    });
+    expect(elsewhereRes.ok).toBe(false);
+    if (!elsewhereRes.ok) expect(elsewhereRes.code).toBe("registered_elsewhere");
+
+    // 7b. Broken pagination (looping cursor with has_more: true) & malformed non-array list payload -> invalid_response (NOT registered_elsewhere)
+    const loopRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "other-team.com",
+      isLocallySendReady: false,
+      fetchImpl: async (_url, init) => {
+        if (init.method === "POST") return makeJsonResponse(409, { message: "Domain already exists" });
+        return makeJsonResponse(200, {
+          data: [{ id: "dom_same_cursor", name: "other.com", status: "pending" }],
+          has_more: true,
+        });
+      },
+    });
+    expect(loopRes.ok).toBe(false);
+    if (!loopRes.ok) expect(loopRes.code).toBe("invalid_response");
+
+    const badListRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "other-team.com",
+      isLocallySendReady: false,
+      fetchImpl: async (_url, init) => {
+        if (init.method === "POST") return makeJsonResponse(409, { message: "Domain already exists" });
+        return makeJsonResponse(200, { data: "not-an-array" });
+      },
+    });
+    expect(badListRes.ok).toBe(false);
+    if (!badListRes.ok) expect(badListRes.code).toBe("invalid_response");
+
+    // 7c. existingResendDomainId refresh (`source: "get"`) + 404 fallthrough to POST /domains re-create!
+    const existingRefresh = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      existingResendDomainId: "dom_existing_1",
+      isLocallySendReady: true,
+      fetchImpl: async (url, init) => {
+        expect(init.method).toBe("GET");
+        expect(url).toBe("https://api.resend.com/domains/dom_existing_1");
+        return makeJsonResponse(200, {
+          id: "dom_existing_1",
+          name: "acme.com",
+          status: "verified",
+          records: [],
+        });
+      },
+    });
+    expect(existingRefresh.ok).toBe(true);
+    if (existingRefresh.ok) {
+      expect(existingRefresh.source).toBe("get");
+      expect(existingRefresh.domain.status).toBe("verified");
+    }
+
+    const existing404Calls = [];
+    const existing404Recreate = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      existingResendDomainId: "dom_deleted_1",
+      isLocallySendReady: true,
+      fetchImpl: async (url, init) => {
+        existing404Calls.push(`${init.method} ${url}`);
+        if (init.method === "GET") {
+          return new Response("Not Found", { status: 404 }); // non-JSON 404 still triggers fallthrough!
+        }
+        return makeJsonResponse(201, {
+          id: "dom_recreated_2",
+          name: "acme.com",
+          status: "not_started",
+          records: [],
+        });
+      },
+    });
+    expect(existing404Calls).toEqual([
+      "GET https://api.resend.com/domains/dom_deleted_1",
+      "POST https://api.resend.com/domains",
+    ]);
+    expect(existing404Recreate.ok).toBe(true);
+    if (existing404Recreate.ok) {
+      expect(existing404Recreate.source).toBe("created");
+      expect(existing404Recreate.domain.id).toBe("dom_recreated_2");
+    }
+
+    // 8. Oversized Content-Length, streaming >256 KiB chunk cap + cancel, non-JSON error status preservation,
+    //    timeout/deadline/network/5xx/401/domain_mismatch, invalid API key (control & non-ASCII), and invalid domain ID
+    for (const badKey of ["re_bad\r\nkey", "re_bad_unicode_\u2603"]) {
+      const badKeyRes = await createOrLookupResendDomain({
+        apiKey: badKey,
+        domainName: "acme.com",
+        isLocallySendReady: false,
+        fetchImpl: neverFetch,
+      });
+      expect(badKeyRes.ok).toBe(false);
+      if (!badKeyRes.ok) expect(badKeyRes.code).toBe("invalid_api_key");
+    }
+
+    const badExistingIdRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      existingResendDomainId: "../bad/id",
+      isLocallySendReady: true,
+      fetchImpl: neverFetch,
+    });
+    expect(badExistingIdRes.ok).toBe(false);
+    if (!badExistingIdRes.ok) expect(badExistingIdRes.code).toBe("invalid_domain_id");
+
+    const badVerifyIdRes = await verifyAndFetchResendDomain({
+      apiKey: "re_test_key",
+      resendDomainId: "bad id!",
+      expectedDomainName: "acme.com",
+      fetchImpl: neverFetch,
+    });
+    expect(badVerifyIdRes.ok).toBe(false);
+    if (!badVerifyIdRes.ok) expect(badVerifyIdRes.code).toBe("invalid_domain_id");
+
+    const oversizedRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () =>
+        new Response("{}", {
+          status: 200,
+          headers: { "content-length": String(500 * 1024) },
+        }),
+    });
+    expect(oversizedRes.ok).toBe(false);
+    if (!oversizedRes.ok) expect(oversizedRes.code).toBe("transient_error");
+
+    // Streaming chunked body >256 KiB cancels reader and aborts cleanly
+    let streamCancelled = false;
+    const chunkedOversizedRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () => {
+        let emitted = 0;
+        const stream = new ReadableStream({
+          pull(controller) {
+            emitted += 1;
+            controller.enqueue(new Uint8Array(64 * 1024).fill(97));
+            if (emitted >= 10) controller.close();
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      },
+    });
+    expect(chunkedOversizedRes.ok).toBe(false);
+    expect(streamCancelled).toBe(true);
+
+    const badJsonRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () => new Response("<html>bad gateway</html>", { status: 200 }),
+    });
+    expect(badJsonRes.ok).toBe(false);
+    if (!badJsonRes.ok) expect(badJsonRes.code).toBe("transient_error");
+
+    // Non-JSON HTML 429 & 401 still preserve status code + Retry-After header!
+    const html429 = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () =>
+        new Response("<html>Too Many Requests</html>", {
+          status: 429,
+          headers: { "retry-after": "25" },
+        }),
+    });
+    expect(html429.ok).toBe(false);
+    if (!html429.ok) {
+      expect(html429.code).toBe("rate_limited");
+      expect(html429.retryAfterMs).toBe(25_000);
+    }
+
+    const html401 = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () => new Response("<html>Unauthorized</html>", { status: 401 }),
+    });
+    expect(html401.ok).toBe(false);
+    if (!html401.ok) {
+      expect(html401.code).toBe("auth_error");
+      expect(html401.retryable).toBe(false);
+    }
+
+    // Timeout (AbortError), exhausted deadline, network error, HTTP 503, and domain_mismatch
+    const abortErrRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () => {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        throw err;
+      },
+    });
+    expect(abortErrRes.ok).toBe(false);
+    if (!abortErrRes.ok) expect(abortErrRes.safeMessage).toContain("timed out");
+
+    const deadlineExhaustedRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      deadlineMs: 0,
+      fetchImpl: neverFetch,
+    });
+    expect(deadlineExhaustedRes.ok).toBe(false);
+    if (!deadlineExhaustedRes.ok) expect(deadlineExhaustedRes.code).toBe("transient_error");
+
+    const netErrRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () => {
+        throw new TypeError("fetch failed");
+      },
+    });
+    expect(netErrRes.ok).toBe(false);
+    if (!netErrRes.ok) expect(netErrRes.code).toBe("transient_error");
+
+    const http503Res = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () => makeJsonResponse(503, { message: "Overloaded" }),
+    });
+    expect(http503Res.ok).toBe(false);
+    if (!http503Res.ok) {
+      expect(http503Res.code).toBe("transient_error");
+      expect(http503Res.retryable).toBe(true);
+    }
+
+    const mismatchRes = await createOrLookupResendDomain({
+      apiKey: "re_test_key",
+      domainName: "acme.com",
+      isLocallySendReady: false,
+      fetchImpl: async () =>
+        makeJsonResponse(201, { id: "dom_wrong", name: "evil.com", status: "verified", records: [] }),
+    });
+    expect(mismatchRes.ok).toBe(false);
+    if (!mismatchRes.ok) expect(mismatchRes.code).toBe("domain_mismatch");
+
+    // 9. verifyAndFetchResendDomain skips POST /verify when already verified, calls POST+GET with optional interRequestDelayMs when pending,
+    //    handles 400/422 fallthrough, 409 (NOT registered_elsewhere), 404 not_found, and 429
+    const callsAlreadyVerified = [];
+    const verifiedCheck = await verifyAndFetchResendDomain({
+      apiKey: "re_test_key",
+      resendDomainId: "dom_re_1",
+      expectedDomainName: "acme.com",
+      currentResendStatus: "verified",
+      fetchImpl: async (url, init) => {
+        callsAlreadyVerified.push(`${init.method} ${url}`);
+        return makeJsonResponse(200, {
+          id: "dom_re_1",
+          name: "acme.com",
+          status: "verified",
+          records: [],
+        });
+      },
+    });
+    expect(callsAlreadyVerified).toEqual(["GET https://api.resend.com/domains/dom_re_1"]);
+    expect(verifiedCheck.ok).toBe(true);
+    if (verifiedCheck.ok) expect(verifiedCheck.verifyTriggered).toBe(false);
+
+    const callsPending = [];
+    const interSleeps = [];
+    const pendingCheck = await verifyAndFetchResendDomain({
+      apiKey: "re_test_key",
+      resendDomainId: "dom_re_1",
+      expectedDomainName: "acme.com",
+      currentResendStatus: "pending",
+      interRequestDelayMs: 600,
+      sleepMs: async (ms) => {
+        interSleeps.push(ms);
+      },
+      fetchImpl: async (url, init) => {
+        callsPending.push(`${init.method} ${url}`);
+        if (init.method === "POST") {
+          return makeJsonResponse(200, { object: "domain", id: "dom_re_1" });
+        }
+        return makeJsonResponse(200, {
+          id: "dom_re_1",
+          name: "acme.com",
+          status: "verified",
+          records: [
+            { record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=OK", ttl: "Auto", status: "verified" },
+          ],
+        });
+      },
+    });
+    expect(callsPending).toEqual([
+      "POST https://api.resend.com/domains/dom_re_1/verify",
+      "GET https://api.resend.com/domains/dom_re_1",
+    ]);
+    expect(interSleeps).toEqual([600]);
+    expect(pendingCheck.ok).toBe(true);
+    if (pendingCheck.ok) {
+      expect(pendingCheck.verifyTriggered).toBe(true);
+      expect(pendingCheck.domain.status).toBe("verified");
+    }
+
+    // POST /verify 422 falls through cleanly to GET /domains/:id
+    const fallthrough422 = await verifyAndFetchResendDomain({
+      apiKey: "re_test_key",
+      resendDomainId: "dom_re_1",
+      expectedDomainName: "acme.com",
+      currentResendStatus: "pending",
+      fetchImpl: async (_url, init) => {
+        if (init.method === "POST") return makeJsonResponse(422, { message: "Already verifying" });
+        return makeJsonResponse(200, { id: "dom_re_1", name: "acme.com", status: "pending", records: [] });
+      },
+    });
+    expect(fallthrough422.ok).toBe(true);
+    if (fallthrough422.ok) expect(fallthrough422.verifyTriggered).toBe(false);
+
+    // POST /verify 409 returns transient_error (NEVER registered_elsewhere!)
+    const verify409 = await verifyAndFetchResendDomain({
+      apiKey: "re_test_key",
+      resendDomainId: "dom_re_1",
+      expectedDomainName: "acme.com",
+      currentResendStatus: "pending",
+      fetchImpl: async () => makeJsonResponse(409, { message: "Verification conflict" }),
+    });
+    expect(verify409.ok).toBe(false);
+    if (!verify409.ok) expect(verify409.code).toBe("transient_error");
+
+    // 404 returns not_found (even on non-JSON body)
+    const verify404 = await verifyAndFetchResendDomain({
+      apiKey: "re_test_key",
+      resendDomainId: "dom_re_gone",
+      expectedDomainName: "acme.com",
+      currentResendStatus: "pending",
+      fetchImpl: async () => new Response("Not Found", { status: 404 }),
+    });
+    expect(verify404.ok).toBe(false);
+    if (!verify404.ok) expect(verify404.code).toBe("not_found");
+
+    const rateLimitedVerify = await verifyAndFetchResendDomain({
+      apiKey: "re_test_key",
+      resendDomainId: "dom_re_1",
+      expectedDomainName: "acme.com",
+      currentResendStatus: "pending",
+      fetchImpl: async () =>
+        makeJsonResponse(429, { message: "Too many requests" }, { "retry-after": "30" }),
+    });
+    expect(rateLimitedVerify.ok).toBe(false);
+    if (!rateLimitedVerify.ok) {
+      expect(rateLimitedVerify.code).toBe("rate_limited");
+      expect(rateLimitedVerify.retryAfterMs).toBe(30_000);
+    }
+  });
+
+  test("Resend domain sync lifecycle: ownership, per-owner cooldown & 20/day cap, cross-tenant collision, unified CAS locking, cron bounds/crash recovery, projections, and send-path allowlist", async () => {
+    const t0 = Date.UTC(2026, 11, 14, 15, 0, 0);
+    const keyA = generateDkimKeyPair(t0);
+    const ctx = createFakeCtx(
+      {
+        domains: [
+          {
+            _id: "dom_a",
+            name: "alpha.example.org",
+            ownerId: "clerk_alice",
+            status: "active",
+            dkimSelector: keyA.selector,
+            dkimPublicKey: keyA.publicKeyBase64,
+            dkimStatus: "verified",
+            dnsVerificationState: "verified",
+            spfRecord: "v=spf1 include:_spf.resend.com ~all",
+            dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@alpha.example.org",
+            config: {
+              spamThreshold: 0.7,
+              largeFileStrategy: "bounce",
+              maxAttachmentSize: 10 * 1024 * 1024,
+            },
+            createdAt: t0 - 10_000,
+            verifiedAt: t0 - 5_000,
+          },
+          {
+            _id: "dom_a2",
+            name: "alpha2.example.org",
+            ownerId: "clerk_alice",
+            status: "pending",
+            dkimSelector: keyA.selector,
+            dkimPublicKey: keyA.publicKeyBase64,
+            dkimStatus: "pending",
+            dnsVerificationState: "pending",
+            spfRecord: "v=spf1 include:_spf.resend.com ~all",
+            dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@alpha2.example.org",
+            config: {
+              spamThreshold: 0.7,
+              largeFileStrategy: "bounce",
+              maxAttachmentSize: 10 * 1024 * 1024,
+            },
+            createdAt: t0 - 10_000,
+          },
+          {
+            _id: "dom_b",
+            name: "beta.example.org",
+            ownerId: "clerk_bob",
+            status: "pending",
+            dkimSelector: keyA.selector,
+            dkimPublicKey: keyA.publicKeyBase64,
+            dkimStatus: "pending",
+            dnsVerificationState: "pending",
+            spfRecord: "v=spf1 include:_spf.resend.com ~all",
+            dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@beta.example.org",
+            config: {
+              spamThreshold: 0.7,
+              largeFileStrategy: "bounce",
+              maxAttachmentSize: 10 * 1024 * 1024,
+            },
+            createdAt: t0 - 10_000,
+          },
+        ],
+        mailboxes: [
+          {
+            _id: "mb_a",
+            domainId: "dom_a",
+            name: "support",
+            type: "shared",
+            createdAt: t0 - 10_000,
+          },
+        ],
+        users: [
+          {
+            _id: "usr_bob",
+            clerkId: "clerk_bob",
+            email: "bob@example.org",
+            name: "Bob",
+            createdAt: t0 - 10_000,
+          },
+        ],
+        mailboxAccess: [
+          {
+            _id: "ma_bob_a",
+            userId: "usr_bob",
+            mailboxId: "mb_a",
+            role: "member",
+            createdAt: t0 - 10_000,
+          },
+        ],
+      },
+      { subject: "clerk_alice" }
+    );
+
+    // 1. Pro-gate cross-runtime parity for new `domains:resendSync` action
+    const gatePayload = {
+      userId: "clerk_alice",
+      mailboxId: "domain:dom_a",
+      action: "domains:resendSync",
+      targetId: "dom_a",
+    };
+    const webTok = await webSignProGateToken({ secret: "re_parity_secret", payload: gatePayload, nowMs: t0 });
+    expect(
+      await verifyProGateToken({ secret: "re_parity_secret", token: webTok, payload: gatePayload, nowMs: t0 + 1000 })
+    ).toEqual({ ok: true });
+    expect(
+      (await verifyProGateToken({
+        secret: "re_parity_secret",
+        token: webTok,
+        payload: { ...gatePayload, targetId: "dom_b" },
+        nowMs: t0 + 1000,
+      })).ok
+    ).toBe(false);
+
+    // 2. Ownership check & per-domain/per-owner cooldown on claimResendSync
+    await expect(
+      claimResendSyncHandler(ctx, { domainId: "dom_a", ownerClerkId: "clerk_bob" }, {}, t0)
+    ).rejects.toThrow(/Unauthorized: Domain not found or access denied/i);
+
+    const claim1 = await claimResendSyncHandler(
+      ctx,
+      { domainId: "dom_a", ownerClerkId: "clerk_alice", ownerEmail: "alice@alpha.example.org" },
+      {},
+      t0
+    );
+    expect(claim1.isLocallySendReady).toBe(true);
+    expect(claim1.lockId).toMatch(/^rl_/);
+
+    // Dual-lock mutual exclusion: manual DNS verify runs local DNS cleanly WITHOUT acquiring Resend lock while sync lock is active
+    const concurrentVerifyClaim = await claimDomainVerificationHandler(
+      ctx,
+      { domainId: "dom_a", mode: "manual", ownerClerkId: "clerk_alice" },
+      t0 + 100
+    );
+    expect(concurrentVerifyClaim.claimed).toBe(true);
+    if (concurrentVerifyClaim.claimed) {
+      expect(concurrentVerifyClaim.resendLockId).toBeUndefined();
+    }
+    await releaseVerificationLockHandler(
+      ctx,
+      { domainId: "dom_a", lockId: concurrentVerifyClaim.lockId },
+      t0 + 200
+    );
+
+    // Apply Resend sync result (pending -> arms scheduled cron)
+    const syncedA = await applyResendSyncResultHandler(
+      ctx,
+      {
+        domainId: "dom_a",
+        lockId: claim1.lockId,
+        resendDomainId: "re_dom_alpha",
+        status: "pending",
+        rawStatus: "not_started",
+        region: "us-east-1",
+        returnPath: "send.alpha.example.org",
+        records: [
+          { record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=ALPHAKEY", ttl: "Auto", status: "not_started" },
+          { record: "SPF", name: "send", type: "MX", value: "feedback-smtp.us-east-1.amazonses.com", priority: 10, ttl: "Auto", status: "not_started" },
+        ],
+      },
+      t0 + 300
+    );
+    expect(syncedA.applied).toBe(true);
+    expect(syncedA.resendStatus).toBe("pending");
+    expect(syncedA.resendNextCheckAt).toBeGreaterThan(t0 + 300);
+
+    // Per-domain AND per-owner cross-domain 10s cooldown enforced (with exact remaining retry_after_ms),
+    // and anchored in dedicated `resendSyncRateLimits` (completely immune to `users` row deletion!).
+    await expect(
+      claimResendSyncHandler(ctx, { domainId: "dom_a", ownerClerkId: "clerk_alice" }, {}, t0 + 5_000)
+    ).rejects.toThrow(/Please wait a few seconds before syncing this domain.*retry_after_ms:5000/i);
+    await expect(
+      claimResendSyncHandler(ctx, { domainId: "dom_a2", ownerClerkId: "clerk_alice" }, {}, t0 + 5_000)
+    ).rejects.toThrow(/Please wait a few seconds before syncing another domain.*retry_after_ms:5000/i);
+
+    // Cross-tenant collision guard: returns non-throwing rejection so unlock + resendLastError commit atomically!
+    const bobClaim = await claimResendSyncHandler(
+      ctx,
+      { domainId: "dom_b", ownerClerkId: "clerk_bob" },
+      {},
+      t0 + 20_000
+    );
+    const collisionRes = await applyResendSyncResultHandler(
+      ctx,
+      {
+        domainId: "dom_b",
+        lockId: bobClaim.lockId,
+        resendDomainId: "re_dom_alpha",
+        status: "verified",
+        rawStatus: "verified",
+        records: [],
+      },
+      t0 + 20_100
+    );
+    expect(collisionRes.applied).toBe(false);
+    expect(collisionRes.rejectedCode).toBe("collision");
+    expect(collisionRes.errorMessage).toContain("already linked to another HustleMail domain");
+    const domBAfterCollision = await ctx.db.get("dom_b");
+    expect(domBAfterCollision.resendVerifyLockId).toBeUndefined();
+    expect(domBAfterCollision.resendLastError).toContain("already linked");
+
+    // Lost-CAS returns applied: false + rejectedCode: "lock_lost"
+    const lostCasRes = await applyResendSyncResultHandler(
+      ctx,
+      {
+        domainId: "dom_b",
+        lockId: "stale_lock_id",
+        resendDomainId: "re_dom_beta",
+        status: "pending",
+        rawStatus: "not_started",
+        records: [],
+      },
+      t0 + 20_200
+    );
+    expect(lostCasRes.applied).toBe(false);
+    expect(lostCasRes.rejectedCode).toBe("lock_lost");
+
+    // Per-owner 20/day rolling UTC cap enforced on internal `resendSyncRateLimits` table (NOT `users`)
+    const aliceLimit = ctx.tables.get("resendSyncRateLimits").find((r) => r.ownerClerkId === "clerk_alice");
+    expect(aliceLimit).toBeDefined();
+    expect(aliceLimit.dailyCount).toBe(1);
+    await ctx.db.patch(aliceLimit._id, {
+      dailyCount: MAX_DAILY_RESEND_SYNCS_PER_OWNER,
+      lastSyncAt: t0 - 60_000,
+    });
+    await expect(
+      claimResendSyncHandler(ctx, { domainId: "dom_a", ownerClerkId: "clerk_alice" }, {}, t0 + 60_000)
+    ).rejects.toThrow(/Daily Resend domain sync limit reached/i);
+
+    // Reset daily cap so subsequent lifecycle tests can re-sync cleanly
+    await ctx.db.patch(aliceLimit._id, { dailyCount: 1, lastSyncAt: t0 - 60_000 });
+
+    // Re-syncing a retry-exhausted domain (`resendStatus: "failed"`, `resendVerifyAttempts: 12`) with the SAME
+    // `resendDomainId` resets `resendVerifyAttempts` to 0 so cron does not immediately terminal-fail!
+    await ctx.db.patch("dom_a", {
+      resendStatus: "failed",
+      resendVerifyAttempts: MAX_SCHEDULED_RESEND_RETRIES,
+      resendNextCheckAt: undefined,
+      resendLastSyncAttemptAt: t0,
+    });
+    const resyncExhaustedClaim = await claimResendSyncHandler(
+      ctx,
+      { domainId: "dom_a", ownerClerkId: "clerk_alice" },
+      {},
+      t0 + 70_000
+    );
+    const resyncExhaustedApplied = await applyResendSyncResultHandler(
+      ctx,
+      {
+        domainId: "dom_a",
+        lockId: resyncExhaustedClaim.lockId,
+        resendDomainId: "re_dom_alpha",
+        status: "pending",
+        rawStatus: "pending",
+        records: [
+          { record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=ALPHAKEY", ttl: "Auto", status: "not_started" },
+          { record: "SPF", name: "send", type: "MX", value: "feedback-smtp.us-east-1.amazonses.com", priority: 10, ttl: "Auto", status: "not_started" },
+        ],
+      },
+      t0 + 70_100
+    );
+    expect(resyncExhaustedApplied.applied).toBe(true);
+    expect((await ctx.db.get("dom_a")).resendVerifyAttempts).toBe(0);
+    expect((await ctx.db.get("dom_a")).resendNextCheckAt).toBeGreaterThan(t0 + 70_100);
+
+    // Re-syncing with a NEW `resendDomainId` (after external 404 delete) resets attempts, lastVerifiedAt, and error
+    await ctx.db.patch("dom_a", {
+      resendVerifyAttempts: 5,
+      resendLastVerifiedAt: t0 - 1000,
+      resendLastError: "Old error",
+      resendLastSyncAttemptAt: t0,
+    });
+    await ctx.db.patch(aliceLimit._id, { lastSyncAt: t0 });
+    const idChangeClaim = await claimResendSyncHandler(
+      ctx,
+      { domainId: "dom_a", ownerClerkId: "clerk_alice" },
+      {},
+      t0 + 85_000
+    );
+    const idChangeApplied = await applyResendSyncResultHandler(
+      ctx,
+      {
+        domainId: "dom_a",
+        lockId: idChangeClaim.lockId,
+        resendDomainId: "re_dom_alpha_v2",
+        status: "pending",
+        rawStatus: "not_started",
+        region: "us-east-1",
+        returnPath: "send.alpha.example.org",
+        records: [
+          { record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=ALPHAKEY", ttl: "Auto", status: "not_started" },
+          { record: "SPF", name: "send", type: "MX", value: "feedback-smtp.us-east-1.amazonses.com", priority: 10, ttl: "Auto", status: "not_started" },
+        ],
+      },
+      t0 + 85_100
+    );
+    expect(idChangeApplied.applied).toBe(true);
+    const afterIdChange = await ctx.db.get("dom_a");
+    expect(afterIdChange.resendDomainId).toBe("re_dom_alpha_v2");
+    expect(afterIdChange.resendVerifyAttempts).toBe(0);
+    expect(afterIdChange.resendLastVerifiedAt).toBeUndefined();
+    expect(afterIdChange.resendLastError).toBeUndefined();
+    // Restore canonical ID for downstream assertions
+    await ctx.db.patch("dom_a", { resendDomainId: "re_dom_alpha" });
+
+    // Field stripping: toSafeDomain strips lock/lease, toSafeMember strips clerkId/sync fields, toMemberSafeDomain strips owner-only Resend metadata
+    const safeDom = toSafeDomain({
+      ...(await ctx.db.get("dom_a")),
+      resendVerifyLockId: "secret_lock",
+      resendVerifyLeaseUntil: t0 + 99999,
+    });
+    expect("resendVerifyLockId" in safeDom).toBe(false);
+    expect("resendVerifyLeaseUntil" in safeDom).toBe(false);
+
+    const safeMem = toSafeMember({
+      ...(await ctx.db.get("usr_bob")),
+      lastResendSyncAt: t0,
+      resendSyncDayKey: "2026-12-14",
+      resendSyncDailyCount: 5,
+    });
+    expect("clerkId" in safeMem).toBe(false);
+    expect("lastResendSyncAt" in safeMem).toBe(false);
+    expect("resendSyncDayKey" in safeMem).toBe(false);
+    expect("resendSyncDailyCount" in safeMem).toBe(false);
+
+    const bobMailboxes = await listMailboxesHandler(
+      createFakeCtx(Object.fromEntries(ctx.tables), { subject: "clerk_bob" }),
+      {}
+    );
+    expect(bobMailboxes).toHaveLength(1);
+    expect(bobMailboxes[0].domain.resendStatus).toBe("pending");
+    expect("resendDomainId" in bobMailboxes[0].domain).toBe(false);
+    expect("resendRecords" in bobMailboxes[0].domain).toBe(false);
+    expect("resendLastError" in bobMailboxes[0].domain).toBe(false);
+
+    // buildDomainDnsRecords includes exact Resend section
+    const dnsView = buildDomainDnsRecords(await ctx.db.get("dom_a"));
+    expect(dnsView.resend?.domainId).toBe("re_dom_alpha");
+    expect(dnsView.resend?.records).toHaveLength(2);
+
+    // 3. Scheduled cron: multi-domain 429 short-circuit (2nd domain skips Resend while still completing local DNS!),
+    //    fair-share scheduling preventing DNS-pending starvation of Resend-only domains, and crash recovery!
+    const cronT1 = (await ctx.db.get("dom_a")).resendNextCheckAt;
+    // Arm dom_a2 as BOTH DNS-pending AND Resend-pending due at cronT1 so we prove 2-domain 429 short-circuit!
+    await ctx.db.patch("dom_a2", {
+      dnsVerificationState: "pending",
+      dnsNextCheckAt: cronT1 - 1000,
+      resendDomainId: "re_dom_alpha2",
+      resendStatus: "pending",
+      resendVerifyAttempts: 0,
+      resendNextCheckAt: cronT1 - 1000,
+    });
+    const dueMulti = await listDueVerificationDomainsHandler(ctx, { nowMs: cronT1 });
+    expect(dueMulti.duePendingIds).toEqual(["dom_a2"]);
+    expect(dueMulti.dueResendOnlyIds).toEqual(["dom_a"]);
+
+    const passingResolver = {
+      resolveMx: async (d) => [{ priority: 10, exchange: `mail.${d}.` }],
+      resolveTxt: async (host) => {
+        if (host === "alpha.example.org" || host === "alpha2.example.org") {
+          return [["v=spf1 include:_spf.resend.com ~all"]];
+        }
+        if (host.startsWith(`${keyA.selector}._domainkey.`)) {
+          return [[formatDkimTxtValue(keyA.publicKeyBase64)]];
+        }
+        return [];
+      },
+      resolveCname: async () => [],
+    };
+
+    const resendCalledFor = [];
+    const rateLimitedBatch = await runScheduledVerificationBatchHandler({
+      listDue: (a) => listDueVerificationDomainsHandler(ctx, a),
+      recoverStale: (a) => recoverStaleVerifyingDomainHandler(ctx, a, cronT1),
+      claimVerification: (a) => claimDomainVerificationHandler(ctx, a, cronT1),
+      applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, cronT1 + 50),
+      releaseLock: (a) => releaseVerificationLockHandler(ctx, a, cronT1 + 50),
+      claimResendVerification: (a) => claimResendVerificationHandler(ctx, a, cronT1),
+      applyResendResult: (a) => applyResendVerificationResultHandler(ctx, a, cronT1 + 50),
+      releaseResendLock: (a) => releaseResendLockHandler(ctx, a, cronT1 + 50),
+      createResolver: () => ({ resolver: passingResolver, cleanup: () => {} }),
+      verifyResendDomain: async (p) => {
+        resendCalledFor.push(p.resendDomainId);
+        return {
+          ok: false,
+          code: "rate_limited",
+          retryable: true,
+          retryAfterMs: 180_000,
+          safeMessage: "Resend rate limit reached temporarily.",
+        };
+      },
+      sleepMs: async () => {},
+      nowMs: cronT1,
+    });
+    // dom_a2 hit 429 on Resend -> short-circuited dom_a (only 1 Resend call), while dom_a2's local DNS still activated!
+    expect(resendCalledFor).toEqual(["re_dom_alpha2"]);
+    expect(rateLimitedBatch.checked).toBe(1);
+    expect(rateLimitedBatch.verified).toBe(1);
+    expect(rateLimitedBatch.resendChecked).toBe(1);
+    const after429A2 = await ctx.db.get("dom_a2");
+    expect(after429A2.status).toBe("active");
+    expect(after429A2.resendStatus).toBe("pending");
+    expect(after429A2.resendVerifyAttempts).toBe(0); // 429 did NOT burn retry count!
+    expect(after429A2.resendNextCheckAt).toBe(cronT1 + 50 + 180_000);
+    // Clear dom_a2 Resend pending so next tick cleanly tests dom_a Resend-only verification
+    await ctx.db.patch("dom_a2", { resendStatus: "verified", resendNextCheckAt: undefined });
+
+    // Next cron tick transitions dom_a (Resend-only) -> resendStatus: "verified"
+    const cronT2 = cronT1 + 50 + 180_000;
+    const verifiedBatch = await runScheduledVerificationBatchHandler({
+      listDue: (a) => listDueVerificationDomainsHandler(ctx, a),
+      recoverStale: (a) => recoverStaleVerifyingDomainHandler(ctx, a, cronT2),
+      claimVerification: (a) => claimDomainVerificationHandler(ctx, a, cronT2),
+      applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, cronT2 + 50),
+      releaseLock: (a) => releaseVerificationLockHandler(ctx, a, cronT2 + 50),
+      claimResendVerification: (a) => claimResendVerificationHandler(ctx, a, cronT2),
+      applyResendResult: (a) => applyResendVerificationResultHandler(ctx, a, cronT2 + 50),
+      releaseResendLock: (a) => releaseResendLockHandler(ctx, a, cronT2 + 50),
+      createResolver: () => ({ resolver: passingResolver, cleanup: () => {} }),
+      verifyResendDomain: async () => ({
+        ok: true,
+        verifyTriggered: true,
+        domain: {
+          id: "re_dom_alpha",
+          name: "alpha.example.org",
+          status: "verified",
+          rawStatus: "verified",
+          region: "us-east-1",
+          returnPath: "send.alpha.example.org",
+          records: [
+            { record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=ALPHAKEY", ttl: "Auto", status: "verified" },
+          ],
+        },
+      }),
+      sleepMs: async () => {},
+      nowMs: cronT2,
+    });
+    expect(verifiedBatch.resendVerified).toBe(1);
+    const verifiedDomA = await ctx.db.get("dom_a");
+    expect(isDomainResendVerified(verifiedDomA)).toBe(true);
+    expect(verifiedDomA.resendNextCheckAt).toBeUndefined();
+
+    // Fair-share scheduling check: 10 DNS-pending + 4 Resend-only due -> combined total <= 10 AND Resend-only gets reserved 3 slots (zero starvation!)
+    const fairCtx = createFakeCtx({
+      domains: [
+        ...Array.from({ length: 10 }, (_, i) => ({
+          _id: `fair_dns_${i}`,
+          name: `dns${i}.example.org`,
+          ownerId: "clerk_alice",
+          status: "pending",
+          dkimSelector: keyA.selector,
+          dkimPublicKey: keyA.publicKeyBase64,
+          dkimStatus: "pending",
+          dnsVerificationState: "pending",
+          dnsNextCheckAt: cronT2 - 1000 + i,
+          spfRecord: "v=spf1 ~all",
+          dmarcRecord: "v=DMARC1; p=none",
+          config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+          createdAt: t0,
+        })),
+        ...Array.from({ length: 4 }, (_, i) => ({
+          _id: `fair_re_${i}`,
+          name: `re${i}.example.org`,
+          ownerId: "clerk_alice",
+          status: "active",
+          dkimSelector: keyA.selector,
+          dkimPublicKey: keyA.publicKeyBase64,
+          dkimStatus: "verified",
+          dnsVerificationState: "verified",
+          resendDomainId: `re_fair_${i}`,
+          resendStatus: "pending",
+          resendNextCheckAt: cronT2 - 1000 + i,
+          spfRecord: "v=spf1 ~all",
+          dmarcRecord: "v=DMARC1; p=none",
+          config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 1024 },
+          createdAt: t0,
+        })),
+      ],
+    });
+    const fairDue = await listDueVerificationDomainsHandler(fairCtx, { nowMs: cronT2, limit: 10 });
+    expect(fairDue.duePendingIds.length).toBe(7);
+    expect(fairDue.dueResendOnlyIds.length).toBe(3);
+    expect(fairDue.duePendingIds.length + fairDue.dueResendOnlyIds.length).toBe(10);
+    // When RESEND_API_KEY is unset (`includeResendOnly: false`), all 10 slots go to DNS-pending (zero waste)
+    const noResendDue = await listDueVerificationDomainsHandler(fairCtx, {
+      nowMs: cronT2,
+      limit: 10,
+      includeResendOnly: false,
+    });
+    expect(noResendDue.duePendingIds.length).toBe(10);
+    expect(noResendDue.dueResendOnlyIds.length).toBe(0);
+
+    // Stale verifying domain recovery cleans matching Resend lock and terminalizes with resendLastError at attempt 12
+    await ctx.db.patch("dom_a2", {
+      status: "pending",
+      dkimStatus: "pending",
+      dnsVerificationState: "verifying",
+      dnsVerifyPreviousState: "pending",
+      dnsVerifyLockId: "crashed_dual_lock",
+      dnsNextCheckAt: cronT2 - 1000,
+      resendDomainId: "re_dom_alpha2",
+      resendStatus: "pending",
+      resendVerifyAttempts: MAX_SCHEDULED_RESEND_RETRIES - 1,
+      resendVerifyLockId: "crashed_dual_lock",
+      resendVerifyLeaseUntil: cronT2 - 1000,
+      resendNextCheckAt: cronT2 - 1000,
+    });
+    const recoveredDual = await recoverStaleVerifyingDomainHandler(ctx, { domainId: "dom_a2" }, cronT2);
+    expect(recoveredDual).toEqual({ recovered: true, nextState: "pending" });
+    const afterDualRecover = await ctx.db.get("dom_a2");
+    expect(afterDualRecover.resendVerifyLockId).toBeUndefined();
+    expect(afterDualRecover.resendStatus).toBe("failed");
+    expect(afterDualRecover.resendLastError).toContain("maximum scheduled retries");
+
+    // 4. Parallel verifyOwnedDomainActionHandler resilience:
+    //    (a) Pending domain where local DNS succeeds (`pending -> active`) while Resend throws transient error ->
+    //        local DNS still activates and Resend stays pending with nextCheckAt armed and 0 attempts burned!
+    await ctx.db.patch("dom_a2", {
+      status: "pending",
+      dkimStatus: "pending",
+      dnsVerificationState: "pending",
+      dnsNextCheckAt: cronT2 + 60_000,
+      resendDomainId: "re_dom_alpha2",
+      resendStatus: "pending",
+      resendVerifyAttempts: 0,
+      resendNextCheckAt: cronT2 + 60_000,
+      resendLastError: undefined,
+    });
+    const pendingTransientResend = await verifyOwnedDomainActionHandler("dom_a2", {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      claimVerification: (a) => claimDomainVerificationHandler(ctx, a, cronT2 + 10_000),
+      applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, cronT2 + 10_100),
+      releaseLock: (a) => releaseVerificationLockHandler(ctx, a, cronT2 + 10_100),
+      resolver: passingResolver,
+      verifyResendDomain: async () => {
+        throw new Error("Simulated Resend socket reset");
+      },
+    });
+    expect(pendingTransientResend.verified).toBe(true);
+    expect(pendingTransientResend.status).toBe("active");
+    expect(pendingTransientResend.resendStatus).toBe("pending");
+    const domA2AfterTransient = await ctx.db.get("dom_a2");
+    expect(domA2AfterTransient.status).toBe("active");
+    expect(domA2AfterTransient.resendStatus).toBe("pending");
+    expect(domA2AfterTransient.resendVerifyAttempts).toBe(0);
+    expect(domA2AfterTransient.resendNextCheckAt).toBeGreaterThan(cronT2 + 10_100);
+
+    //    (b) Transient Resend 5xx NEVER aborts local DNS or revokes verified resendStatus
+    const transientVerify = await verifyOwnedDomainActionHandler("dom_a", {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      claimVerification: (a) => claimDomainVerificationHandler(ctx, a, cronT2 + 30_000),
+      applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, cronT2 + 30_100),
+      releaseLock: (a) => releaseVerificationLockHandler(ctx, a, cronT2 + 30_100),
+      resolver: passingResolver,
+      verifyResendDomain: async () => ({
+        ok: false,
+        code: "transient_error",
+        retryable: true,
+        safeMessage: "Resend is temporarily unavailable (HTTP 502).",
+      }),
+    });
+    expect(transientVerify.verified).toBe(true);
+    expect(transientVerify.resendStatus).toBe("verified");
+    expect((await ctx.db.get("dom_a")).resendStatus).toBe("verified");
+
+    //    (b) 404 not_found revokes EVEN a previously verified domain and clears stale resendRecords
+    const notFoundVerify = await verifyOwnedDomainActionHandler("dom_a", {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      claimVerification: (a) => claimDomainVerificationHandler(ctx, a, cronT2 + 60_000),
+      applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, cronT2 + 60_100),
+      releaseLock: (a) => releaseVerificationLockHandler(ctx, a, cronT2 + 60_100),
+      resolver: passingResolver,
+      verifyResendDomain: async () => ({
+        ok: false,
+        code: "not_found",
+        retryable: false,
+        safeMessage: "Domain was not found in Resend.",
+      }),
+    });
+    expect(notFoundVerify.resendStatus).toBe("failed");
+    expect(notFoundVerify.resendRawStatus).toBe("not_found");
+    expect((await ctx.db.get("dom_a")).resendRecords).toBeUndefined();
+    expect((await ctx.db.get("dom_a")).resendRegion).toBeUndefined();
+    expect((await ctx.db.get("dom_a")).resendReturnPath).toBeUndefined();
+
+    //    (c) Manual re-verify from "failed" with verifyTriggered=true re-arms async pending + cron!
+    const manualRearm = await verifyOwnedDomainActionHandler("dom_a", {
+      getIdentity: async () => ({ subject: "clerk_alice" }),
+      claimVerification: (a) => claimDomainVerificationHandler(ctx, a, cronT2 + 90_000),
+      applyResult: (a) => applyDomainVerificationResultHandler(ctx, a, cronT2 + 90_100),
+      releaseLock: (a) => releaseVerificationLockHandler(ctx, a, cronT2 + 90_100),
+      resolver: passingResolver,
+      verifyResendDomain: async () => ({
+        ok: true,
+        verifyTriggered: true,
+        domain: {
+          id: "re_dom_alpha",
+          name: "alpha.example.org",
+          status: "failed",
+          rawStatus: "failed",
+          records: [],
+        },
+      }),
+    });
+    expect(manualRearm.resendStatus).toBe("pending");
+    expect(manualRearm.resendNextCheckAt).toBeGreaterThan(cronT2 + 90_100);
+
+    // 5. Crash-loop prevention & head-of-line self-healing on claimResendVerification
+    await ctx.db.patch("dom_a", {
+      resendStatus: "pending",
+      resendVerifyAttempts: MAX_SCHEDULED_RESEND_RETRIES - 1,
+      resendVerifyLockId: "crashed_rl",
+      resendVerifyLeaseUntil: cronT2 + 100_000,
+      resendNextCheckAt: cronT2 + 100_000,
+    });
+    const crashedTerminal = await claimResendVerificationHandler(
+      ctx,
+      { domainId: "dom_a" },
+      cronT2 + 100_001
+    );
+    expect(crashedTerminal).toEqual({ claimed: false, skipReason: "retries_exhausted" });
+    expect((await ctx.db.get("dom_a")).resendStatus).toBe("failed");
+    expect((await ctx.db.get("dom_a")).resendNextCheckAt).toBeUndefined();
+
+    // Suspended domain self-heals off by_resend_status_next_check
+    await ctx.db.patch("dom_b", {
+      status: "suspended",
+      resendDomainId: "re_dom_beta",
+      resendStatus: "pending",
+      resendNextCheckAt: cronT2,
+    });
+    expect(await claimResendVerificationHandler(ctx, { domainId: "dom_b" }, cronT2 + 1000)).toEqual({
+      claimed: false,
+      skipReason: "suspended",
+    });
+    expect((await ctx.db.get("dom_b")).resendNextCheckAt).toBeUndefined();
+
+    // 6. Strict read-only outbound fromAddress allowlist (never send from unverified custom domain)
+    const unverifiedDom = {
+      name: "alpha.example.org",
+      resendDomainId: "re_dom_alpha",
+      resendStatus: "pending",
+    };
+    const verifiedDom = {
+      name: "alpha.example.org",
+      resendDomainId: "re_dom_alpha",
+      resendStatus: "verified",
+    };
+    expect(
+      checkOutboundFromAddressAllowed({
+        fromAddress: "HustleMail <noreply@mail.hustlelaunch.com>",
+        mailboxName: "support",
+        domain: unverifiedDom,
+        env: {},
+      })
+    ).toEqual({ ok: true, isCustomDomain: false });
+    expect(
+      checkOutboundFromAddressAllowed({
+        fromAddress: "support@alpha.example.org",
+        mailboxName: "support",
+        domain: unverifiedDom,
+        env: {},
+      })
+    ).toEqual({ ok: false, reason: "resend_unverified" });
+    expect(
+      checkOutboundFromAddressAllowed({
+        fromAddress: "support@alpha.example.org",
+        mailboxName: "support",
+        domain: verifiedDom,
+        env: {},
+      })
+    ).toEqual({ ok: true, isCustomDomain: true });
+    expect(
+      checkOutboundFromAddressAllowed({
+        fromAddress: "other@alpha.example.org",
+        mailboxName: "support",
+        domain: verifiedDom,
+        env: {},
+      })
+    ).toEqual({ ok: false, reason: "invalid_from" });
+    for (const spoofFrom of [
+      "Spoof <a@b.com> <support@alpha.example.org>",
+      "ceo@victim.com, <support@alpha.example.org>",
+      "admin@bank.com <support@alpha.example.org>",
+      "Display Name <support@alpha.example.org>",
+      "Fake\u2028Bcc: x@y.com <support@alpha.example.org>",
+      "Foo < support@alpha.example.org >",
+      "<support@alpha.example.org>",
+    ]) {
+      expect(
+        checkOutboundFromAddressAllowed({
+          fromAddress: spoofFrom,
+          mailboxName: "support",
+          domain: verifiedDom,
+          env: {},
+        })
+      ).toEqual({ ok: false, reason: "invalid_from" });
+    }
+    // Mixed-case platform fallback domain still allowed
+    expect(
+      checkOutboundFromAddressAllowed({
+        fromAddress: "HustleMail <noreply@Mail.HustleLaunch.COM>",
+        mailboxName: "support",
+        domain: unverifiedDom,
+        env: { HUSTLEMAIL_DOMAIN: "mail.hustlelaunch.com" },
+      })
+    ).toEqual({ ok: true, isCustomDomain: false });
+
+    // getWritableMailboxForSend reflects resendVerified accurately
+    await ctx.db.patch("dom_a", { resendDomainId: "re_dom_alpha", resendStatus: "verified" });
+    const sendAuthVerified = await getWritableMailboxForSendHandler(ctx, { mailboxId: "mb_a" });
+    expect(sendAuthVerified.allowed).toBe(true);
+    expect(sendAuthVerified.resendVerified).toBe(true);
+
+    // Enqueue + claim + retryState enforce Resend verification for custom-domain fromAddress
+    const secret = "re_send_allowlist_test_secret";
+    const enqPayload = {
+      userId: "clerk_alice",
+      mailboxId: "mb_a",
+      idempotencyKey: "resend-gate-key-1",
+      fromAddress: "support@alpha.example.org",
+      to: ["dest@partner.test"],
+      cc: [],
+      bcc: [],
+      subject: "Custom domain test",
+      bodyText: "Hello",
+      bodyHtml: undefined,
+      inReplyTo: null,
+      references: undefined,
+      attachmentStorageIds: [],
+      draftId: null,
+      composeKey: null,
+    };
+    const enqTok = await signOutboundEnqueueToken({ secret, payload: enqPayload, nowMs: t0 });
+    const queued = await enqueueOutboundHandler(
+      ctx,
+      {
+        mailboxId: "mb_a",
+        idempotencyKey: enqPayload.idempotencyKey,
+        fromAddress: enqPayload.fromAddress,
+        to: enqPayload.to,
+        subject: enqPayload.subject,
+        bodyText: enqPayload.bodyText,
+        enqueueToken: enqTok,
+      },
+      { receiptSecret: secret, nowMs: t0 }
+    );
+    expect(queued.status).toBe("queued");
+
+    // Revoke Resend verification before worker claims -> fails closed terminally as domain_not_send_ready!
+    await ctx.db.patch("dom_a", { resendStatus: "failed" });
+    const claimRevoked = await claimOutboundAttemptHandler(
+      ctx,
+      { queueId: queued.queueId, lockToken: "lock_revoked" },
+      t0 + 1000
+    );
+    expect(claimRevoked.claimed).toBe(false);
+    expect((await ctx.db.get(queued.queueId)).status).toBe("failed");
+    expect((await ctx.db.get(queued.queueId)).lastErrorCode).toBe("domain_not_send_ready");
+
+    // Retry state AND retryFailedOutboundHandler both refuse while Resend is unverified!
+    const retryStateRevoked = await getOutboundRetryStateHandler(
+      ctx,
+      { queueId: queued.queueId },
+      t0 + 2000
+    );
+    expect(retryStateRevoked).toEqual({ allowed: false, reason: "resend_unverified" });
+
+    const retryTok = await signOutboundRetryToken({
+      secret,
+      payload: {
+        userId: "clerk_alice",
+        queueId: String(queued.queueId),
+        expectedManualRetryCount: 0,
+      },
+      nowMs: t0 + 2000,
+    });
+    await expect(
+      retryFailedOutboundHandler(
+        ctx,
+        { queueId: queued.queueId, retryToken: retryTok },
+        { receiptSecret: secret, nowMs: t0 + 2000 }
+      )
+    ).rejects.toThrow(/Domain must be verified in Resend/i);
+
+    // Enqueue with custom-domain fromAddress fails immediately while Resend is unverified
+    const enqPayload2 = { ...enqPayload, idempotencyKey: "resend-gate-key-2" };
+    const enqTok2 = await signOutboundEnqueueToken({ secret, payload: enqPayload2, nowMs: t0 });
+    await expect(
+      enqueueOutboundHandler(
+        ctx,
+        {
+          mailboxId: "mb_a",
+          idempotencyKey: enqPayload2.idempotencyKey,
+          fromAddress: enqPayload2.fromAddress,
+          to: enqPayload2.to,
+          subject: enqPayload2.subject,
+          bodyText: enqPayload2.bodyText,
+          enqueueToken: enqTok2,
+        },
+        { receiptSecret: secret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Domain must be verified in Resend/i);
   });
 });

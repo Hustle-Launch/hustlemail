@@ -1,27 +1,31 @@
 /**
- * Reusable, accessible DNS Records, Live Verification & DKIM Key Rotation panel.
- * Supports three composition modes:
- * - `view="full"` (Domain Settings `/dashboard/settings#dns-dkim`): status header,
- *   all DNS records with per-field Host/Value/Priority/Split-TXT copy buttons,
- *   on-demand Re-check DNS + bounded retry readout, and zero-downtime DKIM key rotation.
- * - `view="records"` (Setup Wizard Step 3): DNS records with copy buttons, generating/retry
- *   DKIM key state, and status badge (no duplicate Verify CTA or rotation controls).
- * - `view="verify"` (Setup Wizard Step 4): live/persisted DNS check results, quick-copy for
- *   failing records, and on-demand Verify/Re-check CTA triggering `onVerified` when passing.
+ * Reusable, accessible DNS Records, Resend Custom-Domain Sync, Live Verification,
+ * and DKIM Key Rotation panel.
+ *
+ * Exports:
+ * - `DomainDnsPanelContent`: Pure presentational component (zero Convex/Clerk hooks)
+ *   for deterministic SSR unit testing across all states.
+ * - `DomainDnsPanel`: Live Convex-wired container supporting:
+ *   - `view="full"` (Domain Settings `/dashboard/settings#dns-dkim`)
+ *   - `view="records"` (Setup Wizard Step 3)
+ *   - `view="verify"` (Setup Wizard Step 4)
  * @module components/dashboard/domain-dns-panel
  */
 
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useAction, useMutation } from "convex/react";
 import {
   AlertCircle,
+  ArrowRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Cloud,
   Copy,
   Key,
   Loader2,
@@ -52,12 +56,20 @@ import {
 } from "@/lib/convex-api";
 import {
   MAX_SCHEDULED_DNS_RETRIES,
+  MAX_SCHEDULED_RESEND_RETRIES,
   formatConvexError,
   formatFullDnsHost,
+  formatResendRecordLabel,
+  formatZoneFileTxtValue,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
+  getResendStatusMeta,
+  isDomainResendVerified,
   isDomainSendReady,
+  shouldAutoAdvanceVerifiedStep,
+  splitDnsTxtChunks,
   type EffectiveDomainStatus,
+  type ResendDnsRecord,
 } from "@/lib/domains";
 
 export type DomainDnsPanelView = "full" | "records" | "verify";
@@ -67,20 +79,68 @@ export interface DomainDnsPanelProps {
   dnsRecords: DomainDnsRecords;
   view?: DomainDnsPanelView;
   showDkimRotation?: boolean;
+  isPro?: boolean;
+  isProLoading?: boolean;
+  initialResendSyncError?: string | null;
+  initialResendSyncUpgradeUrl?: string | null;
+  onResendSynced?: () => void;
   onVerified?: () => void;
+  onContinueWithFallback?: () => void;
   onStatusAnnounce?: (message: string) => void;
   onBusyChange?: (busy: boolean) => void;
+}
+
+export type CopyFallbackError =
+  | string
+  | { label: string; value: string; message: string };
+
+export interface DomainDnsPanelContentProps {
+  domain: SafeDomainRecord;
+  dnsRecords: DomainDnsRecords;
+  view: DomainDnsPanelView;
+  showDkimRotation: boolean;
+  isPro: boolean;
+  isProLoading: boolean;
+  isVerifying: boolean;
+  isSyncingResend: boolean;
+  isRetryingKeygen: boolean;
+  isRotating: boolean;
+  isBusy: boolean;
+  nowMs: number;
+  activeChecks: DomainVerificationCheck[] | null;
+  liveResendRecords?: ResendDnsRecord[] | null;
+  actionError: string | null;
+  actionWarning?: string | null;
+  actionSuccess: string | null;
+  resendSyncError: string | null;
+  resendSyncUpgradeUrl: string | null;
+  resendSyncNotice: string | null;
+  rotationError: string | null;
+  rotationNotice: string | null;
+  copiedKey: string | null;
+  copyError: CopyFallbackError | null;
+  localAnnouncement?: string;
+  hasExternalAnnouncer: boolean;
+  onCopy: (key: string, label: string, value: string) => void;
+  onVerifyNow: () => void;
+  onSyncResend: () => void;
+  onRetryKeygen: () => void;
+  onPrepareRotation: () => void;
+  onCompleteRotation: () => void;
+  onOpenCancelRotation: () => void;
+  onContinueWithFallback?: () => void;
 }
 
 function formatTimestamp(tsMs: number | undefined): string {
   if (typeof tsMs !== "number" || !Number.isFinite(tsMs)) return "—";
   try {
-    return new Date(tsMs).toLocaleString("en-US", {
+    return `${new Date(tsMs).toLocaleString("en-US", {
       month: "short",
       day: "numeric",
       hour: "numeric",
       minute: "2-digit",
-    });
+      timeZone: "UTC",
+    })} UTC`;
   } catch {
     return "—";
   }
@@ -93,6 +153,7 @@ function formatShortDate(tsMs: number | undefined): string {
       month: "short",
       day: "numeric",
       year: "numeric",
+      timeZone: "UTC",
     });
   } catch {
     return "—";
@@ -137,6 +198,80 @@ function VerificationStatusBadge({
   );
 }
 
+function ResendStatusBadge({
+  status,
+  rawStatus,
+}: {
+  status: string | undefined;
+  rawStatus?: string;
+}) {
+  const meta = getResendStatusMeta(status, rawStatus);
+  if (meta.tone === "emerald") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
+        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+        {meta.label}
+      </span>
+    );
+  }
+  if (meta.tone === "amber") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-200">
+        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+        {meta.label}
+      </span>
+    );
+  }
+  if (meta.tone === "red") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-red-500/15 px-2.5 py-0.5 text-xs font-medium text-red-300">
+        <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+        {meta.label}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-zinc-800 px-2.5 py-0.5 text-xs font-medium text-zinc-200">
+      <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+      {meta.label}
+    </span>
+  );
+}
+
+function ResendRecordStatusPill({ status }: { status?: string }) {
+  const norm = (status ?? "pending").toLowerCase();
+  if (norm === "verified") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-300">
+        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+        Verified
+      </span>
+    );
+  }
+  if (norm === "failed" || norm === "partially_failed") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-red-500/15 px-2 py-0.5 text-xs font-medium text-red-300">
+        <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+        Failed
+      </span>
+    );
+  }
+  if (norm === "temporary_failure") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-200">
+        <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+        Temporary failure
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-200">
+      <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+      {norm === "not_started" ? "Not started" : "Pending"}
+    </span>
+  );
+}
+
 interface CopyFieldRowProps {
   label: string;
   value: string;
@@ -160,7 +295,7 @@ function CopyFieldRow({
   return (
     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 rounded-md bg-zinc-900/70 px-3 py-2">
       <div className="min-w-0 flex-1 space-y-0.5">
-        <span className="block text-xs font-medium text-zinc-400">{label}</span>
+        <span className="block text-xs font-medium text-zinc-300">{label}</span>
         <code className="block break-all font-mono text-xs sm:text-sm text-zinc-100 select-all">
           {value}
         </code>
@@ -203,6 +338,7 @@ interface SplitTxtDisclosureProps {
   chunkCount: number;
   copyKey: string;
   copiedKey: string | null;
+  recordLabel?: string;
   copyAriaLabel?: string;
   onCopy: (key: string, label: string, value: string) => void;
 }
@@ -213,11 +349,14 @@ function SplitTxtDisclosure({
   chunkCount,
   copyKey,
   copiedKey,
-  copyAriaLabel = "Copy 255-character split DKIM TXT value",
+  recordLabel = "DKIM TXT",
+  copyAriaLabel,
   onCopy,
 }: SplitTxtDisclosureProps) {
   const [open, setOpen] = useState(false);
   const isCopied = copiedKey === copyKey;
+  const resolvedAriaLabel =
+    copyAriaLabel ?? `Copy 255-character split ${recordLabel} value`;
 
   if (!splitValue || chunkCount <= 1) return null;
 
@@ -242,9 +381,9 @@ function SplitTxtDisclosure({
           type="button"
           variant="outline"
           size="sm"
-          aria-label={copyAriaLabel}
+          aria-label={resolvedAriaLabel}
           onClick={() =>
-            onCopy(copyKey, "Split 255-char DKIM TXT", splitValue)
+            onCopy(copyKey, `Split 255-char ${recordLabel}`, splitValue)
           }
           className="min-h-8 border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-100 hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-indigo-400"
         >
@@ -278,83 +417,66 @@ function SplitTxtDisclosure({
   );
 }
 
-export function DomainDnsPanel({
+/**
+ * Pure presentational DNS + Resend Verification + DKIM Rotation UI.
+ * Zero Convex or Clerk hooks so every state can be SSR-tested directly.
+ */
+export function DomainDnsPanelContent({
   domain,
   dnsRecords,
-  view = "full",
-  showDkimRotation = false,
-  onVerified,
-  onStatusAnnounce,
-  onBusyChange,
-}: DomainDnsPanelProps) {
-  const verifyDomainDns = useAction(domainActionsVerifyRef);
-  const retryKeyGeneration = useAction(domainActionsRetryKeyGenerationRef);
-  const prepareDkimRotation = useAction(domainActionsPrepareDkimRotationRef);
-  const completeDkimRotation = useAction(domainActionsCompleteDkimRotationRef);
-  const cancelDkimRotation = useMutation(domainsCancelDkimRotationRef);
-
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [isRetryingKeygen, setIsRetryingKeygen] = useState(false);
-  const [isRotating, setIsRotating] = useState(false);
-  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
-
-  const [liveChecksState, setLiveChecksState] = useState<{
-    checks: DomainVerificationCheck[];
-    capturedLastCheckedAt: number | undefined;
-  } | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
-  const [rotationError, setRotationError] = useState<string | null>(null);
-  const [rotationNotice, setRotationNotice] = useState<string | null>(null);
-  const [cancelError, setCancelError] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [copyError, setCopyError] = useState<string | null>(null);
-  const [localAnnouncement, setLocalAnnouncement] = useState("");
-
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const busyRef = useRef(false);
-  const unmountedRef = useRef(false);
-  const activeDomainIdRef = useRef(domain._id);
-  activeDomainIdRef.current = domain._id;
-
-  const isBusy = isVerifying || isRetryingKeygen || isRotating;
-
-  useEffect(() => {
-    onBusyChange?.(isBusy);
-  }, [isBusy, onBusyChange]);
-
-  useEffect(() => {
-    unmountedRef.current = false;
-    return () => {
-      unmountedRef.current = true;
-      onBusyChange?.(false);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
-    };
-  }, [onBusyChange]);
-
-  // Reset all transient panel state cleanly if the domain prop changes without remounting
-  useEffect(() => {
-    busyRef.current = false;
-    setIsVerifying(false);
-    setIsRetryingKeygen(false);
-    setIsRotating(false);
-    setCancelDialogOpen(false);
-    setLiveChecksState(null);
-    setActionError(null);
-    setActionSuccess(null);
-    setRotationError(null);
-    setRotationNotice(null);
-    setCancelError(null);
-    setCopiedKey(null);
-    setCopyError(null);
-  }, [domain._id]);
-
+  view,
+  showDkimRotation,
+  isPro,
+  isProLoading,
+  isVerifying,
+  isSyncingResend,
+  isRetryingKeygen,
+  isRotating,
+  isBusy,
+  nowMs,
+  activeChecks,
+  liveResendRecords,
+  actionError,
+  actionWarning = null,
+  actionSuccess,
+  resendSyncError,
+  resendSyncUpgradeUrl,
+  resendSyncNotice,
+  rotationError,
+  rotationNotice,
+  copiedKey,
+  copyError,
+  localAnnouncement = "",
+  hasExternalAnnouncer,
+  onCopy,
+  onVerifyNow,
+  onSyncResend,
+  onRetryKeygen,
+  onPrepareRotation,
+  onCompleteRotation,
+  onOpenCancelRotation,
+  onContinueWithFallback,
+}: DomainDnsPanelContentProps) {
   const effectiveState = getEffectiveDomainStatus(domain);
   const sendReady = isDomainSendReady(domain);
+  const resendInfo = dnsRecords.resend;
+  const resendSynced = Boolean(resendInfo?.domainId || domain.resendDomainId);
+  const resendStatus = resendInfo?.status ?? domain.resendStatus;
+  const resendRawStatus = resendInfo?.rawStatus ?? domain.resendRawStatus;
+  const resendVerified = isDomainResendVerified({
+    status: domain.status,
+    resendDomainId: resendInfo?.domainId ?? domain.resendDomainId,
+    resendStatus,
+  });
+  const isSuspended = domain.status === "suspended";
+  const resendNotFound = resendRawStatus === "not_found";
+  const resendAttempts =
+    resendInfo?.verifyAttempts ?? domain.resendVerifyAttempts ?? 0;
+  const resendNextCheckAt = resendInfo?.nextCheckAt ?? domain.resendNextCheckAt;
+  const resendLastError = resendInfo?.lastError ?? domain.resendLastError;
+  const resendRecords: ResendDnsRecord[] =
+    liveResendRecords ?? resendInfo?.records ?? domain.resendRecords ?? [];
+
   const dkimGenerating = dnsRecords.dkim.dkimStatus === "generating";
   const dkimKeyMissing = dnsRecords.dkim.pendingProvisioning;
   const isKeygenStalled =
@@ -364,276 +486,6 @@ export function DomainDnsPanel({
   const canRetryKeygen =
     domain.status !== "suspended" &&
     ((dkimKeyMissing && !dkimGenerating) || isKeygenStalled);
-  const activeChecks = liveChecksState?.checks ?? domain.dnsLastChecks ?? null;
-
-  // Lightweight timer ONLY while DKIM keygen is running so stalled keygen (>2m) surfaces Retry automatically
-  useEffect(() => {
-    if (!dkimGenerating || isKeygenStalled) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => {
-      setNowMs(Date.now());
-    }, 15_000);
-    return () => clearInterval(timer);
-  }, [dkimGenerating, isKeygenStalled]);
-
-  // Clear stale manual liveChecks & failure banners once newer Convex reactive DNS results arrive
-  useEffect(() => {
-    if (
-      liveChecksState &&
-      typeof domain.dnsLastCheckedAt === "number" &&
-      (liveChecksState.capturedLastCheckedAt === undefined ||
-        domain.dnsLastCheckedAt > liveChecksState.capturedLastCheckedAt)
-    ) {
-      setLiveChecksState(null);
-    }
-    if (sendReady && actionError) {
-      setActionError(null);
-    }
-  }, [domain.dnsLastCheckedAt, liveChecksState, sendReady, actionError]);
-
-  // Trigger onVerified when reactive Convex state transitions to sendReady during verify view
-  const prevSendReadyRef = useRef(sendReady);
-  useEffect(() => {
-    const wasReady = prevSendReadyRef.current;
-    prevSendReadyRef.current = sendReady;
-    if (!wasReady && sendReady && view === "verify") {
-      onVerified?.();
-    }
-  }, [sendReady, view, onVerified]);
-
-  const announce = (msg: string) => {
-    if (onStatusAnnounce) {
-      onStatusAnnounce("");
-    } else {
-      setLocalAnnouncement("");
-    }
-    if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
-    announceTimerRef.current = setTimeout(() => {
-      if (!unmountedRef.current) {
-        if (onStatusAnnounce) {
-          onStatusAnnounce(msg);
-        } else {
-          setLocalAnnouncement(msg);
-        }
-      }
-    }, 10);
-  };
-
-  const handleCopy = async (key: string, label: string, value: string) => {
-    const targetDomainId = domain._id;
-    setCopyError(null);
-    try {
-      await navigator.clipboard.writeText(value);
-      if (unmountedRef.current || activeDomainIdRef.current !== targetDomainId) {
-        return;
-      }
-      setCopiedKey(key);
-      announce(`Copied ${label} to clipboard.`);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (
-          !unmountedRef.current &&
-          activeDomainIdRef.current === targetDomainId
-        ) {
-          setCopiedKey(null);
-        }
-      }, 2000);
-    } catch {
-      if (unmountedRef.current || activeDomainIdRef.current !== targetDomainId) {
-        return;
-      }
-      setCopyError(
-        "Clipboard copy was blocked by your browser — select and copy the highlighted value manually."
-      );
-    }
-  };
-
-  const handleVerifyDns = async () => {
-    if (busyRef.current || isBusy || domain.status === "suspended") return;
-    const targetId = domain._id;
-    const priorLastCheckedAt = domain.dnsLastCheckedAt;
-    busyRef.current = true;
-    setIsVerifying(true);
-    setActionError(null);
-    setActionSuccess(null);
-    announce(`Checking live DNS records for ${domain.name}…`);
-
-    try {
-      const result = await verifyDomainDns({ id: targetId });
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      const parsedTs = Date.parse(result.timestamp);
-      setLiveChecksState({
-        checks: result.checks,
-        capturedLastCheckedAt: Number.isFinite(parsedTs)
-          ? parsedTs
-          : priorLastCheckedAt,
-      });
-      if (result.verified) {
-        setActionSuccess(
-          `All required DNS records (MX, SPF, and DKIM) verified for ${domain.name}.`
-        );
-        onVerified?.();
-      } else {
-        setActionError(
-          "Required MX, SPF, and DKIM DNS records are not all passing yet. Review each record below and re-check after propagation."
-        );
-      }
-    } catch (err: unknown) {
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      setActionError(
-        formatConvexError(
-          err,
-          "DNS verification could not complete right now. Please try again."
-        )
-      );
-    } finally {
-      if (activeDomainIdRef.current === targetId) {
-        busyRef.current = false;
-        if (!unmountedRef.current) {
-          setIsVerifying(false);
-        }
-      }
-    }
-  };
-
-  const handleRetryKeygen = async () => {
-    if (busyRef.current || isBusy || domain.status === "suspended") return;
-    const targetId = domain._id;
-    busyRef.current = true;
-    setIsRetryingKeygen(true);
-    setActionError(null);
-    setActionSuccess(null);
-    announce(`Generating a 2048-bit RSA DKIM key for ${domain.name}…`);
-
-    try {
-      await retryKeyGeneration({ id: targetId });
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      setActionSuccess(
-        `Generated 2048-bit RSA DKIM key for ${domain.name}. Publish the TXT record below and verify DNS.`
-      );
-    } catch (err: unknown) {
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      setActionError(
-        formatConvexError(
-          err,
-          "Could not generate DKIM signing key right now. Please try again."
-        )
-      );
-    } finally {
-      if (activeDomainIdRef.current === targetId) {
-        busyRef.current = false;
-        if (!unmountedRef.current) {
-          setIsRetryingKeygen(false);
-        }
-      }
-    }
-  };
-
-  const handlePrepareRotation = async () => {
-    if (busyRef.current || isBusy || !sendReady) return;
-    const targetId = domain._id;
-    busyRef.current = true;
-    setIsRotating(true);
-    setRotationError(null);
-    setRotationNotice(null);
-    try {
-      const staged = await prepareDkimRotation({ id: targetId });
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      setRotationNotice(
-        `Staged new 2048-bit RSA key under ${staged.host}.${domain.name}. Add the new TXT record before activating.`
-      );
-    } catch (err: unknown) {
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      setRotationError(
-        formatConvexError(
-          err,
-          "Could not stage DKIM key rotation right now. Please try again."
-        )
-      );
-    } finally {
-      if (activeDomainIdRef.current === targetId) {
-        busyRef.current = false;
-        if (!unmountedRef.current) {
-          setIsRotating(false);
-        }
-      }
-    }
-  };
-
-  const handleCompleteRotation = async () => {
-    if (
-      busyRef.current ||
-      isBusy ||
-      !dnsRecords.dkimRotation ||
-      domain.status === "suspended"
-    ) {
-      return;
-    }
-    const targetId = domain._id;
-    busyRef.current = true;
-    setIsRotating(true);
-    setRotationError(null);
-    setRotationNotice(null);
-    try {
-      const res = await completeDkimRotation({ id: targetId });
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      if (res.verified && res.promoted) {
-        setRotationNotice(
-          `Activated new DKIM selector ${res.selector}. Keep ${res.previousSelector ?? "your previous selector"}._domainkey published for 24–48 hours while in-flight mail delivers.`
-        );
-      } else {
-        setRotationError(
-          res.failureReason ??
-            `New DKIM TXT record at ${res.host} was not found or did not match yet.`
-        );
-      }
-    } catch (err: unknown) {
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      setRotationError(
-        formatConvexError(
-          err,
-          "Could not verify staged DKIM key right now. Please try again."
-        )
-      );
-    } finally {
-      if (activeDomainIdRef.current === targetId) {
-        busyRef.current = false;
-        if (!unmountedRef.current) {
-          setIsRotating(false);
-        }
-      }
-    }
-  };
-
-  const handleConfirmCancelRotation = async () => {
-    if (busyRef.current || isBusy) return;
-    const targetId = domain._id;
-    busyRef.current = true;
-    setIsRotating(true);
-    setCancelError(null);
-    setRotationError(null);
-    setRotationNotice(null);
-    try {
-      await cancelDkimRotation({ id: targetId });
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      setCancelDialogOpen(false);
-      setRotationNotice(
-        `Cancelled staged DKIM key rotation for ${domain.name}.`
-      );
-    } catch (err: unknown) {
-      if (unmountedRef.current || activeDomainIdRef.current !== targetId) return;
-      setCancelError(
-        formatConvexError(err, "Could not cancel DKIM key rotation.")
-      );
-    } finally {
-      if (activeDomainIdRef.current === targetId) {
-        busyRef.current = false;
-        if (!unmountedRef.current) {
-          setIsRotating(false);
-        }
-      }
-    }
-  };
 
   const recordItems = useMemo(
     () => [
@@ -711,9 +563,31 @@ export function DomainDnsPanel({
   const showRecords = view === "full" || view === "records";
   const showVerifyControls = view === "full" || view === "verify";
 
+  const showProSyncButton =
+    isPro &&
+    !isProLoading &&
+    domain.status !== "suspended" &&
+    (!resendSynced ||
+      resendNotFound ||
+      resendStatus === "failed" ||
+      view !== "verify");
+
+  const syncButtonLabel = !resendSynced
+    ? "Sync with Resend"
+    : resendNotFound || resendStatus === "failed"
+      ? "Re-sync with Resend"
+      : "Refresh Resend Records";
+
+  const resendAutoCheckSummary =
+    resendStatus === "pending"
+      ? resendAttempts === 0
+        ? `Scheduled auto-check queued${resendNextCheckAt ? ` · Next check ${formatTimestamp(resendNextCheckAt)}` : ""}`
+        : `Auto-check ${resendAttempts} of ${MAX_SCHEDULED_RESEND_RETRIES}${resendNextCheckAt ? ` · Next check ${formatTimestamp(resendNextCheckAt)}` : ""}`
+      : null;
+
   return (
-    <div className="space-y-5">
-      {!onStatusAnnounce && (
+    <div className="space-y-5" aria-busy={isBusy || undefined}>
+      {!hasExternalAnnouncer && (
         <div role="status" aria-live="polite" className="sr-only">
           {localAnnouncement}
         </div>
@@ -727,24 +601,38 @@ export function DomainDnsPanel({
               {domain.name}
             </span>
             <VerificationStatusBadge state={effectiveState} />
+            {resendSynced && !isSuspended && (
+              <ResendStatusBadge
+                status={resendStatus}
+                rawStatus={resendRawStatus}
+              />
+            )}
             {domain.dkimSelector && !dkimKeyMissing && (
-              <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-xs text-zinc-300">
+              <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-xs text-zinc-200">
                 RSA-2048 · {domain.dkimSelector}
               </span>
             )}
           </div>
-          <p className="text-xs text-zinc-400">
+          <p className="text-xs text-zinc-300">
             {effectiveState === "suspended" ? (
               "Domain is suspended — mail routing and DNS checks are disabled."
             ) : effectiveState === "verifying" ? (
               sendReady ? (
-                "Checking live MX, SPF, and DKIM DNS records… Outbound sending remains active while verification runs."
+                resendSynced
+                  ? "Checking live MX, SPF, DKIM, and Resend DNS records… Outbound sending remains active while verification runs."
+                  : "Checking live MX, SPF, and DKIM DNS records… Outbound sending remains active while verification runs."
+              ) : resendSynced ? (
+                "Checking live MX, SPF, DKIM, and Resend DNS records…"
               ) : (
                 "Checking live MX, SPF, and DKIM DNS records…"
               )
             ) : sendReady ? (
               <>
-                MX, SPF, and DKIM verified
+                {resendSynced
+                  ? resendVerified
+                    ? "Core DNS & Resend custom sending verified — outbound mail sends directly from your custom domain"
+                    : "Core MX, SPF & DKIM verified · Outbound mail uses noreply@mail.hustlelaunch.com until Resend verifies"
+                  : "MX, SPF, and DKIM verified"}
                 {domain.dkimVerifiedAt
                   ? ` · DKIM verified ${formatShortDate(domain.dkimVerifiedAt)}`
                   : ""}
@@ -762,31 +650,35 @@ export function DomainDnsPanel({
                   ? "Outbound sending is paused until SPF verifies in DNS."
                   : domain.status === "active"
                     ? "Outbound sending is paused until DKIM & SPF verify in DNS."
-                    : `Verification failed${attempts >= MAX_SCHEDULED_DNS_RETRIES ? ` after ${attempts} scheduled checks` : ""}. Update your DNS records and click Re-check DNS.`}
+                    : `Verification failed${attempts >= MAX_SCHEDULED_DNS_RETRIES ? ` after ${attempts} scheduled checks` : ""}. Update your DNS records and click Re-check now.`}
                 {domain.dnsLastCheckedAt
                   ? ` · Last checked ${formatTimestamp(domain.dnsLastCheckedAt)}`
                   : ""}
               </>
             ) : effectiveState === "dkim_unverified" ? (
               <>
-                Publish your 2048-bit RSA DKIM TXT record and verify DNS to
-                unlock outbound sending.
+                Publish your 2048-bit RSA DKIM TXT record and click Verify now
+                to unlock outbound sending.
                 {attempts > 0
                   ? ` · Auto-check ${attempts} of ${MAX_SCHEDULED_DNS_RETRIES}`
-                  : ""}
+                  : domain.dnsNextCheckAt
+                    ? " · Scheduled auto-check queued"
+                    : ""}
                 {domain.dnsNextCheckAt
-                  ? ` · Next auto-check ${formatTimestamp(domain.dnsNextCheckAt)}`
+                  ? ` · Next check ${formatTimestamp(domain.dnsNextCheckAt)}`
                   : ""}
               </>
             ) : (
               <>
-                Publish MX, SPF, and DKIM at your DNS provider. Outbound sending
-                unlocks automatically once DKIM verifies.
+                Publish the DNS records below at your DNS provider, then click
+                Verify now.
                 {attempts > 0
                   ? ` · Auto-check ${attempts} of ${MAX_SCHEDULED_DNS_RETRIES}`
-                  : ""}
+                  : domain.dnsNextCheckAt
+                    ? " · Scheduled auto-check queued"
+                    : ""}
                 {domain.dnsNextCheckAt
-                  ? ` · Next auto-check ${formatTimestamp(domain.dnsNextCheckAt)}`
+                  ? ` · Next check ${formatTimestamp(domain.dnsNextCheckAt)}`
                   : ""}
               </>
             )}
@@ -801,7 +693,7 @@ export function DomainDnsPanel({
                 variant="outline"
                 size="sm"
                 disabled={isBusy}
-                onClick={() => void handleRetryKeygen()}
+                onClick={onRetryKeygen}
                 className="min-h-9 border-amber-500/50 text-amber-200 hover:bg-amber-950/40"
               >
                 {isRetryingKeygen ? (
@@ -830,7 +722,7 @@ export function DomainDnsPanel({
                 dkimGenerating ||
                 dkimKeyMissing
               }
-              onClick={() => void handleVerifyDns()}
+              onClick={onVerifyNow}
               className="min-h-9 bg-indigo-600 text-white hover:bg-indigo-500"
             >
               {isVerifying || effectiveState === "verifying" ? (
@@ -839,12 +731,12 @@ export function DomainDnsPanel({
                     className="mr-2 h-4 w-4 animate-spin"
                     aria-hidden="true"
                   />
-                  Checking DNS…
+                  Verifying…
                 </>
               ) : (
                 <>
                   <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
-                  {activeChecks || sendReady ? "Re-check DNS" : "Verify DNS"}
+                  {activeChecks || sendReady ? "Re-check now" : "Verify now"}
                 </>
               )}
             </Button>
@@ -856,13 +748,23 @@ export function DomainDnsPanel({
       {copyError && (
         <div
           role="alert"
-          className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-200 break-words"
+          className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-200 break-words"
         >
-          {copyError}
+          <p>{typeof copyError === "string" ? copyError : copyError.message}</p>
+          {typeof copyError !== "string" && copyError.value && (
+            <div className="space-y-1">
+              <span className="block text-xs font-medium text-amber-100">
+                {copyError.label}:
+              </span>
+              <code className="block break-all rounded bg-zinc-950/80 px-2.5 py-1.5 font-mono text-xs text-zinc-100 select-all">
+                {copyError.value}
+              </code>
+            </div>
+          )}
         </div>
       )}
 
-      {(actionError || (!sendReady && domain.dnsLastError && !actionSuccess)) && (
+      {(actionError || (!sendReady && domain.dnsLastError && !actionSuccess && !actionWarning)) && (
         <div
           role="alert"
           className="flex items-start gap-2.5 rounded-lg border border-red-900/60 bg-red-950/40 px-4 py-3 text-sm text-red-200"
@@ -874,6 +776,19 @@ export function DomainDnsPanel({
           <span className="min-w-0 break-words">
             {actionError ?? domain.dnsLastError}
           </span>
+        </div>
+      )}
+
+      {actionWarning && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-sm text-amber-200"
+        >
+          <AlertCircle
+            className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+            aria-hidden="true"
+          />
+          <span className="min-w-0 break-words">{actionWarning}</span>
         </div>
       )}
 
@@ -890,9 +805,423 @@ export function DomainDnsPanel({
         </div>
       )}
 
-      {/* Records List (full & records views) */}
+      {/* Section 1: Custom-Domain Outbound Sending (Resend) */}
+      <div
+        className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 space-y-4"
+        data-testid="resend-domain-section"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Cloud
+              className="mt-0.5 h-4 w-4 shrink-0 text-indigo-300"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-medium text-white">
+                  Custom-Domain Outbound Sending (Resend)
+                </h3>
+                {isSuspended ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-red-500/15 px-2.5 py-0.5 text-xs font-medium text-red-300">
+                    <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    Suspended
+                  </span>
+                ) : (
+                  <ResendStatusBadge
+                    status={resendSynced ? resendStatus : undefined}
+                    rawStatus={resendRawStatus}
+                  />
+                )}
+                {resendInfo?.region && !isSuspended && (
+                  <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-xs text-zinc-200">
+                    {resendInfo.region}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-zinc-300">
+                {isSuspended
+                  ? "Domain is suspended — custom-domain sending and Resend verification checks are disabled."
+                  : resendSynced
+                    ? resendVerified
+                      ? `Verified in Resend${resendInfo?.lastVerifiedAt ? ` (${formatShortDate(resendInfo.lastVerifiedAt)})` : ""}. Outbound emails send directly from @${domain.name}.`
+                      : resendNotFound
+                        ? "This domain was removed from Resend. Click Re-sync with Resend to reconnect it and fetch fresh DNS records."
+                        : `Add these Resend DNS records so outbound mail sends directly from @${domain.name}. Subdomains like send and resend._domainkey do not replace your root @ MX or SPF records below.`
+                    : "Sync your custom domain with Resend to fetch exact DKIM and Return-Path DNS records for direct @custom-domain sending."}
+              </p>
+              {!isSuspended && resendAutoCheckSummary && (
+                <p className="text-xs text-amber-200">
+                  {resendAutoCheckSummary}
+                </p>
+              )}
+              {resendInfo?.returnPath && (
+                <p className="text-xs text-zinc-300">
+                  Return-Path host:{" "}
+                  <code className="font-mono text-zinc-100">
+                    {resendInfo.returnPath}
+                  </code>
+                </p>
+              )}
+            </div>
+          </div>
+
+          {showProSyncButton && (
+            <Button
+              type="button"
+              variant={
+                !resendSynced || resendNotFound || resendStatus === "failed"
+                  ? "default"
+                  : "outline"
+              }
+              size="sm"
+              disabled={isBusy}
+              onClick={onSyncResend}
+              className={cn(
+                "min-h-9 shrink-0",
+                !resendSynced || resendNotFound || resendStatus === "failed"
+                  ? "bg-indigo-600 text-white hover:bg-indigo-500"
+                  : "border-zinc-600 text-zinc-100 hover:bg-zinc-800"
+              )}
+            >
+              {isSyncingResend ? (
+                <>
+                  <Loader2
+                    className="mr-2 h-4 w-4 animate-spin"
+                    aria-hidden="true"
+                  />
+                  Syncing Resend…
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+                  {syncButtonLabel}
+                </>
+              )}
+            </Button>
+          )}
+        </div>
+
+        {/* Free / Downgraded Pro callout (suppressed while Clerk is hydrating to avoid upsell flash) */}
+        {!isPro && !isProLoading && (
+          <div
+            data-testid="resend-pro-callout"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-indigo-500/30 bg-indigo-950/25 px-3.5 py-2.5 text-xs text-zinc-200"
+          >
+            <span>
+              {resendSynced
+                ? "Your Resend sync status is read-only on the Free plan. Upgrade to HustleMail Pro to refresh or re-sync custom sending domains."
+                : "Custom sending domain sync with Resend is included with HustleMail Pro."}
+            </span>
+            <Link
+              href="/dashboard/billing"
+              className="font-medium text-indigo-300 underline hover:text-indigo-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded"
+            >
+              View Pro plan
+            </Link>
+          </div>
+        )}
+
+        {/* Resend sync / verification errors */}
+        {(resendSyncError || (!resendVerified && resendLastError && !resendSyncNotice)) && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-red-900/60 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-200"
+          >
+            <AlertCircle
+              className="mt-0.5 h-4 w-4 shrink-0 text-red-300"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 break-words">
+              {resendSyncError ?? resendLastError}
+              {resendSyncUpgradeUrl && (
+                <>
+                  {" "}
+                  <Link
+                    href={resendSyncUpgradeUrl}
+                    className="font-medium text-indigo-300 underline hover:text-indigo-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded"
+                  >
+                    Upgrade to Pro
+                  </Link>
+                </>
+              )}
+            </span>
+          </div>
+        )}
+
+        {resendSyncNotice && (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-200"
+          >
+            <CheckCircle2
+              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 break-words">{resendSyncNotice}</span>
+          </div>
+        )}
+
+        {/* Wizard Step 4 fallback continuation notice when local DNS passed but Resend is still pending/failed */}
+        {view === "verify" && sendReady && resendSynced && !resendVerified && (
+          <div
+            role="status"
+            data-testid="resend-fallback-banner"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-100"
+          >
+            <span className="min-w-0">
+              Core HustleMail DNS (MX, SPF &amp; DKIM) is verified, while Resend
+              custom sending is{" "}
+              <strong className="text-white">
+                {resendStatus === "failed" ? "failed" : "still pending"}
+              </strong>
+              . Outbound mail will send via{" "}
+              <code className="font-mono text-amber-200">
+                noreply@mail.hustlelaunch.com
+              </code>{" "}
+              (with your custom Reply-To) until Resend verifies.
+            </span>
+            {onContinueWithFallback && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onContinueWithFallback}
+                className="min-h-8 shrink-0 border-amber-400/50 bg-amber-950/50 text-amber-100 hover:bg-amber-900/50"
+              >
+                Continue (use fallback until Resend verifies)
+                <ArrowRight className="ml-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* Exact Resend DNS Records (full & records views) */}
+        {showRecords && resendSynced && resendRecords.length > 0 && (
+          <div className="space-y-3" data-testid="resend-records-list">
+            {resendRecords.map((rec, idx) => {
+              const recKey = `resend:${idx}:${rec.type}:${rec.name}`;
+              const recLabel = formatResendRecordLabel(rec);
+              const copyLabelPrefix = recLabel.startsWith("Resend ")
+                ? recLabel
+                : `Resend ${recLabel}`;
+              const fullHost = formatFullDnsHost(rec.name, domain.name, {
+                apexRelative: true,
+              });
+              const splitChunks =
+                rec.type.toUpperCase() === "TXT" && rec.value.length > 255
+                  ? splitDnsTxtChunks(rec.value)
+                  : [];
+              const splitVal =
+                splitChunks.length > 1 ? formatZoneFileTxtValue(rec.value) : "";
+
+              return (
+                <div
+                  key={recKey}
+                  className="rounded-lg border border-zinc-800 bg-zinc-800/40 p-3.5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-xs font-semibold text-indigo-300">
+                        {rec.type}
+                      </span>
+                      <span className="text-xs font-medium text-zinc-100">
+                        {recLabel}
+                      </span>
+                      {rec.ttl && (
+                        <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-200">
+                          TTL: {rec.ttl}
+                        </span>
+                      )}
+                    </div>
+                    <ResendRecordStatusPill status={rec.status} />
+                  </div>
+
+                  <div className="space-y-2">
+                    <CopyFieldRow
+                      label="Host / Name"
+                      value={rec.name}
+                      hint={fullHost}
+                      copyKey={`${recKey}:host`}
+                      copiedKey={copiedKey}
+                      copyAriaLabel={`Copy ${copyLabelPrefix} (${rec.name}) host`}
+                      onCopy={onCopy}
+                    />
+                    <CopyFieldRow
+                      label="Value"
+                      value={rec.value}
+                      copyKey={`${recKey}:value`}
+                      copiedKey={copiedKey}
+                      copyAriaLabel={`Copy ${copyLabelPrefix} (${rec.name}) value`}
+                      onCopy={onCopy}
+                    />
+                    {rec.priority !== undefined && (
+                      <CopyFieldRow
+                        label="Priority"
+                        value={String(rec.priority)}
+                        copyKey={`${recKey}:priority`}
+                        copiedKey={copiedKey}
+                        copyAriaLabel={`Copy ${copyLabelPrefix} (${rec.name}) priority`}
+                        onCopy={onCopy}
+                      />
+                    )}
+                    {splitVal && (
+                      <SplitTxtDisclosure
+                        id={`resend-split-${domain._id}-${idx}`}
+                        splitValue={splitVal}
+                        chunkCount={splitChunks.length}
+                        copyKey={`${recKey}:split`}
+                        copiedKey={copiedKey}
+                        recordLabel={`${copyLabelPrefix} (${rec.name})`}
+                        copyAriaLabel={`Copy 255-character split ${copyLabelPrefix} (${rec.name}) value`}
+                        onCopy={onCopy}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Resend Per-Record Verification Checks (Wizard Step 4 `verify` view) */}
+        {view === "verify" && resendSynced && resendRecords.length > 0 && (
+          <div className="space-y-2.5" data-testid="resend-verify-checks">
+            {resendRecords.map((rec, idx) => {
+              const recKey = `resend-verify:${idx}:${rec.type}:${rec.name}`;
+              const recLabel = formatResendRecordLabel(rec);
+              const copyLabelPrefix = recLabel.startsWith("Resend ")
+                ? recLabel
+                : `Resend ${recLabel}`;
+              const fullHost = formatFullDnsHost(rec.name, domain.name, {
+                apexRelative: true,
+              });
+              const recVerified = (rec.status ?? "").toLowerCase() === "verified";
+
+              return (
+                <div
+                  key={recKey}
+                  className="rounded-lg border border-zinc-800 bg-zinc-800/40 p-3 text-xs space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-white break-all">
+                      {recLabel} ({rec.type}){" "}
+                      <code className="text-zinc-300">({fullHost})</code>
+                    </span>
+                    <ResendRecordStatusPill status={rec.status} />
+                  </div>
+                  {!recVerified && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label={`Copy ${copyLabelPrefix} (${rec.name}) host`}
+                        onClick={() =>
+                          onCopy(
+                            `${recKey}:host`,
+                            `${copyLabelPrefix} host`,
+                            rec.name
+                          )
+                        }
+                        className="min-h-8 border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-100 hover:bg-zinc-800"
+                      >
+                        {copiedKey === `${recKey}:host` ? (
+                          <>
+                            <Check
+                              className="mr-1.5 h-3.5 w-3.5 text-emerald-300"
+                              aria-hidden="true"
+                            />
+                            Copied host
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                            Copy host
+                          </>
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label={`Copy ${copyLabelPrefix} (${rec.name}) value`}
+                        onClick={() =>
+                          onCopy(
+                            `${recKey}:value`,
+                            `${copyLabelPrefix} value`,
+                            rec.value
+                          )
+                        }
+                        className="min-h-8 border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-100 hover:bg-zinc-800"
+                      >
+                        {copiedKey === `${recKey}:value` ? (
+                          <>
+                            <Check
+                              className="mr-1.5 h-3.5 w-3.5 text-emerald-300"
+                              aria-hidden="true"
+                            />
+                            Copied value
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                            Copy value
+                          </>
+                        )}
+                      </Button>
+                      {rec.priority !== undefined && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Copy ${copyLabelPrefix} (${rec.name}) priority`}
+                          onClick={() =>
+                            onCopy(
+                              `${recKey}:priority`,
+                              `${copyLabelPrefix} priority`,
+                              String(rec.priority)
+                            )
+                          }
+                          className="min-h-8 border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-100 hover:bg-zinc-800"
+                        >
+                          {copiedKey === `${recKey}:priority` ? (
+                            <>
+                              <Check
+                                className="mr-1.5 h-3.5 w-3.5 text-emerald-300"
+                                aria-hidden="true"
+                              />
+                              Copied priority
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                              Copy priority ({rec.priority})
+                            </>
+                          )}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Section 2: HustleMail Inbound & Core DNS Records (full & records views) */}
       {showRecords && (
         <div className="space-y-3" data-testid="dns-records-list">
+          <div className="space-y-0.5">
+            <h3 className="text-sm font-medium text-white">
+              HustleMail Inbound &amp; Core DNS
+            </h3>
+            <p className="text-xs text-zinc-400">
+              Root domain (<code className="font-mono text-zinc-300">@</code>)
+              inbound MX, root SPF, and HustleMail&apos;s per-domain 2048-bit
+              RSA DKIM key.
+            </p>
+          </div>
           {recordItems.map((record) => {
             const liveCheck = checkByType.get(record.checkType);
             return (
@@ -913,7 +1242,7 @@ export function DomainDnsPanel({
                         "rounded px-2 py-0.5 text-xs font-medium",
                         record.required
                           ? "bg-zinc-700/80 text-zinc-200"
-                          : "bg-zinc-800 text-zinc-400"
+                          : "bg-zinc-800 text-zinc-300"
                       )}
                     >
                       {record.required ? "Required" : "Optional"}
@@ -977,7 +1306,7 @@ export function DomainDnsPanel({
                         size="sm"
                         variant="outline"
                         disabled={isBusy}
-                        onClick={() => void handleRetryKeygen()}
+                        onClick={onRetryKeygen}
                         className="min-h-8 border-red-500/50 text-red-200 hover:bg-red-950/50"
                       >
                         {isRetryingKeygen ? (
@@ -1003,7 +1332,7 @@ export function DomainDnsPanel({
                       copyKey={`${record.id}:host`}
                       copiedKey={copiedKey}
                       copyAriaLabel={`Copy ${record.checkType} host`}
-                      onCopy={(k, l, v) => void handleCopy(k, l, v)}
+                      onCopy={onCopy}
                     />
                     <CopyFieldRow
                       label="Value"
@@ -1011,7 +1340,7 @@ export function DomainDnsPanel({
                       copyKey={`${record.id}:value`}
                       copiedKey={copiedKey}
                       copyAriaLabel={`Copy ${record.checkType} value`}
-                      onCopy={(k, l, v) => void handleCopy(k, l, v)}
+                      onCopy={onCopy}
                     />
                     {record.priority && (
                       <CopyFieldRow
@@ -1020,7 +1349,7 @@ export function DomainDnsPanel({
                         copyKey={`${record.id}:priority`}
                         copiedKey={copiedKey}
                         copyAriaLabel={`Copy ${record.checkType} priority`}
-                        onCopy={(k, l, v) => void handleCopy(k, l, v)}
+                        onCopy={onCopy}
                       />
                     )}
                     {record.id === "dkim" && record.splitValue && (
@@ -1030,7 +1359,8 @@ export function DomainDnsPanel({
                         chunkCount={record.chunks?.length ?? 0}
                         copyKey="dkim:split"
                         copiedKey={copiedKey}
-                        onCopy={(k, l, v) => void handleCopy(k, l, v)}
+                        recordLabel="DKIM TXT"
+                        onCopy={onCopy}
                       />
                     )}
                     {liveCheck && liveCheck.status !== "pass" && liveCheck.actualValue && (
@@ -1052,6 +1382,9 @@ export function DomainDnsPanel({
       {/* Verify-only diagnostic check list (Wizard Step 4) */}
       {view === "verify" && (
         <div className="space-y-3" data-testid="dns-verify-checks">
+          <h3 className="text-sm font-medium text-white">
+            HustleMail Inbound &amp; Core DNS Checks
+          </h3>
           {activeChecks ? (
             activeChecks.map((check) => (
               <div
@@ -1091,7 +1424,7 @@ export function DomainDnsPanel({
                       size="sm"
                       aria-label={`Copy expected ${check.type} value`}
                       onClick={() =>
-                        void handleCopy(
+                        onCopy(
                           `verify:${check.type}`,
                           `${check.type} expected value`,
                           check.type === "TXT (DKIM)" && dnsRecords.dkim.value
@@ -1122,8 +1455,11 @@ export function DomainDnsPanel({
             ))
           ) : (
             <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-900/30 p-5 text-center text-sm text-zinc-300">
-              Click <strong className="text-white">Verify DNS</strong> above to
-              run a live check of your MX, SPF, and 2048-bit DKIM records.
+              Click <strong className="text-white">Verify now</strong> above to
+              run a live check of your{" "}
+              {resendSynced
+                ? "MX, SPF, 2048-bit DKIM, and Resend sending records."
+                : "MX, SPF, and 2048-bit DKIM DNS records."}
             </div>
           )}
         </div>
@@ -1159,7 +1495,7 @@ export function DomainDnsPanel({
                 variant="outline"
                 size="sm"
                 disabled={isBusy || !sendReady}
-                onClick={() => void handlePrepareRotation()}
+                onClick={onPrepareRotation}
                 className="min-h-9 shrink-0 border-zinc-600 text-zinc-100 hover:bg-zinc-800"
               >
                 {isRotating ? (
@@ -1246,7 +1582,7 @@ export function DomainDnsPanel({
                   copyKey="rotation:host"
                   copiedKey={copiedKey}
                   copyAriaLabel="Copy staged DKIM rotation host"
-                  onCopy={(k, l, v) => void handleCopy(k, l, v)}
+                  onCopy={onCopy}
                 />
                 <CopyFieldRow
                   label="New TXT Value"
@@ -1254,7 +1590,7 @@ export function DomainDnsPanel({
                   copyKey="rotation:value"
                   copiedKey={copiedKey}
                   copyAriaLabel="Copy staged DKIM rotation TXT value"
-                  onCopy={(k, l, v) => void handleCopy(k, l, v)}
+                  onCopy={onCopy}
                 />
                 <SplitTxtDisclosure
                   id={`dkim-rotation-split-${domain._id}`}
@@ -1262,8 +1598,9 @@ export function DomainDnsPanel({
                   chunkCount={dnsRecords.dkimRotation.chunks.length}
                   copyKey="rotation:split"
                   copiedKey={copiedKey}
+                  recordLabel="staged DKIM rotation TXT"
                   copyAriaLabel="Copy 255-character split staged DKIM rotation TXT value"
-                  onCopy={(k, l, v) => void handleCopy(k, l, v)}
+                  onCopy={onCopy}
                 />
               </div>
 
@@ -1273,10 +1610,7 @@ export function DomainDnsPanel({
                   variant="outline"
                   size="sm"
                   disabled={isBusy || domain.status === "suspended"}
-                  onClick={() => {
-                    setCancelError(null);
-                    setCancelDialogOpen(true);
-                  }}
+                  onClick={onOpenCancelRotation}
                   className="min-h-9 border-zinc-600 text-zinc-200 hover:bg-zinc-800"
                 >
                   Cancel Rotation
@@ -1285,7 +1619,7 @@ export function DomainDnsPanel({
                   type="button"
                   size="sm"
                   disabled={isBusy || domain.status === "suspended"}
-                  onClick={() => void handleCompleteRotation()}
+                  onClick={onCompleteRotation}
                   className="min-h-9 bg-indigo-600 text-white hover:bg-indigo-500"
                 >
                   {isRotating ? (
@@ -1305,6 +1639,717 @@ export function DomainDnsPanel({
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+export function DomainDnsPanel({
+  domain,
+  dnsRecords,
+  view = "full",
+  showDkimRotation = false,
+  isPro = false,
+  isProLoading = false,
+  initialResendSyncError = null,
+  initialResendSyncUpgradeUrl = null,
+  onResendSynced,
+  onVerified,
+  onContinueWithFallback,
+  onStatusAnnounce,
+  onBusyChange,
+}: DomainDnsPanelProps) {
+  const verifyDomainDns = useAction(domainActionsVerifyRef);
+  const retryKeyGeneration = useAction(domainActionsRetryKeyGenerationRef);
+  const prepareDkimRotation = useAction(domainActionsPrepareDkimRotationRef);
+  const completeDkimRotation = useAction(domainActionsCompleteDkimRotationRef);
+  const cancelDkimRotation = useMutation(domainsCancelDkimRotationRef);
+
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [isSyncingResend, setIsSyncingResend] = useState(false);
+  const [isRetryingKeygen, setIsRetryingKeygen] = useState(false);
+  const [isRotating, setIsRotating] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+
+  const [liveChecksState, setLiveChecksState] = useState<{
+    checks: DomainVerificationCheck[];
+    resendRecords?: ResendDnsRecord[];
+    capturedLastCheckedAt: number | undefined;
+    capturedResendSyncedAt: number | undefined;
+    capturedResendLastVerifiedAt: number | undefined;
+  } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionWarning, setActionWarning] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [resendSyncError, setResendSyncError] = useState<string | null>(
+    initialResendSyncError
+  );
+  const [resendSyncUpgradeUrl, setResendSyncUpgradeUrl] = useState<string | null>(
+    initialResendSyncUpgradeUrl
+  );
+  const [resendSyncNotice, setResendSyncNotice] = useState<string | null>(null);
+  const [rotationError, setRotationError] = useState<string | null>(null);
+  const [rotationNotice, setRotationNotice] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(0);
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<CopyFallbackError | null>(null);
+  const [localAnnouncement, setLocalAnnouncement] = useState("");
+
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const busyRef = useRef(false);
+  const unmountedRef = useRef(false);
+  const requestEpochRef = useRef(0);
+  const activeDomainIdRef = useRef(domain._id);
+  activeDomainIdRef.current = domain._id;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+
+  const isBusy =
+    isVerifying || isSyncingResend || isRetryingKeygen || isRotating;
+
+  useEffect(() => {
+    onBusyChangeRef.current?.(isBusy);
+  }, [isBusy]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      fetchAbortRef.current?.abort();
+      fetchAbortRef.current = null;
+      onBusyChangeRef.current?.(false);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
+    };
+  }, []);
+
+  const sendReady = isDomainSendReady(domain);
+  const fullyVerifiedForWizard = shouldAutoAdvanceVerifiedStep(domain);
+  const prevFullyVerifiedRef = useRef(fullyVerifiedForWizard);
+  const latestFullyVerifiedRef = useRef(fullyVerifiedForWizard);
+  latestFullyVerifiedRef.current = fullyVerifiedForWizard;
+
+  // Reset all transient panel state cleanly if the domain prop changes without remounting
+  useEffect(() => {
+    requestEpochRef.current += 1;
+    fetchAbortRef.current?.abort();
+    fetchAbortRef.current = null;
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (announceTimerRef.current) {
+      clearTimeout(announceTimerRef.current);
+      announceTimerRef.current = null;
+    }
+    prevFullyVerifiedRef.current = latestFullyVerifiedRef.current;
+    busyRef.current = false;
+    setIsVerifying(false);
+    setIsSyncingResend(false);
+    setIsRetryingKeygen(false);
+    setIsRotating(false);
+    setCancelDialogOpen(false);
+    setLiveChecksState(null);
+    setActionError(null);
+    setActionWarning(null);
+    setActionSuccess(null);
+    setResendSyncNotice(null);
+    setRotationError(null);
+    setRotationNotice(null);
+    setCancelError(null);
+    setCopiedKey(null);
+    setCopyError(null);
+  }, [domain._id]);
+
+  // Sync initial wizard Resend error separately so prop updates never clobber in-flight panel state
+  useEffect(() => {
+    setResendSyncError(initialResendSyncError);
+    setResendSyncUpgradeUrl(initialResendSyncUpgradeUrl);
+  }, [domain._id, initialResendSyncError, initialResendSyncUpgradeUrl]);
+
+  const dkimGenerating = dnsRecords.dkim.dkimStatus === "generating";
+  const isKeygenStalled =
+    dkimGenerating &&
+    nowMs > 0 &&
+    typeof domain.dkimGenerationStartedAt === "number" &&
+    nowMs - domain.dkimGenerationStartedAt >= 2 * 60_000;
+  const activeChecks = liveChecksState?.checks ?? domain.dnsLastChecks ?? null;
+
+  useEffect(() => {
+    if (!dkimGenerating || isKeygenStalled) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [dkimGenerating, isKeygenStalled]);
+
+  useEffect(() => {
+    if (liveChecksState) {
+      const dnsAdvanced =
+        typeof domain.dnsLastCheckedAt === "number" &&
+        (liveChecksState.capturedLastCheckedAt === undefined ||
+          domain.dnsLastCheckedAt > liveChecksState.capturedLastCheckedAt);
+      const resendSyncAdvanced =
+        typeof domain.resendSyncedAt === "number" &&
+        (liveChecksState.capturedResendSyncedAt === undefined ||
+          domain.resendSyncedAt > liveChecksState.capturedResendSyncedAt);
+      const resendVerifiedAdvanced =
+        typeof domain.resendLastVerifiedAt === "number" &&
+        (liveChecksState.capturedResendLastVerifiedAt === undefined ||
+          domain.resendLastVerifiedAt >
+            liveChecksState.capturedResendLastVerifiedAt);
+      if (dnsAdvanced) {
+        setLiveChecksState(null);
+      } else if (
+        (resendSyncAdvanced || resendVerifiedAdvanced) &&
+        liveChecksState.resendRecords !== undefined
+      ) {
+        setLiveChecksState((prev) =>
+          prev
+            ? {
+                ...prev,
+                resendRecords: undefined,
+                capturedResendSyncedAt: domain.resendSyncedAt,
+                capturedResendLastVerifiedAt: domain.resendLastVerifiedAt,
+              }
+            : null
+        );
+      }
+    }
+    if (
+      sendReady &&
+      actionError &&
+      (!domain.resendDomainId || isDomainResendVerified(domain))
+    ) {
+      setActionError(null);
+    }
+    const resendHealthyOrSynced =
+      isDomainResendVerified(domain) ||
+      (Boolean(domain.resendDomainId) &&
+        domain.resendRawStatus !== "not_found" &&
+        domain.resendStatus !== "failed");
+    if (resendHealthyOrSynced && (resendSyncError || resendSyncUpgradeUrl)) {
+      setResendSyncError(null);
+      setResendSyncUpgradeUrl(null);
+    }
+  }, [
+    domain,
+    domain.dnsLastCheckedAt,
+    domain.resendDomainId,
+    domain.resendStatus,
+    domain.resendRawStatus,
+    domain.resendSyncedAt,
+    domain.resendLastVerifiedAt,
+    liveChecksState,
+    sendReady,
+    actionError,
+    resendSyncError,
+    resendSyncUpgradeUrl,
+  ]);
+
+  // Trigger automatic wizard advancement ONLY when core DNS AND Resend (if synced) are verified
+  useEffect(() => {
+    const wasFullyVerified = prevFullyVerifiedRef.current;
+    prevFullyVerifiedRef.current = fullyVerifiedForWizard;
+    if (!wasFullyVerified && fullyVerifiedForWizard && view === "verify") {
+      onVerified?.();
+    }
+  }, [fullyVerifiedForWizard, view, onVerified]);
+
+  const announce = (msg: string) => {
+    if (onStatusAnnounce) {
+      onStatusAnnounce("");
+    } else {
+      setLocalAnnouncement("");
+    }
+    if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
+    announceTimerRef.current = setTimeout(() => {
+      if (!unmountedRef.current) {
+        if (onStatusAnnounce) {
+          onStatusAnnounce(msg);
+        } else {
+          setLocalAnnouncement(msg);
+        }
+      }
+    }, 10);
+  };
+
+  const handleCopy = async (key: string, label: string, value: string) => {
+    const reqEpoch = requestEpochRef.current;
+    const targetDomainId = domain._id;
+    setCopyError(null);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(value);
+      copied = true;
+    } catch {
+      // Fallback for restricted clipboard contexts before showing manual select-all code box
+      try {
+        if (typeof document !== "undefined" && document.body) {
+          const textarea = document.createElement("textarea");
+          textarea.value = value;
+          textarea.setAttribute("readonly", "");
+          textarea.style.position = "fixed";
+          textarea.style.opacity = "0";
+          document.body.appendChild(textarea);
+          textarea.select();
+          copied = document.execCommand("copy");
+          document.body.removeChild(textarea);
+        }
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (
+      unmountedRef.current ||
+      requestEpochRef.current !== reqEpoch ||
+      activeDomainIdRef.current !== targetDomainId
+    ) {
+      return;
+    }
+
+    if (copied) {
+      setCopiedKey(key);
+      announce(`Copied ${label} to clipboard.`);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        if (
+          !unmountedRef.current &&
+          requestEpochRef.current === reqEpoch &&
+          activeDomainIdRef.current === targetDomainId
+        ) {
+          setCopiedKey(null);
+        }
+      }, 2000);
+    } else {
+      setCopyError({
+        label,
+        value,
+        message:
+          "Clipboard copy was blocked by your browser — copy the value below manually:",
+      });
+    }
+  };
+
+  const handleSyncResend = async () => {
+    if (busyRef.current || isBusy || !isPro || domain.status === "suspended") {
+      return;
+    }
+    const reqEpoch = requestEpochRef.current;
+    const targetId = domain._id;
+    busyRef.current = true;
+    setIsSyncingResend(true);
+    setResendSyncError(null);
+    setResendSyncUpgradeUrl(null);
+    setResendSyncNotice(null);
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
+    try {
+      const res = await fetch("/api/domains/resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync", domainId: targetId }),
+        signal: controller.signal,
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        upgradeUrl?: string;
+        domain?: { resendStatus?: string };
+      };
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+
+      if (!res.ok) {
+        setResendSyncError(
+          payload.error ??
+            "Could not sync this domain with Resend right now. Please try again."
+        );
+        if (typeof payload.upgradeUrl === "string" && payload.upgradeUrl) {
+          setResendSyncUpgradeUrl(payload.upgradeUrl);
+        }
+        return;
+      }
+
+      // Clear any cached live-verify Resend records so freshly synced Convex records display immediately
+      setLiveChecksState((prev) =>
+        prev ? { ...prev, resendRecords: undefined } : null
+      );
+      onResendSynced?.();
+
+      const status = payload.domain?.resendStatus;
+      const msg =
+        status === "verified"
+          ? `${domain.name} is synced and verified in Resend.`
+          : `Synced ${domain.name} with Resend. Add the Resend DNS records below and click Verify now.`;
+      setResendSyncNotice(msg);
+    } catch {
+      if (
+        controller.signal.aborted ||
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setResendSyncError(
+        "Network error while syncing with Resend. Please try again."
+      );
+    } finally {
+      if (fetchAbortRef.current === controller) {
+        fetchAbortRef.current = null;
+      }
+      if (
+        requestEpochRef.current === reqEpoch &&
+        activeDomainIdRef.current === targetId
+      ) {
+        busyRef.current = false;
+        if (!unmountedRef.current) {
+          setIsSyncingResend(false);
+        }
+      }
+    }
+  };
+
+  const handleVerifyDns = async () => {
+    if (busyRef.current || isBusy || domain.status === "suspended") return;
+    const reqEpoch = requestEpochRef.current;
+    const targetId = domain._id;
+    const priorLastCheckedAt = domain.dnsLastCheckedAt;
+    const priorResendSyncedAt = domain.resendSyncedAt;
+    const priorResendLastVerifiedAt = domain.resendLastVerifiedAt;
+    busyRef.current = true;
+    setIsVerifying(true);
+    setActionError(null);
+    setActionWarning(null);
+    setActionSuccess(null);
+
+    try {
+      const result = await verifyDomainDns({ id: targetId });
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      const parsedTs = Date.parse(result.timestamp);
+      setLiveChecksState({
+        checks: result.checks,
+        resendRecords: result.resendRecords,
+        capturedLastCheckedAt: Number.isFinite(parsedTs)
+          ? parsedTs
+          : priorLastCheckedAt,
+        capturedResendSyncedAt: priorResendSyncedAt,
+        capturedResendLastVerifiedAt: priorResendLastVerifiedAt,
+      });
+
+      const hasResend = Boolean(domain.resendDomainId);
+      const resendPassed = !hasResend || result.resendStatus === "verified";
+
+      if (result.verified && resendPassed) {
+        const msg = hasResend
+          ? `Core DNS (MX, SPF, DKIM) and Resend custom sending verified for ${domain.name}.`
+          : `All required DNS records (MX, SPF, and DKIM) verified for ${domain.name}.`;
+        setActionSuccess(msg);
+        onVerified?.();
+      } else if (result.verified && hasResend && !resendPassed) {
+        if (result.resendStatus === "failed") {
+          setActionWarning(
+            `Core DNS passed for ${domain.name}, but Resend verification failed. Outbound mail will use noreply@mail.hustlelaunch.com until Resend DNS records verify.`
+          );
+        } else {
+          setActionSuccess(
+            `Core DNS passed for ${domain.name}; Resend custom sending is still pending propagation. Automatic re-checks are scheduled.`
+          );
+        }
+      } else {
+        setActionError(
+          "Required MX, SPF, and DKIM DNS records are not all passing yet. Review each record below and click Re-check now after propagation."
+        );
+      }
+    } catch (err: unknown) {
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setActionError(
+        formatConvexError(
+          err,
+          "DNS verification could not complete right now. Please try again."
+        )
+      );
+    } finally {
+      if (
+        requestEpochRef.current === reqEpoch &&
+        activeDomainIdRef.current === targetId
+      ) {
+        busyRef.current = false;
+        if (!unmountedRef.current) {
+          setIsVerifying(false);
+        }
+      }
+    }
+  };
+
+  const handleRetryKeygen = async () => {
+    if (busyRef.current || isBusy || domain.status === "suspended") return;
+    const reqEpoch = requestEpochRef.current;
+    const targetId = domain._id;
+    busyRef.current = true;
+    setIsRetryingKeygen(true);
+    setActionError(null);
+    setActionWarning(null);
+    setActionSuccess(null);
+
+    try {
+      await retryKeyGeneration({ id: targetId });
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setActionSuccess(
+        `Generated 2048-bit RSA DKIM key for ${domain.name}. Publish the TXT record below and click Verify now.`
+      );
+    } catch (err: unknown) {
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setActionError(
+        formatConvexError(
+          err,
+          "Could not generate DKIM signing key right now. Please try again."
+        )
+      );
+    } finally {
+      if (
+        requestEpochRef.current === reqEpoch &&
+        activeDomainIdRef.current === targetId
+      ) {
+        busyRef.current = false;
+        if (!unmountedRef.current) {
+          setIsRetryingKeygen(false);
+        }
+      }
+    }
+  };
+
+  const handlePrepareRotation = async () => {
+    if (busyRef.current || isBusy || !sendReady) return;
+    const reqEpoch = requestEpochRef.current;
+    const targetId = domain._id;
+    busyRef.current = true;
+    setIsRotating(true);
+    setRotationError(null);
+    setRotationNotice(null);
+    try {
+      const staged = await prepareDkimRotation({ id: targetId });
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setRotationNotice(
+        `Staged new 2048-bit RSA key under ${staged.host}.${domain.name}. Add the new TXT record before activating.`
+      );
+    } catch (err: unknown) {
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setRotationError(
+        formatConvexError(
+          err,
+          "Could not stage DKIM key rotation right now. Please try again."
+        )
+      );
+    } finally {
+      if (
+        requestEpochRef.current === reqEpoch &&
+        activeDomainIdRef.current === targetId
+      ) {
+        busyRef.current = false;
+        if (!unmountedRef.current) {
+          setIsRotating(false);
+        }
+      }
+    }
+  };
+
+  const handleCompleteRotation = async () => {
+    if (
+      busyRef.current ||
+      isBusy ||
+      !dnsRecords.dkimRotation ||
+      domain.status === "suspended"
+    ) {
+      return;
+    }
+    const reqEpoch = requestEpochRef.current;
+    const targetId = domain._id;
+    busyRef.current = true;
+    setIsRotating(true);
+    setRotationError(null);
+    setRotationNotice(null);
+    try {
+      const res = await completeDkimRotation({ id: targetId });
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      if (res.verified && res.promoted) {
+        setRotationNotice(
+          `Activated new DKIM selector ${res.selector}. Keep ${res.previousSelector ?? "your previous selector"}._domainkey published for 24–48 hours while in-flight mail delivers.`
+        );
+      } else {
+        setRotationError(
+          res.failureReason ??
+            `New DKIM TXT record at ${res.host} was not found or did not match yet.`
+        );
+      }
+    } catch (err: unknown) {
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setRotationError(
+        formatConvexError(
+          err,
+          "Could not verify staged DKIM key right now. Please try again."
+        )
+      );
+    } finally {
+      if (
+        requestEpochRef.current === reqEpoch &&
+        activeDomainIdRef.current === targetId
+      ) {
+        busyRef.current = false;
+        if (!unmountedRef.current) {
+          setIsRotating(false);
+        }
+      }
+    }
+  };
+
+  const handleConfirmCancelRotation = async () => {
+    if (busyRef.current || isBusy) return;
+    const reqEpoch = requestEpochRef.current;
+    const targetId = domain._id;
+    busyRef.current = true;
+    setIsRotating(true);
+    setCancelError(null);
+    setRotationError(null);
+    setRotationNotice(null);
+    try {
+      await cancelDkimRotation({ id: targetId });
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setCancelDialogOpen(false);
+      setRotationNotice(
+        `Cancelled staged DKIM key rotation for ${domain.name}.`
+      );
+    } catch (err: unknown) {
+      if (
+        unmountedRef.current ||
+        requestEpochRef.current !== reqEpoch ||
+        activeDomainIdRef.current !== targetId
+      ) {
+        return;
+      }
+      setCancelError(
+        formatConvexError(err, "Could not cancel DKIM key rotation.")
+      );
+    } finally {
+      if (
+        requestEpochRef.current === reqEpoch &&
+        activeDomainIdRef.current === targetId
+      ) {
+        busyRef.current = false;
+        if (!unmountedRef.current) {
+          setIsRotating(false);
+        }
+      }
+    }
+  };
+
+  return (
+    <>
+      <DomainDnsPanelContent
+        domain={domain}
+        dnsRecords={dnsRecords}
+        view={view}
+        showDkimRotation={showDkimRotation}
+        isPro={isPro}
+        isProLoading={isProLoading}
+        isVerifying={isVerifying}
+        isSyncingResend={isSyncingResend}
+        isRetryingKeygen={isRetryingKeygen}
+        isRotating={isRotating}
+        isBusy={isBusy}
+        nowMs={nowMs}
+        activeChecks={activeChecks}
+        liveResendRecords={liveChecksState?.resendRecords}
+        actionError={actionError}
+        actionWarning={actionWarning}
+        actionSuccess={actionSuccess}
+        resendSyncError={resendSyncError}
+        resendSyncUpgradeUrl={resendSyncUpgradeUrl}
+        resendSyncNotice={resendSyncNotice}
+        rotationError={rotationError}
+        rotationNotice={rotationNotice}
+        copiedKey={copiedKey}
+        copyError={copyError}
+        localAnnouncement={localAnnouncement}
+        hasExternalAnnouncer={Boolean(onStatusAnnounce)}
+        onCopy={(k, l, v) => void handleCopy(k, l, v)}
+        onVerifyNow={() => void handleVerifyDns()}
+        onSyncResend={() => void handleSyncResend()}
+        onRetryKeygen={() => void handleRetryKeygen()}
+        onPrepareRotation={() => void handlePrepareRotation()}
+        onCompleteRotation={() => void handleCompleteRotation()}
+        onOpenCancelRotation={() => {
+          setCancelError(null);
+          setCancelDialogOpen(true);
+        }}
+        onContinueWithFallback={onContinueWithFallback}
+      />
 
       {/* Confirmation dialog for cancelling a staged DKIM rotation */}
       <Dialog
@@ -1379,6 +2424,6 @@ export function DomainDnsPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }

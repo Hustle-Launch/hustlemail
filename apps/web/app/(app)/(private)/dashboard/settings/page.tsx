@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { clerkDarkAppearance, useClerkEnabled } from "@/components/clerk-provider";
 import { useConvexEnabled } from "@/components/convex-provider";
+import { ProEntitlementBridge } from "@/components/billing/pro-entitlement";
 import {
   DashboardErrorBoundary,
   DashboardNoDomainsState,
@@ -579,8 +580,9 @@ function DomainSettingsLiveSection({
               DNS &amp; DKIM Verification
             </h2>
             <p className="text-sm text-zinc-400">
-              Exact per-domain 2048-bit RSA DKIM, MX, SPF, and DMARC records,
-              live verification status, and key rotation
+              Exact Resend custom-sending records, per-domain 2048-bit RSA DKIM,
+              MX, SPF, and DMARC records, live verification status, and key
+              rotation
             </p>
           </div>
         </div>
@@ -591,15 +593,21 @@ function DomainSettingsLiveSection({
             className="h-48 rounded-lg bg-zinc-800/50 animate-pulse"
           />
         ) : (
-          <DomainDnsPanel
-            key={selectedDomain._id}
-            domain={selectedDomain}
-            dnsRecords={dnsRecords}
-            view="full"
-            showDkimRotation
-            onStatusAnnounce={setStatusAnnouncement}
-            onBusyChange={setIsDnsBusy}
-          />
+          <ProEntitlementBridge>
+            {({ isPro, isProLoading }) => (
+              <DomainDnsPanel
+                key={selectedDomain._id}
+                domain={selectedDomain}
+                dnsRecords={dnsRecords}
+                view="full"
+                showDkimRotation
+                isPro={isPro}
+                isProLoading={isProLoading}
+                onStatusAnnounce={setStatusAnnouncement}
+                onBusyChange={setIsDnsBusy}
+              />
+            )}
+          </ProEntitlementBridge>
         )}
       </section>
 

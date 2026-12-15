@@ -13,34 +13,54 @@ import {
   FIRST_AUTO_CHECK_DELAY_MS,
   KEYGEN_RETRY_COOLDOWN_MS,
   MANUAL_VERIFY_COOLDOWN_MS,
+  MAX_DAILY_RESEND_SYNCS_PER_OWNER,
   MAX_DNS_CHECK_VALUE_BYTES,
   MAX_DNS_ERROR_BYTES,
+  MAX_RESEND_DOMAIN_ID_BYTES,
+  MAX_RESEND_META_FIELD_BYTES,
+  MAX_RESEND_RECORD_HOST_BYTES,
   MAX_SCHEDULED_DNS_RETRIES,
+  MAX_SCHEDULED_RESEND_RETRIES,
   MAX_SCHEDULED_VERIFY_BATCH,
+  RESEND_DOMAIN_ID_RE,
+  RESEND_SYNC_COOLDOWN_MS,
   ROTATION_PREPARE_COOLDOWN_MS,
   STALE_KEYGEN_MS,
   createGenerationNonce,
+  createResendLockId,
   createVerifyLockId,
   formatDkimTxtValue,
   formatZoneFileTxtValue,
   getNextDnsRetryDelayMs,
   isDomainDkimVerified,
+  isDomainSendReady,
   isValidDkimFqdn,
   isValidDkimPublicKey,
   isValidDkimSelector,
   normalizeDkimSelector,
+  sanitizeCopyableDnsField,
   sanitizeDnsText,
   splitDnsTxtChunks,
   type DkimStatus,
   type DnsVerificationState,
   type DomainStatus,
+  type ResendDnsRecord,
+  type ResendDomainStatus,
 } from "./dkim_shared";
 import {
   MAX_DOMAINS,
   MAX_MAILBOXES_PER_DOMAIN,
   getRecentUtcDayRange,
   toSafeDomain,
+  toUtcDayKey,
 } from "./limits";
+import {
+  RESEND_RETRY_AFTER_MAX_MS,
+  RESEND_RETRY_AFTER_MIN_MS,
+  isReservedPlatformResendDomain,
+  normalizeResendDomainStatus,
+  sanitizeResendRecords,
+} from "./resend_domains";
 import { readDomainWeeklyTotal } from "./stats";
 
 /**
@@ -118,7 +138,23 @@ export function buildDomainDnsRecords(
     | "pendingDkimPublicKey"
     | "spfRecord"
     | "dmarcRecord"
-  >
+  > &
+    Partial<
+      Pick<
+        Doc<"domains">,
+        | "resendDomainId"
+        | "resendRegion"
+        | "resendStatus"
+        | "resendRawStatus"
+        | "resendReturnPath"
+        | "resendRecords"
+        | "resendSyncedAt"
+        | "resendLastVerifiedAt"
+        | "resendVerifyAttempts"
+        | "resendNextCheckAt"
+        | "resendLastError"
+      >
+    >
 ) {
   const hasValidKey =
     isValidDkimSelector(domain.dkimSelector) &&
@@ -148,6 +184,10 @@ export function buildDomainDnsRecords(
   const rotationValue = hasPendingRotation
     ? formatDkimTxtValue(domain.pendingDkimPublicKey!)
     : "";
+
+  const hasResendSync =
+    typeof domain.resendDomainId === "string" &&
+    RESEND_DOMAIN_ID_RE.test(domain.resendDomainId.trim());
 
   return {
     mx: {
@@ -204,6 +244,37 @@ export function buildDomainDnsRecords(
       value: "mail.hustlelaunch.com",
       description: `Optional custom webmail address at app.${domain.name}`,
     },
+    ...(hasResendSync
+      ? {
+          resend: {
+            domainId: domain.resendDomainId!.trim(),
+            ...(domain.resendRegion ? { region: domain.resendRegion } : {}),
+            status: (domain.resendStatus ?? "pending") as ResendDomainStatus,
+            ...(domain.resendRawStatus
+              ? { rawStatus: domain.resendRawStatus }
+              : {}),
+            ...(domain.resendReturnPath
+              ? { returnPath: domain.resendReturnPath }
+              : {}),
+            records: Array.isArray(domain.resendRecords)
+              ? domain.resendRecords
+              : [],
+            ...(domain.resendSyncedAt !== undefined
+              ? { syncedAt: domain.resendSyncedAt }
+              : {}),
+            ...(domain.resendLastVerifiedAt !== undefined
+              ? { lastVerifiedAt: domain.resendLastVerifiedAt }
+              : {}),
+            verifyAttempts: domain.resendVerifyAttempts ?? 0,
+            ...(domain.resendNextCheckAt !== undefined
+              ? { nextCheckAt: domain.resendNextCheckAt }
+              : {}),
+            ...(domain.resendLastError
+              ? { lastError: domain.resendLastError }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -477,6 +548,10 @@ export async function markDomainVerifiedHandler(
     throw new Error("Domain cannot be verified without a provisioned 2048-bit DKIM key");
   }
 
+  const clearMatchingResendLock =
+    Boolean(domain.dnsVerifyLockId) &&
+    domain.resendVerifyLockId === domain.dnsVerifyLockId;
+
   await ctx.db.patch(args.id, {
     status: "active",
     dkimStatus: "verified",
@@ -486,7 +561,11 @@ export async function markDomainVerifiedHandler(
     dnsLastCheckedAt: nowMs,
     dnsNextCheckAt: undefined,
     dnsVerifyLockId: undefined,
+    dnsVerifyPreviousState: undefined,
     dnsLastError: undefined,
+    ...(clearMatchingResendLock
+      ? { resendVerifyLockId: undefined, resendVerifyLeaseUntil: undefined }
+      : {}),
   });
 }
 
@@ -690,21 +769,439 @@ export async function markKeyGenerationFailedHandler(
   return { updated: true };
 }
 
+export interface PersistedResendOutcome {
+  kind: "ok" | "not_found" | "auth_error" | "rate_limited" | "transient_error";
+  status?: ResendDomainStatus;
+  rawStatus?: string;
+  region?: string;
+  returnPath?: string;
+  records?: ResendDnsRecord[];
+  verifyTriggered?: boolean;
+  retryAfterMs?: number;
+  errorMessage?: string;
+}
+
+export interface ComputedResendPatchResult {
+  patch: Partial<Doc<"domains">>;
+  resendStatus: ResendDomainStatus;
+  resendRawStatus?: string;
+  resendVerifyAttempts: number;
+  resendNextCheckAt?: number;
+  resendLastError?: string;
+}
+
+function clampRetryAfterMs(raw: number | undefined): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    return undefined;
+  }
+  return Math.max(
+    RESEND_RETRY_AFTER_MIN_MS,
+    Math.min(RESEND_RETRY_AFTER_MAX_MS, Math.round(raw))
+  );
+}
+
 /**
- * Lists up to `MAX_SCHEDULED_VERIFY_BATCH` combined rows:
- * 1. Stale `"verifying"` rows whose lease expired (`dnsNextCheckAt > 0 && <= nowMs`)
- * 2. Due `"pending"` rows ready for scheduled DNS re-check (`dnsNextCheckAt > 0 && <= nowMs`)
- * Always uses strict numeric lower bound `gt("dnsNextCheckAt", 0)` so `undefined` docs
- * (unready/generating/suspended/verified) never starve due domains.
+ * Shared Resend verification transition logic used atomically by BOTH
+ * `applyDomainVerificationResultHandler` (manual + DNS/Resend cron) and
+ * `applyResendVerificationResultHandler` (Resend-only cron).
+ */
+export function computeResendVerificationPatch(params: {
+  domain: Pick<
+    Doc<"domains">,
+    | "resendStatus"
+    | "resendRawStatus"
+    | "resendLastVerifiedAt"
+    | "resendVerifyAttempts"
+    | "resendNextCheckAt"
+    | "resendLastError"
+  >;
+  mode: "manual" | "scheduled";
+  outcome: PersistedResendOutcome;
+  nowMs: number;
+}): ComputedResendPatchResult {
+  const { domain, mode, outcome, nowMs } = params;
+  const priorStatus: ResendDomainStatus = domain.resendStatus ?? "pending";
+  const currentAttempts = domain.resendVerifyAttempts ?? 0;
+
+  const baseClearLock: Partial<Doc<"domains">> = {
+    resendVerifyLockId: undefined,
+    resendVerifyLeaseUntil: undefined,
+  };
+
+  if (outcome.kind === "not_found") {
+    const safeError = sanitizeDnsText(
+      outcome.errorMessage ??
+        "Domain was not found in Resend — click Re-sync with Resend to reconnect it.",
+      MAX_DNS_ERROR_BYTES
+    );
+    return {
+      patch: {
+        ...baseClearLock,
+        resendStatus: "failed",
+        resendRawStatus: "not_found",
+        resendRegion: undefined,
+        resendReturnPath: undefined,
+        resendRecords: undefined,
+        resendNextCheckAt: undefined,
+        resendLastError: safeError,
+      },
+      resendStatus: "failed",
+      resendRawStatus: "not_found",
+      resendVerifyAttempts: currentAttempts,
+      resendLastError: safeError,
+    };
+  }
+
+  if (outcome.kind === "auth_error") {
+    const safeError = sanitizeDnsText(
+      outcome.errorMessage ??
+        "Resend API authentication failed for domain management.",
+      MAX_DNS_ERROR_BYTES
+    );
+    if (priorStatus === "verified") {
+      return {
+        patch: {
+          ...baseClearLock,
+          resendNextCheckAt: undefined,
+          resendLastError: safeError,
+        },
+        resendStatus: "verified",
+        resendRawStatus: domain.resendRawStatus,
+        resendVerifyAttempts: currentAttempts,
+        resendLastError: safeError,
+      };
+    }
+    return {
+      patch: {
+        ...baseClearLock,
+        resendStatus: priorStatus,
+        resendNextCheckAt: undefined,
+        resendLastError: safeError,
+      },
+      resendStatus: priorStatus,
+      resendRawStatus: domain.resendRawStatus,
+      resendVerifyAttempts: currentAttempts,
+      resendLastError: safeError,
+    };
+  }
+
+  if (outcome.kind === "rate_limited") {
+    const safeError = sanitizeDnsText(
+      outcome.errorMessage ??
+        "Resend rate limit reached temporarily — please try again shortly.",
+      MAX_DNS_ERROR_BYTES
+    );
+    if (priorStatus === "verified") {
+      return {
+        patch: {
+          ...baseClearLock,
+          resendNextCheckAt: undefined,
+          resendLastError: safeError,
+        },
+        resendStatus: "verified",
+        resendRawStatus: domain.resendRawStatus,
+        resendVerifyAttempts: currentAttempts,
+        resendLastError: safeError,
+      };
+    }
+    if (priorStatus === "failed") {
+      return {
+        patch: {
+          ...baseClearLock,
+          resendStatus: "failed",
+          resendNextCheckAt: undefined,
+          resendLastError: safeError,
+        },
+        resendStatus: "failed",
+        resendRawStatus: domain.resendRawStatus,
+        resendVerifyAttempts: currentAttempts,
+        resendLastError: safeError,
+      };
+    }
+    // Rate-limited pending: DO NOT increment resendVerifyAttempts; reschedule respecting Retry-After
+    const backoffDelay = getNextDnsRetryDelayMs(Math.max(1, currentAttempts));
+    const retryAfter = clampRetryAfterMs(outcome.retryAfterMs) ?? 0;
+    const nextCheckAt = nowMs + Math.max(backoffDelay, retryAfter);
+    return {
+      patch: {
+        ...baseClearLock,
+        resendStatus: "pending",
+        resendNextCheckAt: nextCheckAt,
+        resendLastError: safeError,
+      },
+      resendStatus: "pending",
+      resendRawStatus: domain.resendRawStatus,
+      resendVerifyAttempts: currentAttempts,
+      resendNextCheckAt: nextCheckAt,
+      resendLastError: safeError,
+    };
+  }
+
+  if (outcome.kind === "transient_error") {
+    const safeError = sanitizeDnsText(
+      outcome.errorMessage ??
+        "Could not reach Resend right now — please try again shortly.",
+      MAX_DNS_ERROR_BYTES
+    );
+    if (priorStatus === "verified") {
+      return {
+        patch: {
+          ...baseClearLock,
+          resendNextCheckAt: undefined,
+          resendLastError: safeError,
+        },
+        resendStatus: "verified",
+        resendRawStatus: domain.resendRawStatus,
+        resendVerifyAttempts: currentAttempts,
+        resendLastError: safeError,
+      };
+    }
+    if (priorStatus === "failed") {
+      return {
+        patch: {
+          ...baseClearLock,
+          resendStatus: "failed",
+          resendNextCheckAt: undefined,
+          resendLastError: safeError,
+        },
+        resendStatus: "failed",
+        resendRawStatus: domain.resendRawStatus,
+        resendVerifyAttempts: currentAttempts,
+        resendLastError: safeError,
+      };
+    }
+    const nextAttempts =
+      mode === "scheduled" ? currentAttempts + 1 : currentAttempts;
+    if (mode === "scheduled" && nextAttempts >= MAX_SCHEDULED_RESEND_RETRIES) {
+      return {
+        patch: {
+          ...baseClearLock,
+          resendStatus: "failed",
+          resendVerifyAttempts: nextAttempts,
+          resendNextCheckAt: undefined,
+          resendLastError: safeError,
+        },
+        resendStatus: "failed",
+        resendRawStatus: domain.resendRawStatus,
+        resendVerifyAttempts: nextAttempts,
+        resendLastError: safeError,
+      };
+    }
+    const nextCheckAt =
+      mode === "manual" &&
+      typeof domain.resendNextCheckAt === "number" &&
+      domain.resendNextCheckAt > nowMs
+        ? domain.resendNextCheckAt
+        : nowMs + getNextDnsRetryDelayMs(Math.max(1, nextAttempts));
+    return {
+      patch: {
+        ...baseClearLock,
+        resendStatus: "pending",
+        resendVerifyAttempts: nextAttempts,
+        resendNextCheckAt: nextCheckAt,
+        resendLastError: safeError,
+      },
+      resendStatus: "pending",
+      resendRawStatus: domain.resendRawStatus,
+      resendVerifyAttempts: nextAttempts,
+      resendNextCheckAt: nextCheckAt,
+      resendLastError: safeError,
+    };
+  }
+
+  // outcome.kind === "ok"
+  const normalized = normalizeResendDomainStatus(
+    outcome.rawStatus ?? outcome.status
+  );
+  const safeRecords =
+    outcome.records !== undefined
+      ? sanitizeResendRecords(outcome.records)
+      : undefined;
+  const safeRegion =
+    outcome.region !== undefined
+      ? (sanitizeCopyableDnsField(outcome.region, MAX_RESEND_META_FIELD_BYTES) ??
+        undefined)
+      : undefined;
+  const safeReturnPath =
+    outcome.returnPath !== undefined
+      ? (sanitizeCopyableDnsField(
+          outcome.returnPath,
+          MAX_RESEND_RECORD_HOST_BYTES
+        ) ?? undefined)
+      : undefined;
+
+  const commonMetadata: Partial<Doc<"domains">> = {
+    ...baseClearLock,
+    resendRawStatus: normalized.rawStatus,
+    ...(safeRecords !== undefined ? { resendRecords: safeRecords } : {}),
+    ...(safeRegion !== undefined ? { resendRegion: safeRegion } : {}),
+    ...(safeReturnPath !== undefined ? { resendReturnPath: safeReturnPath } : {}),
+  };
+
+  if (normalized.status === "verified") {
+    return {
+      patch: {
+        ...commonMetadata,
+        resendStatus: "verified",
+        resendLastVerifiedAt: domain.resendLastVerifiedAt ?? nowMs,
+        resendVerifyAttempts: 0,
+        resendNextCheckAt: undefined,
+        resendLastError: undefined,
+      },
+      resendStatus: "verified",
+      resendRawStatus: normalized.rawStatus,
+      resendVerifyAttempts: 0,
+    };
+  }
+
+  // Manual eventual-consistency grace: Resend POST /verify is async, so an immediate GET
+  // milliseconds later can still return pre-trigger "failed"/"partially_failed". Re-arm
+  // bounded cron re-check so the async completion is caught cleanly.
+  if (
+    normalized.status === "failed" &&
+    mode === "manual" &&
+    outcome.verifyTriggered === true &&
+    priorStatus === "failed"
+  ) {
+    const nextCheckAt = nowMs + FIRST_AUTO_CHECK_DELAY_MS;
+    const safeError = sanitizeDnsText(
+      "Resend verification check triggered — awaiting DNS confirmation.",
+      MAX_DNS_ERROR_BYTES
+    );
+    return {
+      patch: {
+        ...commonMetadata,
+        resendStatus: "pending",
+        resendVerifyAttempts: 0,
+        resendNextCheckAt: nextCheckAt,
+        resendLastError: safeError,
+      },
+      resendStatus: "pending",
+      resendRawStatus: normalized.rawStatus,
+      resendVerifyAttempts: 0,
+      resendNextCheckAt: nextCheckAt,
+      resendLastError: safeError,
+    };
+  }
+
+  if (normalized.status === "failed") {
+    const safeError = sanitizeDnsText(
+      outcome.errorMessage ??
+        "Resend DNS verification failed — check your Resend DNS records and click Verify now.",
+      MAX_DNS_ERROR_BYTES
+    );
+    return {
+      patch: {
+        ...commonMetadata,
+        resendStatus: "failed",
+        resendNextCheckAt: undefined,
+        resendLastError: safeError,
+      },
+      resendStatus: "failed",
+      resendRawStatus: normalized.rawStatus,
+      resendVerifyAttempts: currentAttempts,
+      resendLastError: safeError,
+    };
+  }
+
+  // normalized.status === "pending" (not_started / pending / partially_verified / temporary_failure)
+  if (mode === "manual") {
+    const transitioningIntoPending = priorStatus !== "pending";
+    const nextAttempts = transitioningIntoPending ? 0 : currentAttempts;
+    const delayMs =
+      transitioningIntoPending || nextAttempts === 0
+        ? FIRST_AUTO_CHECK_DELAY_MS
+        : getNextDnsRetryDelayMs(Math.max(1, nextAttempts));
+    const nextCheckAt = nowMs + delayMs;
+    const pendingError =
+      normalized.rawStatus === "temporary_failure"
+        ? sanitizeDnsText(
+            "Resend reported a temporary DNS check failure — automatic re-checks remain active.",
+            MAX_DNS_ERROR_BYTES
+          )
+        : undefined;
+    return {
+      patch: {
+        ...commonMetadata,
+        resendStatus: "pending",
+        resendVerifyAttempts: nextAttempts,
+        resendNextCheckAt: nextCheckAt,
+        resendLastError: pendingError,
+      },
+      resendStatus: "pending",
+      resendRawStatus: normalized.rawStatus,
+      resendVerifyAttempts: nextAttempts,
+      resendNextCheckAt: nextCheckAt,
+      resendLastError: pendingError,
+    };
+  }
+
+  // Scheduled pending
+  const nextAttempts = currentAttempts + 1;
+  if (nextAttempts >= MAX_SCHEDULED_RESEND_RETRIES) {
+    const safeError = sanitizeDnsText(
+      "Resend verification failed after maximum scheduled retries — verify your DNS records and click Verify now.",
+      MAX_DNS_ERROR_BYTES
+    );
+    return {
+      patch: {
+        ...commonMetadata,
+        resendStatus: "failed",
+        resendVerifyAttempts: nextAttempts,
+        resendNextCheckAt: undefined,
+        resendLastError: safeError,
+      },
+      resendStatus: "failed",
+      resendRawStatus: normalized.rawStatus,
+      resendVerifyAttempts: nextAttempts,
+      resendLastError: safeError,
+    };
+  }
+
+  const nextCheckAt = nowMs + getNextDnsRetryDelayMs(Math.max(1, nextAttempts));
+  const pendingError =
+    normalized.rawStatus === "temporary_failure"
+      ? sanitizeDnsText(
+          "Resend reported a temporary DNS check failure — retrying automatically.",
+          MAX_DNS_ERROR_BYTES
+        )
+      : undefined;
+  return {
+    patch: {
+      ...commonMetadata,
+      resendStatus: "pending",
+      resendVerifyAttempts: nextAttempts,
+      resendNextCheckAt: nextCheckAt,
+      resendLastError: pendingError,
+    },
+    resendStatus: "pending",
+    resendRawStatus: normalized.rawStatus,
+    resendVerifyAttempts: nextAttempts,
+    resendNextCheckAt: nextCheckAt,
+    resendLastError: pendingError,
+  };
+}
+
+/**
+ * Lists up to `MAX_SCHEDULED_VERIFY_BATCH` combined rows across:
+ * 1. Stale `"verifying"` DNS rows (`dnsNextCheckAt > 0 && <= nowMs`)
+ * 2. Due `"pending"` DNS rows (`dnsNextCheckAt > 0 && <= nowMs`)
+ * 3. Due `"pending"` Resend-only rows (`resendNextCheckAt > 0 && <= nowMs`, deduped against 1 & 2)
+ * Always uses strict numeric lower bounds `gt(..., 0)` so `undefined` docs never starve due rows.
  */
 export async function listDueVerificationDomainsHandler(
   ctx: QueryCtx,
-  args: { nowMs: number; limit?: number }
+  args: { nowMs: number; limit?: number; includeResendOnly?: boolean }
 ) {
+  const rawLimit =
+    typeof args.limit === "number" && Number.isFinite(args.limit)
+      ? args.limit
+      : MAX_SCHEDULED_VERIFY_BATCH;
   const cap = Math.max(
     1,
-    Math.min(MAX_SCHEDULED_VERIFY_BATCH, Math.floor(args.limit ?? MAX_SCHEDULED_VERIFY_BATCH))
+    Math.min(MAX_SCHEDULED_VERIFY_BATCH, Math.floor(rawLimit))
   );
+  const includeResendOnly = args.includeResendOnly !== false;
 
   const staleVerifying = await ctx.db
     .query("domains")
@@ -717,24 +1214,81 @@ export async function listDueVerificationDomainsHandler(
     .order("asc")
     .take(cap);
 
-  const remaining = cap - staleVerifying.length;
-  const duePending =
-    remaining > 0
+  const seen = new Set<string>();
+  const staleVerifyingIds = staleVerifying.map((d) => {
+    seen.add(String(d._id));
+    return d._id;
+  });
+
+  const remainingAfterStale = cap - staleVerifyingIds.length;
+  const duePendingIds: Id<"domains">[] = [];
+  const dueResendOnlyIds: Id<"domains">[] = [];
+
+  if (remainingAfterStale > 0) {
+    const pendingCandidates = await ctx.db
+      .query("domains")
+      .withIndex("by_dns_state_next_check", (q) =>
+        q
+          .eq("dnsVerificationState", "pending")
+          .gt("dnsNextCheckAt", 0)
+          .lte("dnsNextCheckAt", args.nowMs)
+      )
+      .order("asc")
+      .take(remainingAfterStale);
+
+    const resendCandidates = includeResendOnly
       ? await ctx.db
           .query("domains")
-          .withIndex("by_dns_state_next_check", (q) =>
+          .withIndex("by_resend_status_next_check", (q) =>
             q
-              .eq("dnsVerificationState", "pending")
-              .gt("dnsNextCheckAt", 0)
-              .lte("dnsNextCheckAt", args.nowMs)
+              .eq("resendStatus", "pending")
+              .gt("resendNextCheckAt", 0)
+              .lte("resendNextCheckAt", args.nowMs)
           )
           .order("asc")
-          .take(remaining)
+          .take(cap)
       : [];
 
+    // Fair-share reserve: guarantee Resend-only domains up to min(3, floor(remaining / 2))
+    // slots so DNS-pending bursts cannot starve Resend verification, while spilling any unused
+    // slots cleanly back to DNS-pending (and vice versa) so total stays <= cap with zero waste.
+    const pendingSet = new Set(pendingCandidates.map((d) => String(d._id)));
+    const uniqueResendOnly = resendCandidates.filter((d) => {
+      const key = String(d._id);
+      return !seen.has(key) && !pendingSet.has(key);
+    });
+
+    const resendReserve = includeResendOnly
+      ? Math.min(3, Math.floor(remainingAfterStale / 2))
+      : 0;
+    const targetResendMin = Math.min(resendReserve, uniqueResendOnly.length);
+    const maxPendingSlots = remainingAfterStale - targetResendMin;
+
+    for (const candidate of pendingCandidates) {
+      if (duePendingIds.length >= maxPendingSlots) break;
+      const key = String(candidate._id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      duePendingIds.push(candidate._id);
+    }
+
+    const remainingForResend =
+      cap - staleVerifyingIds.length - duePendingIds.length;
+    if (includeResendOnly && remainingForResend > 0) {
+      for (const candidate of resendCandidates) {
+        if (dueResendOnlyIds.length >= remainingForResend) break;
+        const key = String(candidate._id);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        dueResendOnlyIds.push(candidate._id);
+      }
+    }
+  }
+
   return {
-    staleVerifyingIds: staleVerifying.map((d) => d._id),
-    duePendingIds: duePending.map((d) => d._id),
+    staleVerifyingIds,
+    duePendingIds,
+    dueResendOnlyIds,
   };
 }
 
@@ -762,12 +1316,44 @@ export async function recoverStaleVerifyingDomainHandler(
   const attempts = domain.dnsVerificationAttempts ?? 0;
   const priorState = domain.dnsVerifyPreviousState;
 
+  // Also clean up any matching or expired Resend lock held by the crashed verification run
+  const shouldClearResendLock =
+    Boolean(domain.resendVerifyLockId) &&
+    (domain.resendVerifyLockId === domain.dnsVerifyLockId ||
+      typeof domain.resendVerifyLeaseUntil !== "number" ||
+      domain.resendVerifyLeaseUntil <= nowMs);
+  const resendCleanupPatch: Partial<Doc<"domains">> = {};
+  if (shouldClearResendLock) {
+    resendCleanupPatch.resendVerifyLockId = undefined;
+    resendCleanupPatch.resendVerifyLeaseUntil = undefined;
+    if (domain.status === "suspended") {
+      resendCleanupPatch.resendNextCheckAt = undefined;
+    } else if (domain.resendStatus === "pending") {
+      const nextResendAttempts = (domain.resendVerifyAttempts ?? 0) + 1;
+      if (nextResendAttempts >= MAX_SCHEDULED_RESEND_RETRIES) {
+        resendCleanupPatch.resendStatus = "failed";
+        resendCleanupPatch.resendVerifyAttempts = nextResendAttempts;
+        resendCleanupPatch.resendNextCheckAt = undefined;
+        resendCleanupPatch.resendLastError = sanitizeDnsText(
+          "Resend verification failed after maximum scheduled retries — verify your DNS records and click Verify now.",
+          MAX_DNS_ERROR_BYTES
+        );
+      } else {
+        resendCleanupPatch.resendVerifyAttempts = nextResendAttempts;
+        resendCleanupPatch.resendNextCheckAt = nowMs;
+      }
+    }
+  } else if (domain.status === "suspended" && domain.resendNextCheckAt !== undefined) {
+    resendCleanupPatch.resendNextCheckAt = undefined;
+  }
+
   if (domain.status === "suspended") {
     await ctx.db.patch(args.domainId, {
       dnsVerificationState: "failed",
       dnsNextCheckAt: undefined,
       dnsVerifyLockId: undefined,
       dnsVerifyPreviousState: undefined,
+      ...resendCleanupPatch,
     });
     return { recovered: true, nextState: "failed" };
   }
@@ -782,6 +1368,7 @@ export async function recoverStaleVerifyingDomainHandler(
       dnsNextCheckAt: undefined,
       dnsVerifyLockId: undefined,
       dnsVerifyPreviousState: undefined,
+      ...resendCleanupPatch,
     });
     return { recovered: true, nextState: "verified" };
   }
@@ -799,6 +1386,7 @@ export async function recoverStaleVerifyingDomainHandler(
       dnsNextCheckAt: undefined,
       dnsVerifyLockId: undefined,
       dnsVerifyPreviousState: undefined,
+      ...resendCleanupPatch,
     });
     return { recovered: true, nextState: "failed" };
   }
@@ -808,6 +1396,7 @@ export async function recoverStaleVerifyingDomainHandler(
     dnsNextCheckAt: nowMs,
     dnsVerifyLockId: undefined,
     dnsVerifyPreviousState: undefined,
+    ...resendCleanupPatch,
   });
   return { recovered: true, nextState: "pending" };
 }
@@ -822,6 +1411,11 @@ export interface ClaimedVerificationDomain {
   previousStatus: DomainStatus;
   previousDkimStatus: DkimStatus | undefined;
   previousAttempts: number;
+  resendDomainId?: string;
+  resendStatus?: ResendDomainStatus;
+  resendLockId?: string;
+  resendVerifyAttempts?: number;
+  resendNextCheckAt?: number;
 }
 
 /**
@@ -859,6 +1453,12 @@ export async function claimDomainVerificationHandler(
   if (domain.status === "suspended") {
     if (args.mode === "manual") {
       throw new Error("Domain is suspended and cannot be verified");
+    }
+    if (domain.dnsNextCheckAt !== undefined || domain.resendNextCheckAt !== undefined) {
+      await ctx.db.patch(args.domainId, {
+        dnsNextCheckAt: undefined,
+        resendNextCheckAt: undefined,
+      });
     }
     return { claimed: false, skipReason: "suspended" };
   }
@@ -914,6 +1514,12 @@ export async function claimDomainVerificationHandler(
       return { claimed: false, skipReason: "not_due" };
     }
     if ((domain.dnsVerificationAttempts ?? 0) >= MAX_SCHEDULED_DNS_RETRIES) {
+      if (domain.dnsNextCheckAt !== undefined) {
+        await ctx.db.patch(args.domainId, {
+          dnsVerificationState: "failed",
+          dnsNextCheckAt: undefined,
+        });
+      }
       return { claimed: false, skipReason: "retries_exhausted" };
     }
   }
@@ -926,12 +1532,71 @@ export async function claimDomainVerificationHandler(
         (domain.status === "failed" ? "failed" : "pending");
 
   const lockId = createVerifyLockId(nowMs);
+
+  // Unified Resend CAS lock acquisition:
+  // - Manual mode: acquire Resend lock when `resendDomainId` is valid and no active Resend lease exists.
+  //   If another Resend sync/verify lease is active, omit `resendLockId` so local DNS still runs safely!
+  // - Scheduled mode: acquire Resend lock ONLY when Resend is genuinely pending & due (`resendNextCheckAt <= nowMs`)
+  //   and under retry cap (never polls already-verified, terminal-failed, or not-yet-due Resend domains!).
+  const cleanResendDomainId =
+    typeof domain.resendDomainId === "string" &&
+    RESEND_DOMAIN_ID_RE.test(domain.resendDomainId.trim())
+      ? domain.resendDomainId.trim()
+      : undefined;
+  const hasActiveResendLease =
+    Boolean(domain.resendVerifyLockId) &&
+    typeof domain.resendVerifyLeaseUntil === "number" &&
+    domain.resendVerifyLeaseUntil > nowMs;
+  const hadExpiredResendLease =
+    Boolean(domain.resendVerifyLockId) && !hasActiveResendLease;
+
+  let resendAttemptsForClaim = domain.resendVerifyAttempts ?? 0;
+  let resendLockId: string | undefined;
+  const resendPatch: Partial<Doc<"domains">> = {};
+
+  if (cleanResendDomainId && !hasActiveResendLease) {
+    if (args.mode === "manual") {
+      resendLockId = lockId;
+      resendPatch.resendVerifyLockId = lockId;
+      resendPatch.resendVerifyLeaseUntil = nowMs + DNS_VERIFY_LEASE_MS;
+    } else {
+      // Scheduled mode: handle expired-lease crash increment before checking retry cap
+      if (hadExpiredResendLease && domain.resendStatus === "pending") {
+        resendAttemptsForClaim += 1;
+        if (resendAttemptsForClaim >= MAX_SCHEDULED_RESEND_RETRIES) {
+          resendPatch.resendStatus = "failed";
+          resendPatch.resendVerifyAttempts = resendAttemptsForClaim;
+          resendPatch.resendNextCheckAt = undefined;
+          resendPatch.resendVerifyLockId = undefined;
+          resendPatch.resendVerifyLeaseUntil = undefined;
+        }
+      }
+
+      const isResendDue =
+        domain.resendStatus === "pending" &&
+        typeof domain.resendNextCheckAt === "number" &&
+        domain.resendNextCheckAt > 0 &&
+        domain.resendNextCheckAt <= nowMs &&
+        resendAttemptsForClaim < MAX_SCHEDULED_RESEND_RETRIES;
+
+      if (isResendDue) {
+        resendLockId = lockId;
+        resendPatch.resendVerifyLockId = lockId;
+        resendPatch.resendVerifyLeaseUntil = nowMs + DNS_VERIFY_LEASE_MS;
+        if (hadExpiredResendLease) {
+          resendPatch.resendVerifyAttempts = resendAttemptsForClaim;
+        }
+      }
+    }
+  }
+
   await ctx.db.patch(args.domainId, {
     dnsVerificationState: "verifying",
     dnsVerifyPreviousState: priorState,
     dnsNextCheckAt: nowMs + DNS_VERIFY_LEASE_MS,
     dnsVerifyLockId: lockId,
     ...(args.mode === "manual" ? { lastManualVerifyAt: nowMs } : {}),
+    ...resendPatch,
   });
 
   return {
@@ -944,6 +1609,15 @@ export async function claimDomainVerificationHandler(
     previousStatus: domain.status,
     previousDkimStatus: domain.dkimStatus,
     previousAttempts: domain.dnsVerificationAttempts ?? 0,
+    ...(cleanResendDomainId ? { resendDomainId: cleanResendDomainId } : {}),
+    ...(domain.resendStatus ? { resendStatus: domain.resendStatus } : {}),
+    ...(resendLockId ? { resendLockId } : {}),
+    ...(cleanResendDomainId
+      ? {
+          resendVerifyAttempts: resendAttemptsForClaim,
+          resendNextCheckAt: domain.resendNextCheckAt,
+        }
+      : {}),
   };
 }
 
@@ -989,6 +1663,9 @@ export async function applyDomainVerificationResultHandler(
     hadTransientError: boolean;
     checks: PersistedDnsCheck[];
     errorSummary?: string;
+    resendLockId?: string;
+    checkedResendDomainId?: string;
+    resendOutcome?: PersistedResendOutcome;
   },
   nowMs: number = Date.now()
 ): Promise<{
@@ -998,6 +1675,11 @@ export async function applyDomainVerificationResultHandler(
   dnsVerificationState: DnsVerificationState;
   attempts: number;
   nextCheckAt?: number;
+  resendStatus?: ResendDomainStatus;
+  resendRawStatus?: string;
+  resendVerifyAttempts?: number;
+  resendNextCheckAt?: number;
+  resendLastError?: string;
 }> {
   const domain = await ctx.db.get(args.domainId);
   if (!domain) {
@@ -1019,8 +1701,78 @@ export async function applyDomainVerificationResultHandler(
       dnsVerificationState: domain.dnsVerificationState ?? "pending",
       attempts: domain.dnsVerificationAttempts ?? 0,
       nextCheckAt: domain.dnsNextCheckAt,
+      ...(domain.resendStatus ? { resendStatus: domain.resendStatus } : {}),
+      ...(domain.resendRawStatus ? { resendRawStatus: domain.resendRawStatus } : {}),
+      ...(domain.resendVerifyAttempts !== undefined
+        ? { resendVerifyAttempts: domain.resendVerifyAttempts }
+        : {}),
+      ...(domain.resendNextCheckAt !== undefined
+        ? { resendNextCheckAt: domain.resendNextCheckAt }
+        : {}),
+      ...(domain.resendLastError ? { resendLastError: domain.resendLastError } : {}),
     };
   }
+
+  // Determine whether this run holds a valid Resend CAS lock matching the exact checked resendDomainId
+  const ownsResendLock =
+    Boolean(args.resendLockId) && domain.resendVerifyLockId === args.resendLockId;
+  const canApplyResendPatch =
+    ownsResendLock &&
+    domain.status !== "suspended" &&
+    Boolean(args.checkedResendDomainId) &&
+    domain.resendDomainId === args.checkedResendDomainId &&
+    args.resendOutcome !== undefined;
+
+  const computedResend = canApplyResendPatch
+    ? computeResendVerificationPatch({
+        domain,
+        mode: args.mode,
+        outcome: args.resendOutcome!,
+        nowMs,
+      })
+    : null;
+
+  const resendPatch: Partial<Doc<"domains">> = computedResend
+    ? computedResend.patch
+    : ownsResendLock
+      ? {
+          resendVerifyLockId: undefined,
+          resendVerifyLeaseUntil: undefined,
+          ...(domain.status === "suspended"
+            ? { resendNextCheckAt: undefined }
+            : {}),
+        }
+      : {};
+
+  const resendMeta = computedResend
+    ? {
+        resendStatus: computedResend.resendStatus,
+        ...(computedResend.resendRawStatus
+          ? { resendRawStatus: computedResend.resendRawStatus }
+          : {}),
+        resendVerifyAttempts: computedResend.resendVerifyAttempts,
+        ...(computedResend.resendNextCheckAt !== undefined
+          ? { resendNextCheckAt: computedResend.resendNextCheckAt }
+          : {}),
+        ...(computedResend.resendLastError
+          ? { resendLastError: computedResend.resendLastError }
+          : {}),
+      }
+    : {
+        ...(domain.resendStatus ? { resendStatus: domain.resendStatus } : {}),
+        ...(domain.resendRawStatus
+          ? { resendRawStatus: domain.resendRawStatus }
+          : {}),
+        ...(domain.resendVerifyAttempts !== undefined
+          ? { resendVerifyAttempts: domain.resendVerifyAttempts }
+          : {}),
+        ...(domain.resendNextCheckAt !== undefined
+          ? { resendNextCheckAt: domain.resendNextCheckAt }
+          : {}),
+        ...(domain.resendLastError
+          ? { resendLastError: domain.resendLastError }
+          : {}),
+      };
 
   // We own the lock, but domain was suspended or DKIM key rotated mid-check -> release lock cleanly!
   if (
@@ -1049,6 +1801,15 @@ export async function applyDomainVerificationResultHandler(
       dnsNextCheckAt: restoredNextCheck,
       dnsVerifyLockId: undefined,
       dnsVerifyPreviousState: undefined,
+      ...(ownsResendLock
+        ? {
+            resendVerifyLockId: undefined,
+            resendVerifyLeaseUntil: undefined,
+            ...(domain.status === "suspended"
+              ? { resendNextCheckAt: undefined }
+              : {}),
+          }
+        : {}),
     });
     return {
       applied: false,
@@ -1057,6 +1818,8 @@ export async function applyDomainVerificationResultHandler(
       dnsVerificationState: restoredState,
       attempts: domain.dnsVerificationAttempts ?? 0,
       nextCheckAt: restoredNextCheck,
+      ...(domain.resendStatus ? { resendStatus: domain.resendStatus } : {}),
+      ...(domain.resendRawStatus ? { resendRawStatus: domain.resendRawStatus } : {}),
     };
   }
 
@@ -1081,6 +1844,7 @@ export async function applyDomainVerificationResultHandler(
       dnsVerifyPreviousState: undefined,
       dnsLastError: undefined,
       dnsLastChecks: safeChecks,
+      ...resendPatch,
     });
     return {
       applied: true,
@@ -1088,6 +1852,7 @@ export async function applyDomainVerificationResultHandler(
       dkimStatus: "verified",
       dnsVerificationState: "verified",
       attempts: currentAttempts,
+      ...resendMeta,
     };
   }
 
@@ -1110,6 +1875,7 @@ export async function applyDomainVerificationResultHandler(
         dnsVerifyPreviousState: undefined,
         dnsLastError: safeError,
         dnsLastChecks: safeChecks,
+        ...resendPatch,
       });
       return {
         applied: true,
@@ -1117,6 +1883,7 @@ export async function applyDomainVerificationResultHandler(
         dkimStatus: restoredDkimStatus,
         dnsVerificationState: restoredState,
         attempts: currentAttempts,
+        ...resendMeta,
       };
     }
 
@@ -1136,6 +1903,7 @@ export async function applyDomainVerificationResultHandler(
       dnsVerifyPreviousState: undefined,
       dnsLastError: safeError,
       dnsLastChecks: safeChecks,
+      ...resendPatch,
     });
     return {
       applied: true,
@@ -1143,6 +1911,7 @@ export async function applyDomainVerificationResultHandler(
       dkimStatus: nextDkimStatus,
       dnsVerificationState: "failed",
       attempts: currentAttempts,
+      ...resendMeta,
     };
   }
 
@@ -1159,6 +1928,7 @@ export async function applyDomainVerificationResultHandler(
       dnsVerifyPreviousState: undefined,
       dnsLastError: safeError,
       dnsLastChecks: safeChecks,
+      ...resendPatch,
     });
     return {
       applied: true,
@@ -1166,6 +1936,7 @@ export async function applyDomainVerificationResultHandler(
       dkimStatus: nextDkimStatus,
       dnsVerificationState: "failed",
       attempts: currentAttempts,
+      ...resendMeta,
     };
   }
 
@@ -1190,8 +1961,9 @@ export async function applyDomainVerificationResultHandler(
       dnsVerifyPreviousState: undefined,
       dnsLastError:
         safeError ??
-        "DNS verification failed after maximum scheduled retries — update your records and click Re-check DNS",
+        "DNS verification failed after maximum scheduled retries — update your records and click Verify now",
       dnsLastChecks: safeChecks,
+      ...resendPatch,
     });
     return {
       applied: true,
@@ -1199,6 +1971,7 @@ export async function applyDomainVerificationResultHandler(
       dkimStatus: nextDkimStatus,
       dnsVerificationState: "failed",
       attempts: nextAttempts,
+      ...resendMeta,
     };
   }
 
@@ -1218,6 +1991,7 @@ export async function applyDomainVerificationResultHandler(
     dnsVerifyPreviousState: undefined,
     dnsLastError: safeError,
     dnsLastChecks: safeChecks,
+    ...resendPatch,
   });
 
   return {
@@ -1227,6 +2001,7 @@ export async function applyDomainVerificationResultHandler(
     dnsVerificationState: "pending",
     attempts: nextAttempts,
     nextCheckAt,
+    ...resendMeta,
   };
 }
 
@@ -1243,6 +2018,13 @@ export async function releaseVerificationLockHandler(
   if (!domain || domain.dnsVerifyLockId !== args.lockId) return;
 
   const priorState = domain.dnsVerifyPreviousState;
+  const clearMatchingResendLock: Partial<Doc<"domains">> =
+    domain.resendVerifyLockId === args.lockId
+      ? {
+          resendVerifyLockId: undefined,
+          resendVerifyLeaseUntil: undefined,
+        }
+      : {};
 
   if (domain.status === "suspended") {
     await ctx.db.patch(args.domainId, {
@@ -1250,6 +2032,10 @@ export async function releaseVerificationLockHandler(
       dnsNextCheckAt: undefined,
       dnsVerifyLockId: undefined,
       dnsVerifyPreviousState: undefined,
+      ...clearMatchingResendLock,
+      ...(domain.resendNextCheckAt !== undefined
+        ? { resendNextCheckAt: undefined }
+        : {}),
     });
     return;
   }
@@ -1264,6 +2050,7 @@ export async function releaseVerificationLockHandler(
       dnsNextCheckAt: undefined,
       dnsVerifyLockId: undefined,
       dnsVerifyPreviousState: undefined,
+      ...clearMatchingResendLock,
     });
     return;
   }
@@ -1279,6 +2066,7 @@ export async function releaseVerificationLockHandler(
       dnsNextCheckAt: undefined,
       dnsVerifyLockId: undefined,
       dnsVerifyPreviousState: undefined,
+      ...clearMatchingResendLock,
     });
     return;
   }
@@ -1288,6 +2076,7 @@ export async function releaseVerificationLockHandler(
     dnsNextCheckAt: nowMs + FIRST_AUTO_CHECK_DELAY_MS,
     dnsVerifyLockId: undefined,
     dnsVerifyPreviousState: undefined,
+    ...clearMatchingResendLock,
   });
 }
 
@@ -1482,6 +2271,13 @@ export async function promoteStagedDkimKeyHandler(
           dnsVerifyLockId: undefined,
           dnsNextCheckAt: undefined,
           dnsVerifyPreviousState: undefined,
+          ...(domain.resendVerifyLockId &&
+          domain.resendVerifyLockId === domain.dnsVerifyLockId
+            ? {
+                resendVerifyLockId: undefined,
+                resendVerifyLeaseUntil: undefined,
+              }
+            : {}),
         }
       : {}),
   });
@@ -1567,5 +2363,575 @@ export async function getDomainForDkimSigningHandler(
           status: activeKey.status,
         }
       : null,
+  };
+}
+
+export interface ClaimedResendSync {
+  domainId: Id<"domains">;
+  domainName: string;
+  existingResendDomainId?: string;
+  isLocallySendReady: boolean;
+  lockId: string;
+}
+
+/**
+ * Atomically claims a Resend domain create/lookup sync for an authenticated Pro owner:
+ * - Enforces owner check (uniform Unauthorized error), rejects suspended domains,
+ *   and blocks reserved platform domains BEFORE acquiring any lock or rate-limit stamp.
+ * - Rejects concurrent unexpired DNS verify or Resend sync/verify leases.
+ * - Enforces per-domain 10s cooldown (`resendLastSyncAttemptAt`), per-owner 10s cooldown
+ *   (`users.lastResendSyncAt`), and rolling UTC 24h cap (`MAX_DAILY_RESEND_SYNCS_PER_OWNER = 20`),
+ *   stamping timestamps at claim time so failed syncs cannot bypass rate limits.
+ */
+export async function claimResendSyncHandler(
+  ctx: MutationCtx,
+  args: {
+    domainId: Id<"domains">;
+    ownerClerkId: string;
+    ownerEmail?: string;
+    ownerName?: string;
+  },
+  env: Record<string, string | undefined> = process.env,
+  nowMs: number = Date.now()
+): Promise<ClaimedResendSync> {
+  const domain = await ctx.db.get(args.domainId);
+  if (!domain || domain.ownerId !== args.ownerClerkId) {
+    throw new Error("Unauthorized: Domain not found or access denied");
+  }
+  if (domain.status === "suspended") {
+    throw new Error("Domain is suspended and cannot be synced with Resend");
+  }
+  if (isReservedPlatformResendDomain(domain.name, env)) {
+    throw new Error(
+      "This reserved platform domain cannot be synced as a custom sending domain"
+    );
+  }
+
+  // Mutual exclusion with active DNS verification or Resend sync/verify lease
+  if (
+    domain.dnsVerificationState === "verifying" &&
+    typeof domain.dnsNextCheckAt === "number" &&
+    domain.dnsNextCheckAt > nowMs
+  ) {
+    throw new Error("DNS verification is already in progress for this domain");
+  }
+  if (
+    domain.resendVerifyLockId &&
+    typeof domain.resendVerifyLeaseUntil === "number" &&
+    domain.resendVerifyLeaseUntil > nowMs
+  ) {
+    throw new Error("Resend sync or verification is already in progress for this domain");
+  }
+
+  // Per-domain 10s cooldown
+  const lastDomainSync = domain.resendLastSyncAttemptAt ?? 0;
+  if (lastDomainSync > 0 && nowMs - lastDomainSync < RESEND_SYNC_COOLDOWN_MS) {
+    const remainingMs = Math.max(1000, RESEND_SYNC_COOLDOWN_MS - (nowMs - lastDomainSync));
+    throw new Error(
+      `Please wait a few seconds before syncing this domain with Resend again (retry_after_ms:${remainingMs})`
+    );
+  }
+
+  // Per-owner 10s cooldown + rolling UTC daily cap anchored in internal-only
+  // `resendSyncRateLimits` (immune to domain delete/recreate AND self-service `users.remove`).
+  const dayKey = toUtcDayKey(nowMs);
+  const existingLimit = await ctx.db
+    .query("resendSyncRateLimits")
+    .withIndex("by_owner_clerk_id", (q) => q.eq("ownerClerkId", args.ownerClerkId))
+    .first();
+
+  if (existingLimit) {
+    const lastOwnerSync = existingLimit.lastSyncAt ?? 0;
+    if (lastOwnerSync > 0 && nowMs - lastOwnerSync < RESEND_SYNC_COOLDOWN_MS) {
+      const remainingMs = Math.max(1000, RESEND_SYNC_COOLDOWN_MS - (nowMs - lastOwnerSync));
+      throw new Error(
+        `Please wait a few seconds before syncing another domain with Resend (retry_after_ms:${remainingMs})`
+      );
+    }
+    const todayCount =
+      existingLimit.dayKey === dayKey ? existingLimit.dailyCount : 0;
+    if (todayCount >= MAX_DAILY_RESEND_SYNCS_PER_OWNER) {
+      throw new Error(
+        `Daily Resend domain sync limit reached (max ${MAX_DAILY_RESEND_SYNCS_PER_OWNER} per day)`
+      );
+    }
+    await ctx.db.patch(existingLimit._id, {
+      lastSyncAt: nowMs,
+      dayKey,
+      dailyCount: todayCount + 1,
+    });
+  } else {
+    await ctx.db.insert("resendSyncRateLimits", {
+      ownerClerkId: args.ownerClerkId,
+      lastSyncAt: nowMs,
+      dayKey,
+      dailyCount: 1,
+    });
+  }
+
+  const lockId = createResendLockId(nowMs);
+  await ctx.db.patch(args.domainId, {
+    resendVerifyLockId: lockId,
+    resendVerifyLeaseUntil: nowMs + DNS_VERIFY_LEASE_MS,
+    resendLastSyncAttemptAt: nowMs,
+  });
+
+  const cleanExistingId =
+    typeof domain.resendDomainId === "string" &&
+    RESEND_DOMAIN_ID_RE.test(domain.resendDomainId.trim())
+      ? domain.resendDomainId.trim()
+      : undefined;
+
+  return {
+    domainId: domain._id,
+    domainName: domain.name,
+    ...(cleanExistingId ? { existingResendDomainId: cleanExistingId } : {}),
+    isLocallySendReady: isDomainSendReady(domain),
+    lockId,
+  };
+}
+
+/**
+ * Atomically persists synced Resend domain metadata & exact DNS records with CAS fencing,
+ * `.take(2)` self-excluding cross-tenant `by_resend_domain_id` guard, mutation-side byte bounds,
+ * and proper reset of retry attempts/verified timestamp when `resendDomainId` changes.
+ */
+export async function applyResendSyncResultHandler(
+  ctx: MutationCtx,
+  args: {
+    domainId: Id<"domains">;
+    lockId: string;
+    resendDomainId: string;
+    status: ResendDomainStatus;
+    rawStatus: string;
+    region?: string;
+    returnPath?: string;
+    records: ResendDnsRecord[];
+  },
+  nowMs: number = Date.now()
+): Promise<{
+  applied: boolean;
+  rejectedCode?: "lock_lost" | "suspended" | "invalid_id" | "collision";
+  errorMessage?: string;
+  resendDomainId: string;
+  resendStatus: ResendDomainStatus;
+  resendRawStatus: string;
+  resendRegion?: string;
+  resendReturnPath?: string;
+  resendRecords: ResendDnsRecord[];
+  resendSyncedAt: number;
+  resendNextCheckAt?: number;
+}> {
+  const domain = await ctx.db.get(args.domainId);
+  if (!domain) {
+    throw new Error("Unauthorized: Domain not found or access denied");
+  }
+  if (domain.resendVerifyLockId !== args.lockId) {
+    return {
+      applied: false,
+      rejectedCode: "lock_lost",
+      errorMessage: "Resend sync or verification is already in progress for this domain",
+      resendDomainId: domain.resendDomainId ?? "",
+      resendStatus: domain.resendStatus ?? "pending",
+      resendRawStatus: domain.resendRawStatus ?? "unknown",
+      ...(domain.resendRegion ? { resendRegion: domain.resendRegion } : {}),
+      ...(domain.resendReturnPath
+        ? { resendReturnPath: domain.resendReturnPath }
+        : {}),
+      resendRecords: domain.resendRecords ?? [],
+      resendSyncedAt: domain.resendSyncedAt ?? nowMs,
+      ...(domain.resendNextCheckAt !== undefined
+        ? { resendNextCheckAt: domain.resendNextCheckAt }
+        : {}),
+    };
+  }
+
+  // Return discriminated rejections (instead of throwing after `ctx.db.patch`) so Convex
+  // commits the atomic lock release and `resendLastError` cleanly instead of rolling them back.
+  if (domain.status === "suspended") {
+    const errorMessage = "Domain is suspended and cannot be synced with Resend";
+    await ctx.db.patch(args.domainId, {
+      resendVerifyLockId: undefined,
+      resendVerifyLeaseUntil: undefined,
+      resendNextCheckAt: undefined,
+    });
+    return {
+      applied: false,
+      rejectedCode: "suspended",
+      errorMessage,
+      resendDomainId: domain.resendDomainId ?? "",
+      resendStatus: domain.resendStatus ?? "failed",
+      resendRawStatus: domain.resendRawStatus ?? "unknown",
+      resendRecords: domain.resendRecords ?? [],
+      resendSyncedAt: domain.resendSyncedAt ?? nowMs,
+    };
+  }
+
+  const cleanResendId = sanitizeCopyableDnsField(
+    args.resendDomainId,
+    MAX_RESEND_DOMAIN_ID_BYTES
+  );
+  if (!cleanResendId || !RESEND_DOMAIN_ID_RE.test(cleanResendId)) {
+    const errorMessage = "Invalid Resend domain identifier";
+    await ctx.db.patch(args.domainId, {
+      resendVerifyLockId: undefined,
+      resendVerifyLeaseUntil: undefined,
+    });
+    return {
+      applied: false,
+      rejectedCode: "invalid_id",
+      errorMessage,
+      resendDomainId: domain.resendDomainId ?? "",
+      resendStatus: domain.resendStatus ?? "pending",
+      resendRawStatus: domain.resendRawStatus ?? "unknown",
+      resendRecords: domain.resendRecords ?? [],
+      resendSyncedAt: domain.resendSyncedAt ?? nowMs,
+    };
+  }
+
+  // O(1) `.take(2)` collision check rejecting any OTHER HustleMail domain holding this resendDomainId
+  const conflicting = await ctx.db
+    .query("domains")
+    .withIndex("by_resend_domain_id", (q) => q.eq("resendDomainId", cleanResendId))
+    .take(2);
+  if (conflicting.some((row) => row._id !== args.domainId)) {
+    const errorMessage = "Resend domain is already linked to another HustleMail domain";
+    await ctx.db.patch(args.domainId, {
+      resendVerifyLockId: undefined,
+      resendVerifyLeaseUntil: undefined,
+      resendLastError: sanitizeDnsText(`${errorMessage}.`, MAX_DNS_ERROR_BYTES),
+    });
+    return {
+      applied: false,
+      rejectedCode: "collision",
+      errorMessage,
+      resendDomainId: domain.resendDomainId ?? "",
+      resendStatus: domain.resendStatus ?? "pending",
+      resendRawStatus: domain.resendRawStatus ?? "unknown",
+      resendRecords: domain.resendRecords ?? [],
+      resendSyncedAt: domain.resendSyncedAt ?? nowMs,
+    };
+  }
+
+  const normalized = normalizeResendDomainStatus(args.rawStatus ?? args.status);
+  const safeRecords = sanitizeResendRecords(args.records);
+  const safeRegion =
+    args.region !== undefined
+      ? (sanitizeCopyableDnsField(args.region, MAX_RESEND_META_FIELD_BYTES) ??
+        undefined)
+      : undefined;
+  const safeReturnPath =
+    args.returnPath !== undefined
+      ? (sanitizeCopyableDnsField(
+          args.returnPath,
+          MAX_RESEND_RECORD_HOST_BYTES
+        ) ?? undefined)
+      : undefined;
+
+  const idChanged = domain.resendDomainId !== cleanResendId;
+  // Reset attempt counter on ID change, verified status, or recovery from non-pending (e.g. failed -> pending);
+  // preserve attempts only when refreshing an already-pending domain so re-sync cannot extend an active budget.
+  const nextAttempts =
+    idChanged || normalized.status === "verified" || domain.resendStatus !== "pending"
+      ? 0
+      : (domain.resendVerifyAttempts ?? 0);
+  const nextVerifiedAt =
+    normalized.status === "verified"
+      ? idChanged
+        ? nowMs
+        : (domain.resendLastVerifiedAt ?? nowMs)
+      : idChanged
+        ? undefined
+        : domain.resendLastVerifiedAt;
+  const nextCheckAt =
+    normalized.status === "pending"
+      ? !idChanged &&
+        typeof domain.resendNextCheckAt === "number" &&
+        domain.resendNextCheckAt > nowMs
+        ? domain.resendNextCheckAt
+        : nowMs + FIRST_AUTO_CHECK_DELAY_MS
+      : undefined;
+
+  await ctx.db.patch(args.domainId, {
+    resendDomainId: cleanResendId,
+    resendRegion: safeRegion,
+    resendStatus: normalized.status,
+    resendRawStatus: normalized.rawStatus,
+    resendReturnPath: safeReturnPath,
+    resendRecords: safeRecords,
+    resendSyncedAt: nowMs,
+    resendLastVerifiedAt: nextVerifiedAt,
+    resendVerifyAttempts: nextAttempts,
+    resendNextCheckAt: nextCheckAt,
+    resendVerifyLockId: undefined,
+    resendVerifyLeaseUntil: undefined,
+    resendLastError: undefined,
+  });
+
+  return {
+    applied: true,
+    resendDomainId: cleanResendId,
+    resendStatus: normalized.status,
+    resendRawStatus: normalized.rawStatus,
+    ...(safeRegion ? { resendRegion: safeRegion } : {}),
+    ...(safeReturnPath ? { resendReturnPath: safeReturnPath } : {}),
+    resendRecords: safeRecords,
+    resendSyncedAt: nowMs,
+    ...(nextCheckAt !== undefined ? { resendNextCheckAt: nextCheckAt } : {}),
+  };
+}
+
+/**
+ * Releases a Resend CAS lock on failure/throw WITHOUT clobbering existing `"verified"`
+ * status or disarming a pending scheduled re-check.
+ */
+export async function releaseResendLockHandler(
+  ctx: MutationCtx,
+  args: {
+    domainId: Id<"domains">;
+    lockId: string;
+    errorMessage?: string;
+    restoreNextCheckAt?: number;
+  },
+  nowMs: number = Date.now()
+): Promise<void> {
+  const domain = await ctx.db.get(args.domainId);
+  if (!domain || domain.resendVerifyLockId !== args.lockId) return;
+
+  const patch: Partial<Doc<"domains">> = {
+    resendVerifyLockId: undefined,
+    resendVerifyLeaseUntil: undefined,
+  };
+
+  if (args.errorMessage) {
+    patch.resendLastError = sanitizeDnsText(args.errorMessage, MAX_DNS_ERROR_BYTES);
+  }
+
+  if (domain.status === "suspended") {
+    patch.resendNextCheckAt = undefined;
+  } else if (domain.resendStatus === "pending") {
+    if (
+      typeof args.restoreNextCheckAt === "number" &&
+      args.restoreNextCheckAt > nowMs
+    ) {
+      patch.resendNextCheckAt = args.restoreNextCheckAt;
+    } else if (
+      typeof domain.resendNextCheckAt !== "number" ||
+      domain.resendNextCheckAt <= nowMs
+    ) {
+      patch.resendNextCheckAt = nowMs + FIRST_AUTO_CHECK_DELAY_MS;
+    }
+  }
+
+  await ctx.db.patch(args.domainId, patch);
+}
+
+export interface ClaimedResendVerification {
+  claimed: true;
+  domainId: Id<"domains">;
+  domainName: string;
+  resendDomainId: string;
+  resendStatus: ResendDomainStatus;
+  lockId: string;
+  previousAttempts: number;
+}
+
+/**
+ * Atomically claims a Resend-only scheduled verification candidate (`dueResendOnlyIds`).
+ * Self-heals suspended / missing-ID / exhausted rows so unclaimable docs can never pin
+ * the front of `by_resend_status_next_check` and starve healthy domains.
+ * Increments `resendVerifyAttempts` on expired-lease crash recovery (terminalizing at 12)
+ * so deterministic action crashes cannot loop indefinitely.
+ */
+export async function claimResendVerificationHandler(
+  ctx: MutationCtx,
+  args: { domainId: Id<"domains"> },
+  nowMs: number = Date.now()
+): Promise<ClaimedResendVerification | { claimed: false; skipReason: string }> {
+  const domain = await ctx.db.get(args.domainId);
+  if (!domain) {
+    return { claimed: false, skipReason: "deleted" };
+  }
+
+  // Self-heal suspended rows off the pending index
+  if (domain.status === "suspended") {
+    if (
+      domain.resendNextCheckAt !== undefined ||
+      domain.resendVerifyLockId !== undefined ||
+      domain.resendVerifyLeaseUntil !== undefined
+    ) {
+      await ctx.db.patch(args.domainId, {
+        resendNextCheckAt: undefined,
+        resendVerifyLockId: undefined,
+        resendVerifyLeaseUntil: undefined,
+      });
+    }
+    return { claimed: false, skipReason: "suspended" };
+  }
+
+  const cleanResendId =
+    typeof domain.resendDomainId === "string" &&
+    RESEND_DOMAIN_ID_RE.test(domain.resendDomainId.trim())
+      ? domain.resendDomainId.trim()
+      : null;
+
+  if (!cleanResendId) {
+    if (domain.resendStatus === "pending" || domain.resendNextCheckAt !== undefined) {
+      await ctx.db.patch(args.domainId, {
+        resendStatus: "failed",
+        resendNextCheckAt: undefined,
+        resendVerifyLockId: undefined,
+        resendVerifyLeaseUntil: undefined,
+      });
+    }
+    return { claimed: false, skipReason: "missing_resend_id" };
+  }
+
+  if (domain.resendStatus !== "pending") {
+    if (domain.resendNextCheckAt !== undefined) {
+      await ctx.db.patch(args.domainId, { resendNextCheckAt: undefined });
+    }
+    return { claimed: false, skipReason: "not_pending" };
+  }
+
+  // Skip while an unexpired DNS verification or Resend lease is active
+  if (
+    domain.dnsVerificationState === "verifying" &&
+    typeof domain.dnsNextCheckAt === "number" &&
+    domain.dnsNextCheckAt > nowMs
+  ) {
+    return { claimed: false, skipReason: "dns_verifying" };
+  }
+  if (
+    domain.resendVerifyLockId &&
+    typeof domain.resendVerifyLeaseUntil === "number" &&
+    domain.resendVerifyLeaseUntil > nowMs
+  ) {
+    return { claimed: false, skipReason: "already_locked" };
+  }
+
+  if (
+    typeof domain.resendNextCheckAt !== "number" ||
+    domain.resendNextCheckAt <= 0 ||
+    domain.resendNextCheckAt > nowMs
+  ) {
+    return { claimed: false, skipReason: "not_due" };
+  }
+
+  let attempts = domain.resendVerifyAttempts ?? 0;
+  // Previous worker crashed without releasing/applying its Resend lease -> count the crashed attempt!
+  if (domain.resendVerifyLockId) {
+    attempts += 1;
+  }
+
+  if (attempts >= MAX_SCHEDULED_RESEND_RETRIES) {
+    await ctx.db.patch(args.domainId, {
+      resendStatus: "failed",
+      resendVerifyAttempts: attempts,
+      resendNextCheckAt: undefined,
+      resendVerifyLockId: undefined,
+      resendVerifyLeaseUntil: undefined,
+      resendLastError: sanitizeDnsText(
+        "Resend verification failed after maximum scheduled retries — verify your DNS records and click Verify now.",
+        MAX_DNS_ERROR_BYTES
+      ),
+    });
+    return { claimed: false, skipReason: "retries_exhausted" };
+  }
+
+  const lockId = createResendLockId(nowMs);
+  await ctx.db.patch(args.domainId, {
+    resendVerifyLockId: lockId,
+    resendVerifyLeaseUntil: nowMs + DNS_VERIFY_LEASE_MS,
+    resendNextCheckAt: nowMs + DNS_VERIFY_LEASE_MS,
+    resendVerifyAttempts: attempts,
+  });
+
+  return {
+    claimed: true,
+    domainId: domain._id,
+    domainName: domain.name,
+    resendDomainId: cleanResendId,
+    resendStatus: domain.resendStatus,
+    lockId,
+    previousAttempts: attempts,
+  };
+}
+
+/**
+ * Atomically applies a Resend-only scheduled verification outcome with strict CAS fencing
+ * (`domain.status !== "suspended"`, `resendVerifyLockId === args.lockId`,
+ * `resendDomainId === args.checkedResendDomainId`).
+ */
+export async function applyResendVerificationResultHandler(
+  ctx: MutationCtx,
+  args: {
+    domainId: Id<"domains">;
+    lockId: string;
+    checkedResendDomainId: string;
+    outcome: PersistedResendOutcome;
+  },
+  nowMs: number = Date.now()
+): Promise<{
+  applied: boolean;
+  resendStatus: ResendDomainStatus;
+  resendRawStatus?: string;
+  resendVerifyAttempts: number;
+  resendNextCheckAt?: number;
+}> {
+  const domain = await ctx.db.get(args.domainId);
+  if (!domain) {
+    return { applied: false, resendStatus: "failed", resendVerifyAttempts: 0 };
+  }
+  if (domain.resendVerifyLockId !== args.lockId) {
+    return {
+      applied: false,
+      resendStatus: domain.resendStatus ?? "pending",
+      ...(domain.resendRawStatus ? { resendRawStatus: domain.resendRawStatus } : {}),
+      resendVerifyAttempts: domain.resendVerifyAttempts ?? 0,
+      ...(domain.resendNextCheckAt !== undefined
+        ? { resendNextCheckAt: domain.resendNextCheckAt }
+        : {}),
+    };
+  }
+
+  if (
+    domain.status === "suspended" ||
+    domain.resendDomainId !== args.checkedResendDomainId
+  ) {
+    await ctx.db.patch(args.domainId, {
+      resendVerifyLockId: undefined,
+      resendVerifyLeaseUntil: undefined,
+      ...(domain.status === "suspended" ? { resendNextCheckAt: undefined } : {}),
+    });
+    return {
+      applied: false,
+      resendStatus: domain.resendStatus ?? "pending",
+      ...(domain.resendRawStatus ? { resendRawStatus: domain.resendRawStatus } : {}),
+      resendVerifyAttempts: domain.resendVerifyAttempts ?? 0,
+      ...(domain.resendNextCheckAt !== undefined
+        ? { resendNextCheckAt: domain.resendNextCheckAt }
+        : {}),
+    };
+  }
+
+  const computed = computeResendVerificationPatch({
+    domain,
+    mode: "scheduled",
+    outcome: args.outcome,
+    nowMs,
+  });
+
+  await ctx.db.patch(args.domainId, computed.patch);
+  return {
+    applied: true,
+    resendStatus: computed.resendStatus,
+    ...(computed.resendRawStatus
+      ? { resendRawStatus: computed.resendRawStatus }
+      : {}),
+    resendVerifyAttempts: computed.resendVerifyAttempts,
+    ...(computed.resendNextCheckAt !== undefined
+      ? { resendNextCheckAt: computed.resendNextCheckAt }
+      : {}),
   };
 }

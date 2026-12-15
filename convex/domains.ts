@@ -16,9 +16,13 @@ import {
 import { internal } from "./_generated/api";
 import {
   applyDomainVerificationResultHandler,
+  applyResendSyncResultHandler,
+  applyResendVerificationResultHandler,
   cancelDkimRotationHandler,
   claimDomainVerificationHandler,
   claimKeyGenerationHandler,
+  claimResendSyncHandler,
+  claimResendVerificationHandler,
   createDomainHandler,
   getDomainDnsRecordsHandler,
   getDomainForDkimSigningHandler,
@@ -31,6 +35,7 @@ import {
   markKeyGenerationFailedHandler,
   promoteStagedDkimKeyHandler,
   recoverStaleVerifyingDomainHandler,
+  releaseResendLockHandler,
   releaseVerificationLockHandler,
   removeDomainHandler,
   storeGeneratedDkimKeyHandler,
@@ -44,6 +49,36 @@ const dnsCheckValidator = v.object({
   expectedValue: v.string(),
   actualValue: v.optional(v.string()),
   status: v.union(v.literal("pass"), v.literal("fail"), v.literal("pending")),
+});
+
+const resendRecordValidator = v.object({
+  record: v.string(),
+  name: v.string(),
+  type: v.string(),
+  value: v.string(),
+  ttl: v.optional(v.string()),
+  priority: v.optional(v.number()),
+  status: v.optional(v.string()),
+});
+
+const resendOutcomeValidator = v.object({
+  kind: v.union(
+    v.literal("ok"),
+    v.literal("not_found"),
+    v.literal("auth_error"),
+    v.literal("rate_limited"),
+    v.literal("transient_error")
+  ),
+  status: v.optional(
+    v.union(v.literal("pending"), v.literal("verified"), v.literal("failed"))
+  ),
+  rawStatus: v.optional(v.string()),
+  region: v.optional(v.string()),
+  returnPath: v.optional(v.string()),
+  records: v.optional(v.array(resendRecordValidator)),
+  verifyTriggered: v.optional(v.boolean()),
+  retryAfterMs: v.optional(v.number()),
+  errorMessage: v.optional(v.string()),
 });
 
 export const list = query({
@@ -223,6 +258,7 @@ export const listDueVerificationDomains = internalQuery({
   args: {
     nowMs: v.number(),
     limit: v.optional(v.number()),
+    includeResendOnly: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     return await listDueVerificationDomainsHandler(ctx, args);
@@ -269,6 +305,9 @@ export const applyDomainVerificationResult = internalMutation({
     hadTransientError: v.boolean(),
     checks: v.array(dnsCheckValidator),
     errorSummary: v.optional(v.string()),
+    resendLockId: v.optional(v.string()),
+    checkedResendDomainId: v.optional(v.string()),
+    resendOutcome: v.optional(resendOutcomeValidator),
   },
   handler: async (ctx, args) => {
     return await applyDomainVerificationResultHandler(ctx, args);
@@ -327,5 +366,85 @@ export const getDomainForDkimSigning = internalQuery({
   args: { domainId: v.id("domains") },
   handler: async (ctx, args) => {
     return await getDomainForDkimSigningHandler(ctx, args);
+  },
+});
+
+/**
+ * Internal atomic claim for Pro-gated Resend domain sync (`domainActions:syncResendDomain`).
+ */
+export const claimResendSync = internalMutation({
+  args: {
+    domainId: v.id("domains"),
+    ownerClerkId: v.string(),
+    ownerEmail: v.optional(v.string()),
+    ownerName: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    return await claimResendSyncHandler(ctx, args);
+  },
+});
+
+/**
+ * Internal CAS write persisting Resend domain ID, status, and exact sanitized DNS records.
+ */
+export const applyResendSyncResult = internalMutation({
+  args: {
+    domainId: v.id("domains"),
+    lockId: v.string(),
+    resendDomainId: v.string(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("verified"),
+      v.literal("failed")
+    ),
+    rawStatus: v.string(),
+    region: v.optional(v.string()),
+    returnPath: v.optional(v.string()),
+    records: v.array(resendRecordValidator),
+  },
+  handler: async (ctx, args) => {
+    return await applyResendSyncResultHandler(ctx, args);
+  },
+});
+
+/**
+ * Internal lock release for Resend sync or Resend-only scheduled verification failures.
+ */
+export const releaseResendLock = internalMutation({
+  args: {
+    domainId: v.id("domains"),
+    lockId: v.string(),
+    errorMessage: v.optional(v.string()),
+    restoreNextCheckAt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await releaseResendLockHandler(ctx, args);
+  },
+});
+
+/**
+ * Internal atomic claim for Resend-only scheduled cron verification (`dueResendOnlyIds`).
+ */
+export const claimResendVerification = internalMutation({
+  args: {
+    domainId: v.id("domains"),
+  },
+  handler: async (ctx, args) => {
+    return await claimResendVerificationHandler(ctx, args);
+  },
+});
+
+/**
+ * Internal CAS write applying Resend-only scheduled verification outcomes.
+ */
+export const applyResendVerificationResult = internalMutation({
+  args: {
+    domainId: v.id("domains"),
+    lockId: v.string(),
+    checkedResendDomainId: v.string(),
+    outcome: resendOutcomeValidator,
+  },
+  handler: async (ctx, args) => {
+    return await applyResendVerificationResultHandler(ctx, args);
   },
 });

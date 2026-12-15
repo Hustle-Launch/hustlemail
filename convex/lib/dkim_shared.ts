@@ -13,14 +13,23 @@ export const MAX_DNS_CHECK_VALUE_BYTES = 512;
 export const MAX_DNS_ERROR_BYTES = 256;
 
 export const MAX_SCHEDULED_DNS_RETRIES = 12;
+export const MAX_SCHEDULED_RESEND_RETRIES = 12;
 export const FIRST_AUTO_CHECK_DELAY_MS = 2 * 60_000;
 export const DNS_VERIFY_LEASE_MS = 5 * 60_000;
 export const MANUAL_VERIFY_COOLDOWN_MS = 10_000;
+export const RESEND_SYNC_COOLDOWN_MS = 10_000;
+export const MAX_DAILY_RESEND_SYNCS_PER_OWNER = 20;
 export const KEYGEN_RETRY_COOLDOWN_MS = 30_000;
 export const ROTATION_PREPARE_COOLDOWN_MS = 30_000;
 export const STALE_KEYGEN_MS = 2 * 60_000;
 export const MAX_KEYGEN_AUTO_ATTEMPTS = 3;
 export const MAX_SCHEDULED_VERIFY_BATCH = 10;
+export const MAX_RESEND_RECORDS_STORED = 20;
+export const MAX_RESEND_RECORD_VALUE_BYTES = 2048;
+export const MAX_RESEND_RECORD_HOST_BYTES = 256;
+export const MAX_RESEND_META_FIELD_BYTES = 64;
+export const MAX_RESEND_DOMAIN_ID_BYTES = 128;
+export const RESEND_DOMAIN_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 /**
  * Stepped retry backoff across 12 scheduled attempts (~48 hours total propagation window).
@@ -43,6 +52,17 @@ export const DNS_RETRY_BACKOFF_MS: readonly number[] = [
 export type DkimStatus = "generating" | "pending" | "verified" | "failed";
 export type DnsVerificationState = "pending" | "verifying" | "verified" | "failed";
 export type DomainStatus = "pending" | "verifying" | "active" | "failed" | "suspended";
+export type ResendDomainStatus = "pending" | "verified" | "failed";
+
+export interface ResendDnsRecord {
+  record: string;
+  name: string;
+  type: string;
+  value: string;
+  ttl?: string;
+  priority?: number;
+  status?: string;
+}
 
 const SELECTOR_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -97,6 +117,73 @@ export function createVerifyLockId(nowMs: number = Date.now()): string {
     .toString(16)
     .padStart(8, "0");
   return `vl_${nowMs.toString(36)}_${rand}`;
+}
+
+export function createResendLockId(nowMs: number = Date.now()): string {
+  const rand = Math.floor(Math.random() * 0xffffffff)
+    .toString(16)
+    .padStart(8, "0");
+  return `rl_${nowMs.toString(36)}_${rand}`;
+}
+
+/**
+ * Non-ellipsis DNS field sanitizer for copyable DNS record fields (host, value, type, ttl).
+ * Strips ASCII control characters and trims; returns `null` when empty or exceeding `maxBytes`
+ * UTF-8 bytes so copyable DKIM/SPF/MX values are NEVER silently corrupted with a trailing "…".
+ */
+export function sanitizeCopyableDnsField(
+  raw: unknown,
+  maxBytes: number
+): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(CONTROL_CHAR_RE, "").trim();
+  if (!cleaned) return null;
+  const check = truncateUtf8Safe(cleaned, maxBytes);
+  if (check.truncated) return null;
+  return check.value;
+}
+
+/**
+ * Formats the full canonical lowercase FQDN for a relative DNS record host under `domainName`,
+ * safely handling root `@`/empty hosts, trailing dots, and already-qualified FQDNs.
+ *
+ * When `options.apexRelative === true` (for Resend `records[].name`, which returns subdomain
+ * labels relative to the registrable apex zone, e.g. `send.mail` under `mail.acme.com` or
+ * `mail.acme.co.uk`), matches ONLY strict sub-labels ending in `.${prefix}` (never bare
+ * `host === prefix`) so apex domains on multi-label TLDs (`send.co.uk`) and domain-relative
+ * records (`app` under `app.acme.com`, `custom_return_path: "send"` under `send.acme.com`)
+ * never lose a label.
+ */
+export function formatFullDnsHost(
+  host: string,
+  domainName: string,
+  options?: { apexRelative?: boolean }
+): string {
+  const cleanDomain = domainName.trim().replace(/\.+$/, "").toLowerCase();
+  const cleanHost = host.trim().replace(/\.+$/, "").toLowerCase();
+  if (!cleanHost || cleanHost === "@") return cleanDomain;
+  if (cleanHost === cleanDomain || cleanHost.endsWith(`.${cleanDomain}`)) {
+    return cleanHost;
+  }
+
+  if (options?.apexRelative) {
+    const domainLabels = cleanDomain.split(".");
+    // For multi-level subdomains (e.g. `mail.acme.com`, `mail.acme.co.uk`, `a.b.acme.com`),
+    // Resend returns hosts relative to the parent zone (e.g. `send.mail` or `resend._domainkey.a.b`).
+    // Check longest leading subdomain prefix first, requiring a sub-label before `.${prefix}`
+    // and at least 2 labels remaining in `parentZone`.
+    if (domainLabels.length >= 3) {
+      for (let prefixLen = domainLabels.length - 2; prefixLen >= 1; prefixLen--) {
+        const prefix = domainLabels.slice(0, prefixLen).join(".");
+        const parentZone = domainLabels.slice(prefixLen).join(".");
+        if (cleanHost.endsWith(`.${prefix}`)) {
+          return `${cleanHost}.${parentZone}`;
+        }
+      }
+    }
+  }
+
+  return `${cleanHost}.${cleanDomain}`;
 }
 
 function decodeStrictBase64ToBytes(raw: string): Uint8Array | null {
@@ -331,6 +418,23 @@ export function isDomainSendReady(domain: {
   dkimPublicKey?: string | null;
 }): boolean {
   return domain.status === "active" && isDomainDkimVerified(domain);
+}
+
+/**
+ * Single authoritative predicate indicating a custom domain is synced AND verified in Resend
+ * for direct custom-domain outbound sending (`from: mailbox@customdomain.com`).
+ */
+export function isDomainResendVerified(domain: {
+  status?: string | null;
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+}): boolean {
+  if (domain.status === "suspended") return false;
+  return (
+    typeof domain.resendDomainId === "string" &&
+    RESEND_DOMAIN_ID_RE.test(domain.resendDomainId.trim()) &&
+    domain.resendStatus === "verified"
+  );
 }
 
 export function formatDkimTxtValue(publicKeyBase64: string): string {

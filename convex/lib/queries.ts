@@ -38,7 +38,7 @@ import {
   readUserDraftCount,
 } from "./stats";
 import { enrichOwnedDomains } from "./domains";
-import { isDomainDkimVerified } from "./dkim_shared";
+import { isDomainDkimVerified, isDomainResendVerified } from "./dkim_shared";
 
 export async function listDomainsHandler(
   ctx: QueryCtx,
@@ -97,6 +97,17 @@ export async function listMailboxesHandler(
       | "lastManualVerifyAt"
       | "dnsLastError"
       | "dnsLastChecks"
+      | "resendDomainId"
+      | "resendRegion"
+      | "resendRawStatus"
+      | "resendReturnPath"
+      | "resendRecords"
+      | "resendSyncedAt"
+      | "resendLastVerifiedAt"
+      | "resendVerifyAttempts"
+      | "resendNextCheckAt"
+      | "resendLastSyncAttemptAt"
+      | "resendLastError"
     >;
     const toMemberSafeDomain = (doc: Doc<"domains">): MemberSafeDomain => {
       const {
@@ -112,6 +123,17 @@ export async function listMailboxesHandler(
         lastManualVerifyAt: _lastManualVerifyAt,
         dnsLastError: _dnsLastError,
         dnsLastChecks: _dnsLastChecks,
+        resendDomainId: _resendDomainId,
+        resendRegion: _resendRegion,
+        resendRawStatus: _resendRawStatus,
+        resendReturnPath: _resendReturnPath,
+        resendRecords: _resendRecords,
+        resendSyncedAt: _resendSyncedAt,
+        resendLastVerifiedAt: _resendLastVerifiedAt,
+        resendVerifyAttempts: _resendVerifyAttempts,
+        resendNextCheckAt: _resendNextCheckAt,
+        resendLastSyncAttemptAt: _resendLastSyncAttemptAt,
+        resendLastError: _resendLastError,
         ...memberSafe
       } = toSafeDomain(doc);
       return memberSafe;
@@ -323,6 +345,7 @@ export async function getWritableMailboxForSendHandler(
   domainId?: Id<"domains">;
   dkimVerified?: boolean;
   dkimSelector?: string;
+  resendVerified?: boolean;
   maxAttachmentSize?: number;
   suppressedRecipients?: string[];
   reason?: "unauthorized" | "alias" | "domain_inactive" | "dkim_unverified";
@@ -408,6 +431,7 @@ export async function getWritableMailboxForSendHandler(
     domainId: access.domain._id,
     dkimVerified: true,
     dkimSelector: access.domain.dkimSelector,
+    resendVerified: isDomainResendVerified(access.domain),
     maxAttachmentSize: clampEffectiveSingleAttachmentMax(
       access.domain.config?.maxAttachmentSize
     ),

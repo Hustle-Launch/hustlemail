@@ -1,6 +1,6 @@
 /**
  * Domain-separated HMAC-SHA256 Pro feature gate token signing & verification
- * for server-to-server Next.js -> Convex Pro-gated mutations (custom labels & inbox rules).
+ * for server-to-server Next.js -> Convex Pro-gated mutations (custom labels, inbox rules, & Resend domain sync).
  *
  * Security invariants:
  * - Zero `node:*` imports (pure Web Crypto `crypto.subtle`, Convex V8 compatible).
@@ -25,7 +25,8 @@ export type ProGateAction =
   | "labels:bulkApply"
   | "rules:create"
   | "rules:update"
-  | "rules:reorder";
+  | "rules:reorder"
+  | "domains:resendSync";
 
 /**
  * Collision-proof structured JSON canonical target identifier for bulk label application.

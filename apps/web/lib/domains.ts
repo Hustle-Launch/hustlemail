@@ -53,6 +53,16 @@ export type DnsVerificationState =
   | "verifying"
   | "verified"
   | "failed";
+export type ResendDomainStatus = "pending" | "verified" | "failed";
+export interface ResendDnsRecord {
+  record: string;
+  name: string;
+  type: string;
+  value: string;
+  ttl?: string;
+  priority?: number;
+  status?: string;
+}
 export type EffectiveDomainStatus =
   | "suspended"
   | "verifying"
@@ -62,6 +72,93 @@ export type EffectiveDomainStatus =
   | "pending";
 
 export const MAX_SCHEDULED_DNS_RETRIES = 12;
+export const MAX_SCHEDULED_RESEND_RETRIES = 12;
+
+const RESEND_DOMAIN_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+/**
+ * Single client-safe predicate mirroring Convex's Resend custom-domain sending gate:
+ * custom-domain `from: mailbox@customdomain.com` sending is enabled ONLY when a valid
+ * `resendDomainId` is stored AND `resendStatus === "verified"`.
+ */
+export function isDomainResendVerified(domain: {
+  status?: string | null;
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+}): boolean {
+  if (domain.status === "suspended") return false;
+  return (
+    typeof domain.resendDomainId === "string" &&
+    RESEND_DOMAIN_ID_RE.test(domain.resendDomainId.trim()) &&
+    domain.resendStatus === "verified"
+  );
+}
+
+/**
+ * Gates automatic advancement from Setup Wizard Step 4 ("Verify") to Step 5 ("Complete"):
+ * requires core DNS/DKIM (`isDomainSendReady`) AND, when synced with Resend, Resend
+ * verification (`isDomainResendVerified`) so pending/failed Resend records are never hidden.
+ */
+export function shouldAutoAdvanceVerifiedStep(domain: {
+  status?: string | null;
+  dkimStatus?: string | null;
+  dnsVerificationState?: string | null;
+  dnsVerifyPreviousState?: string | null;
+  dkimSelector?: string | null;
+  dkimPublicKey?: string | null;
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+}): boolean {
+  if (!isDomainSendReady(domain)) return false;
+  if (typeof domain.resendDomainId === "string" && domain.resendDomainId.trim()) {
+    return isDomainResendVerified(domain);
+  }
+  return true;
+}
+
+export function getResendStatusMeta(
+  status: string | undefined,
+  rawStatus?: string | undefined
+): { label: string; tone: "emerald" | "amber" | "red" | "zinc" } {
+  if (status === "verified") {
+    return { label: "Resend Verified", tone: "emerald" };
+  }
+  if (status === "pending") {
+    if (rawStatus === "temporary_failure") {
+      return { label: "Resend Temporary Failure", tone: "amber" };
+    }
+    if (rawStatus === "partially_verified") {
+      return { label: "Resend Partially Verified", tone: "amber" };
+    }
+    return { label: "Resend Pending", tone: "amber" };
+  }
+  if (status === "failed") {
+    if (rawStatus === "not_found") {
+      return { label: "Resend Disconnected", tone: "red" };
+    }
+    return { label: "Resend Failed", tone: "red" };
+  }
+  return { label: "Not Synced", tone: "zinc" };
+}
+
+/**
+ * Human-readable category label for an exact DNS record returned by Resend
+ * (disambiguating Return-Path MX/SPF under `send`, Resend DKIM, Inbound Receiving, etc.).
+ */
+export function formatResendRecordLabel(
+  record: Pick<ResendDnsRecord, "record" | "type" | "name">
+): string {
+  const cat = (record.record || "").trim().toUpperCase();
+  const type = (record.type || "").trim().toUpperCase();
+  if (cat === "DKIM") return "Resend DKIM";
+  if (cat === "SPF" && type === "MX") return "Return-Path (MX)";
+  if (cat === "SPF" && type === "TXT") return "Return-Path (SPF)";
+  if (cat === "SPF") return `Return-Path (${type || "SPF"})`;
+  if (cat === "RECEIVING") return `Inbound Receiving (${type || "MX"})`;
+  if (cat === "TRACKING") return `Tracking (${type || "CNAME"})`;
+  if (cat === "DMARC") return "DMARC";
+  return cat ? `${record.record} (${type || "DNS"})` : type || "DNS Record";
+}
 
 /**
  * Single client-safe predicate mirroring Convex's server-side outbound gate:
@@ -149,13 +246,38 @@ export function formatZoneFileTxtValue(
 }
 
 /**
- * Formats the full FQDN hint for a DNS record row (renders `domainName` directly when
- * host is `@`, avoiding `@.example.com`).
+ * Formats the full canonical lowercase FQDN hint for a DNS record row, safely handling `@`/empty
+ * hosts, trailing dots, and already-qualified FQDNs. Keep in 100% parity with
+ * `convex/lib/dkim_shared.ts#formatFullDnsHost`.
+ *
+ * Pass `{ apexRelative: true }` ONLY for Resend `records[].name` values, where Resend returns
+ * subdomain labels relative to the parent zone (e.g. `send.mail` under `mail.acme.com`).
  */
-export function formatFullDnsHost(host: string, domainName: string): string {
-  const cleanHost = host.trim();
-  const cleanDomain = domainName.trim().toLowerCase();
+export function formatFullDnsHost(
+  host: string,
+  domainName: string,
+  options?: { apexRelative?: boolean }
+): string {
+  const cleanDomain = domainName.trim().replace(/\.+$/, "").toLowerCase();
+  const cleanHost = host.trim().replace(/\.+$/, "").toLowerCase();
   if (!cleanHost || cleanHost === "@") return cleanDomain;
+  if (cleanHost === cleanDomain || cleanHost.endsWith(`.${cleanDomain}`)) {
+    return cleanHost;
+  }
+
+  if (options?.apexRelative) {
+    const domainLabels = cleanDomain.split(".");
+    if (domainLabels.length >= 3) {
+      for (let prefixLen = domainLabels.length - 2; prefixLen >= 1; prefixLen--) {
+        const prefix = domainLabels.slice(0, prefixLen).join(".");
+        const parentZone = domainLabels.slice(prefixLen).join(".");
+        if (cleanHost.endsWith(`.${prefix}`)) {
+          return `${cleanHost}.${parentZone}`;
+        }
+      }
+    }
+  }
+
   return `${cleanHost}.${cleanDomain}`;
 }
 
@@ -720,6 +842,42 @@ export function formatConvexError(
   }
   if (/Domain DKIM DNS record must be verified before uploading attachments/i.test(raw)) {
     return "Verify your domain's DKIM DNS record in Domain Settings before uploading attachments.";
+  }
+  if (/reserved platform domain cannot be synced/i.test(raw)) {
+    return "This reserved platform domain cannot be synced as a custom sending domain.";
+  }
+  if (/Resend sync or verification is already in progress/i.test(raw)) {
+    return "A Resend sync or verification is already in progress for this domain.";
+  }
+  if (/before syncing (?:this|another) domain with Resend/i.test(raw)) {
+    return "Please wait 10 seconds before syncing with Resend again.";
+  }
+  if (/Daily Resend domain sync limit reached/i.test(raw)) {
+    return "Daily Resend domain sync limit reached. Please try again tomorrow.";
+  }
+  if (/Resend domain is already linked to another HustleMail domain/i.test(raw)) {
+    return "This Resend domain is already linked to another HustleMail domain.";
+  }
+  if (/\[dns_ownership_required\]|Verify your HustleMail MX, SPF, and 2048-bit DKIM/i.test(raw)) {
+    return "This domain already exists in Resend. Verify your HustleMail MX, SPF, and 2048-bit DKIM records first to prove ownership before syncing.";
+  }
+  if (/\[registered_elsewhere\]|already registered in another Resend account/i.test(raw)) {
+    return "This domain is already registered in another Resend account. Remove it there or verify ownership before syncing.";
+  }
+  if (/\[lookup_limit_exceeded\]|within the bounded lookup limit/i.test(raw)) {
+    return "Could not locate this domain in Resend within the lookup limit. Contact support to link it.";
+  }
+  if (/\[restricted_api_key\]|lacks domain management permission/i.test(raw)) {
+    return "Resend domain management is unavailable with the current API key configuration.";
+  }
+  if (/\[missing_api_key\]|Resend API key is not configured/i.test(raw)) {
+    return "Resend custom-domain sync is not configured in this environment.";
+  }
+  if (/\[rate_limited\]|Resend rate limit reached/i.test(raw)) {
+    return "Resend rate limit reached temporarily. Please wait a moment and try again.";
+  }
+  if (/Domain must be verified in Resend before/i.test(raw)) {
+    return "Verify your custom domain in Resend before sending directly from it.";
   }
   if (/Unauthorized: Must be logged in/i.test(raw)) {
     return "Your session is not authenticated with the backend. Please refresh or sign in again.";

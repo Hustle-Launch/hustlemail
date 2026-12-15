@@ -50,6 +50,7 @@ import {
 import {
   formatConvexError,
   getWeeklySinceDayUtc,
+  isDomainResendVerified,
   isDomainSendReady,
   resolveSelectedDomainId,
 } from "@/lib/domains";
@@ -259,6 +260,65 @@ export function buildDomainSecurityChecks(
           : undefined,
   });
 
+  // 5. Resend Custom Sending (included when domain is synced with Resend)
+  const effectiveResendStatus =
+    liveVerification?.resendStatus ?? domain.resendStatus;
+  const effectiveResendRawStatus =
+    liveVerification?.resendRawStatus ?? domain.resendRawStatus;
+  const hasResendCheck = Boolean(
+    domain.resendDomainId || effectiveResendStatus
+  );
+  let resendFailedOnly = false;
+
+  if (hasResendCheck) {
+    const resendCheckStatus: CheckStatus =
+      domain.status === "suspended"
+        ? "fail"
+        : effectiveResendStatus === "verified"
+          ? "pass"
+          : effectiveResendStatus === "failed"
+            ? "fail"
+            : "warning";
+
+    resendFailedOnly = resendCheckStatus === "fail";
+
+    checks.push({
+      id: "resend",
+      name: "Resend Custom Sending",
+      description:
+        domain.status === "suspended"
+          ? `Resend custom sending is disabled while ${domain.name} is suspended`
+          : resendCheckStatus === "pass"
+            ? `Verified in Resend — outbound mail sends directly from @${domain.name}`
+            : resendCheckStatus === "fail"
+              ? effectiveResendRawStatus === "not_found"
+                ? `${domain.name} is no longer registered in Resend — re-sync required`
+                : `Resend DNS verification failed for ${domain.name}`
+              : `Waiting for Resend DNS verification — outbound mail currently uses fallback noreply@mail.hustlelaunch.com`,
+      status: resendCheckStatus,
+      statusLabel:
+        domain.status === "suspended"
+          ? "Suspended"
+          : resendCheckStatus === "pass"
+            ? "Verified"
+            : resendCheckStatus === "warning"
+              ? "Pending DNS"
+              : effectiveResendRawStatus === "not_found"
+                ? "Disconnected"
+                : "Action needed",
+      message:
+        domain.status === "suspended"
+          ? "Contact support to restore this domain before sending email."
+          : resendCheckStatus === "fail"
+            ? (liveVerification?.resendLastError ??
+              domain.resendLastError ??
+              "Open Domain Settings → DNS & DKIM Verification to check your Resend DNS records or re-sync.")
+            : resendCheckStatus === "warning"
+              ? "Add your Resend DKIM and Return-Path DNS records in Domain Settings, then click Verify now."
+              : undefined,
+    });
+  }
+
   const passedCount = checks.filter((c) => c.status === "pass").length;
   const warningCount = checks.filter((c) => c.status === "warning").length;
   const failedCount = checks.filter((c) => c.status === "fail").length;
@@ -278,7 +338,12 @@ export function buildDomainSecurityChecks(
     summary =
       domain.status === "suspended"
         ? "This domain is suspended and blocked from sending or receiving mail."
-        : "Required MX, SPF, or DKIM DNS records failed verification. Update your DNS records and re-run the check.";
+        : "Required DNS authentication records failed verification. Update your DNS records in Domain Settings and re-run the check.";
+  } else if (failedCount === 1 && sendReady && resendFailedOnly) {
+    grade = "C";
+    headline = "Security Posture: Resend Verification Needed";
+    summary =
+      "Core MX, SPF, and DKIM checks passed, but Resend custom-domain sending failed verification. Review your Resend DNS records in Domain Settings; outbound mail uses fallback noreply@mail.hustlelaunch.com until verified.";
   } else if (failedCount === 1 || !sendReady) {
     grade = "C";
     headline = "Security Posture: Setup Incomplete";
@@ -387,8 +452,13 @@ function SecurityLiveSection({
   const removeSuppression = useMutation(deliveryRemoveSuppressionRef);
 
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
-  const [liveScanResult, setLiveScanResult] =
-    useState<DomainVerificationResponse | null>(null);
+  const [liveScanState, setLiveScanState] = useState<{
+    result: DomainVerificationResponse;
+    capturedDnsLastCheckedAt: number | undefined;
+    capturedResendSyncedAt: number | undefined;
+    capturedResendLastVerifiedAt: number | undefined;
+    capturedResendDomainId: string | undefined;
+  } | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [suppressionError, setSuppressionError] = useState<string | null>(null);
@@ -403,7 +473,7 @@ function SecurityLiveSection({
 
   // Reset scan & suppression action state cleanly whenever selected domain changes
   useEffect(() => {
-    setLiveScanResult(null);
+    setLiveScanState(null);
     setScanError(null);
     setIsScanning(false);
     scanningRef.current = false;
@@ -411,6 +481,42 @@ function SecurityLiveSection({
     setRemovingSuppressionId(null);
     removingSuppressionRef.current = false;
   }, [selectedDomainId]);
+
+  // Invalidate live scan snapshot whenever reactive Convex domain state updates (e.g. Resend sync/cron)
+  const reactiveDomain = securitySummary?.domain ?? null;
+  useEffect(() => {
+    if (!liveScanState || !reactiveDomain) return;
+    const dnsAdvanced =
+      typeof reactiveDomain.dnsLastCheckedAt === "number" &&
+      (liveScanState.capturedDnsLastCheckedAt === undefined ||
+        reactiveDomain.dnsLastCheckedAt > liveScanState.capturedDnsLastCheckedAt);
+    const resendSyncAdvanced =
+      typeof reactiveDomain.resendSyncedAt === "number" &&
+      (liveScanState.capturedResendSyncedAt === undefined ||
+        reactiveDomain.resendSyncedAt > liveScanState.capturedResendSyncedAt);
+    const resendVerifiedAdvanced =
+      typeof reactiveDomain.resendLastVerifiedAt === "number" &&
+      (liveScanState.capturedResendLastVerifiedAt === undefined ||
+        reactiveDomain.resendLastVerifiedAt >
+          liveScanState.capturedResendLastVerifiedAt);
+    const resendIdChanged =
+      reactiveDomain.resendDomainId !== liveScanState.capturedResendDomainId;
+    if (
+      dnsAdvanced ||
+      resendSyncAdvanced ||
+      resendVerifiedAdvanced ||
+      resendIdChanged
+    ) {
+      setLiveScanState(null);
+    }
+  }, [
+    liveScanState,
+    reactiveDomain?.dnsLastCheckedAt,
+    reactiveDomain?.resendSyncedAt,
+    reactiveDomain?.resendLastVerifiedAt,
+    reactiveDomain?.resendDomainId,
+    reactiveDomain,
+  ]);
 
   useEffect(() => {
     if (!domains || !wasInvalidRequest) return;
@@ -467,6 +573,11 @@ function SecurityLiveSection({
     if (!selectedDomain || scanningRef.current) return;
     const scanTargetId = selectedDomain._id;
     const scanTargetName = selectedDomain.name;
+    const snapDomain = securitySummary?.domain ?? selectedDomain;
+    const priorDnsLastCheckedAt = snapDomain.dnsLastCheckedAt;
+    const priorResendSyncedAt = snapDomain.resendSyncedAt;
+    const priorResendLastVerifiedAt = snapDomain.resendLastVerifiedAt;
+    const priorResendDomainId = snapDomain.resendDomainId;
     scanningRef.current = true;
     setIsScanning(true);
     setScanError(null);
@@ -475,11 +586,26 @@ function SecurityLiveSection({
     try {
       const result = await verifyDomainDns({ id: scanTargetId });
       if (activeDomainIdRef.current !== scanTargetId) return;
-      setLiveScanResult(result);
+      const parsedTs = Date.parse(result.timestamp);
+      setLiveScanState({
+        result,
+        capturedDnsLastCheckedAt: Number.isFinite(parsedTs)
+          ? parsedTs
+          : priorDnsLastCheckedAt,
+        capturedResendSyncedAt: priorResendSyncedAt,
+        capturedResendLastVerifiedAt: priorResendLastVerifiedAt,
+        capturedResendDomainId: priorResendDomainId,
+      });
+      const resendFailed = result.resendStatus === "failed";
+      const resendPending = result.resendStatus === "pending";
       setStatusAnnouncement(
-        result.verified
+        result.verified && !resendFailed && !resendPending
           ? `DNS security check passed for ${scanTargetName}.`
-          : `DNS security check completed for ${scanTargetName}; some records need attention.`
+          : result.verified && resendFailed
+            ? `Core DNS passed for ${scanTargetName}, but Resend custom-domain verification failed.`
+            : result.verified && resendPending
+              ? `Core DNS passed for ${scanTargetName}; Resend custom-domain verification is still pending.`
+              : `DNS security check completed for ${scanTargetName}; some records need attention.`
       );
     } catch (err: unknown) {
       if (activeDomainIdRef.current !== scanTargetId) return;
@@ -561,6 +687,7 @@ function SecurityLiveSection({
   }
 
   const activeDomain = securitySummary.domain;
+  const liveScanResult = liveScanState?.result ?? null;
   const posture = buildDomainSecurityChecks(activeDomain, liveScanResult);
   const dkimGenerating = activeDomain.dkimStatus === "generating";
   const dkimVerified = isDomainSendReady(activeDomain);
@@ -721,14 +848,21 @@ function SecurityLiveSection({
                   {posture.failedCount} failed
                 </span>
               )}
-              {!dkimVerified && activeDomain.status !== "suspended" && (
-                <Link
-                  href={`/dashboard/settings?domainId=${encodeURIComponent(activeDomain._id)}#dns-dkim`}
-                  className="text-indigo-300 underline hover:text-indigo-200"
-                >
-                  Configure DNS &amp; DKIM
-                </Link>
-              )}
+              {activeDomain.status !== "suspended" &&
+                (!dkimVerified ||
+                  (Boolean(activeDomain.resendDomainId) &&
+                    !isDomainResendVerified(activeDomain))) && (
+                  <Link
+                    href={`/dashboard/settings?domainId=${encodeURIComponent(activeDomain._id)}#dns-dkim`}
+                    className="text-indigo-300 underline hover:text-indigo-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded"
+                  >
+                    {!dkimVerified
+                      ? "Configure DNS & DKIM"
+                      : activeDomain.resendStatus === "failed"
+                        ? "Fix Resend DNS"
+                        : "Manage DNS & Resend"}
+                  </Link>
+                )}
             </div>
           </div>
         </div>

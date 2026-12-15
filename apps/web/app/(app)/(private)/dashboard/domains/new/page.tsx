@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useConvexEnabled } from "@/components/convex-provider";
+import { ProEntitlementBridge } from "@/components/billing/pro-entitlement";
 import { DomainDnsPanel } from "@/components/dashboard/domain-dns-panel";
 import {
   domainsCreateRef,
@@ -39,6 +40,7 @@ import {
   formatConvexError,
   getPendingMailboxesToCreate,
   isAlreadyExistsError,
+  isDomainResendVerified,
   isDomainSendReady,
   normalizeDomainInput,
   normalizeMailboxInput,
@@ -158,8 +160,12 @@ function WizardSkeleton() {
 
 function NewDomainWizardLive({
   domainIdParam,
+  isPro,
+  isProLoading,
 }: {
   domainIdParam: string | null;
+  isPro: boolean;
+  isProLoading: boolean;
 }) {
   const router = useRouter();
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
@@ -191,16 +197,26 @@ function NewDomainWizardLive({
   );
 
   const [isCreating, setIsCreating] = useState(false);
+  const [isSyncingResendOnCreate, setIsSyncingResendOnCreate] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [initialResendSyncError, setInitialResendSyncError] = useState<string | null>(
+    null
+  );
+  const [initialResendSyncUpgradeUrl, setInitialResendSyncUpgradeUrl] = useState<
+    string | null
+  >(null);
   const [isDnsPanelBusy, setIsDnsPanelBusy] = useState(false);
   const submittingRef = useRef(false);
   const unmountedRef = useRef(false);
   const hydratedDomainRef = useRef<string | null>(null);
   const prevDomainIdParamRef = useRef<string | null>(domainIdParam);
   const navigationEpochRef = useRef(0);
+  const resendAbortRef = useRef<AbortController | null>(null);
 
   const resetWizardState = (targetStep: Step) => {
     navigationEpochRef.current += 1;
+    resendAbortRef.current?.abort();
+    resendAbortRef.current = null;
     createdDomainIdRef.current = null;
     hydratedDomainRef.current = null;
     submittingRef.current = false;
@@ -212,7 +228,10 @@ function NewDomainWizardLive({
     setNewMailbox("");
     setMailboxFieldError(null);
     setIsCreating(false);
+    setIsSyncingResendOnCreate(false);
     setCreateError(null);
+    setInitialResendSyncError(null);
+    setInitialResendSyncUpgradeUrl(null);
     setIsDnsPanelBusy(false);
     setCurrentStep(targetStep);
   };
@@ -221,8 +240,18 @@ function NewDomainWizardLive({
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      resendAbortRef.current?.abort();
+      resendAbortRef.current = null;
     };
   }, []);
+
+  // Clear initial Step 2 auto-sync error once the domain is successfully synced with Resend
+  useEffect(() => {
+    if (setupState?.domain.resendDomainId) {
+      setInitialResendSyncError(null);
+      setInitialResendSyncUpgradeUrl(null);
+    }
+  }, [setupState?.domain.resendDomainId]);
 
   // Handle external navigation changes to `?domainId=` without unmounting during creation
   useEffect(() => {
@@ -333,10 +362,12 @@ function NewDomainWizardLive({
 
     try {
       let targetDomainId = activeDomainId;
+      let justCreatedDomain = false;
 
       if (!targetDomainId) {
         targetDomainId = await createDomain({ name: domainCheck.normalized });
         if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
+        justCreatedDomain = true;
         // Record synchronously BEFORE router.replace so the domainIdParam effect recognizes self-navigation
         createdDomainIdRef.current = targetDomainId;
         hydratedDomainRef.current = targetDomainId;
@@ -346,6 +377,58 @@ function NewDomainWizardLive({
           `/dashboard/domains/new?domainId=${encodeURIComponent(targetDomainId)}`,
           { scroll: false }
         );
+      }
+
+      // Pro users: automatically sync the newly added custom domain with Resend to fetch
+      // exact MX/SPF/DKIM/Return-Path DNS records. Transient sync errors never block setup.
+      if (justCreatedDomain && isPro) {
+        setIsSyncingResendOnCreate(true);
+        setInitialResendSyncError(null);
+        setInitialResendSyncUpgradeUrl(null);
+        resendAbortRef.current?.abort();
+        const controller = new AbortController();
+        resendAbortRef.current = controller;
+        try {
+          const res = await fetch("/api/domains/resend", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "sync", domainId: targetDomainId }),
+            signal: controller.signal,
+          });
+          if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
+          if (!res.ok) {
+            const errBody = (await res.json().catch(() => ({}))) as {
+              error?: string;
+              upgradeUrl?: string;
+            };
+            if (unmountedRef.current || epoch !== navigationEpochRef.current) return;
+            setInitialResendSyncError(
+              errBody.error ??
+                "Your domain was saved, but automatic Resend sync could not complete. Click Sync with Resend below to retry."
+            );
+            if (typeof errBody.upgradeUrl === "string" && errBody.upgradeUrl) {
+              setInitialResendSyncUpgradeUrl(errBody.upgradeUrl);
+            }
+          }
+        } catch {
+          if (
+            controller.signal.aborted ||
+            unmountedRef.current ||
+            epoch !== navigationEpochRef.current
+          ) {
+            return;
+          }
+          setInitialResendSyncError(
+            "Your domain was saved, but automatic Resend sync hit a network error. Click Sync with Resend below to retry."
+          );
+        } finally {
+          if (resendAbortRef.current === controller) {
+            resendAbortRef.current = null;
+          }
+          if (!unmountedRef.current && epoch === navigationEpochRef.current) {
+            setIsSyncingResendOnCreate(false);
+          }
+        }
       }
 
       const pendingMailboxes = getPendingMailboxesToCreate(
@@ -829,7 +912,9 @@ function NewDomainWizardLive({
                         className="mr-2 h-4 w-4 animate-spin"
                         aria-hidden="true"
                       />
-                      Saving domain…
+                      {isSyncingResendOnCreate
+                        ? "Creating domain & syncing Resend…"
+                        : "Saving domain…"}
                     </>
                   ) : activeDomainId ? (
                     <>
@@ -870,18 +955,44 @@ function NewDomainWizardLive({
             </div>
 
             {isDomainSendReady(setupState.domain) && (
-              <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 text-sm text-emerald-200">
+              <div
+                className={cn(
+                  "rounded-lg border p-4 flex flex-wrap items-center justify-between gap-3",
+                  setupState.domain.resendDomainId &&
+                    !isDomainResendVerified(setupState.domain)
+                    ? "border-amber-500/40 bg-amber-950/30"
+                    : "border-emerald-500/40 bg-emerald-950/30"
+                )}
+              >
+                <div
+                  className={cn(
+                    "flex items-center gap-2.5 text-sm",
+                    setupState.domain.resendDomainId &&
+                      !isDomainResendVerified(setupState.domain)
+                      ? "text-amber-100"
+                      : "text-emerald-200"
+                  )}
+                >
                   <CheckCircle2
-                    className="h-4 w-4 shrink-0 text-emerald-300"
+                    className={cn(
+                      "h-4 w-4 shrink-0",
+                      setupState.domain.resendDomainId &&
+                        !isDomainResendVerified(setupState.domain)
+                        ? "text-amber-300"
+                        : "text-emerald-300"
+                    )}
                     aria-hidden="true"
                   />
                   <span>
                     <strong className="text-white">
                       {setupState.domain.name}
                     </strong>{" "}
-                    is verified and active (MX, SPF, and DKIM passing). Your DNS
-                    records are shown below for reference.
+                    {setupState.domain.resendDomainId &&
+                    !isDomainResendVerified(setupState.domain)
+                      ? `passed core MX, SPF, and DKIM checks, while Resend custom sending is ${setupState.domain.resendStatus === "failed" ? "failed" : "still pending"}. Outbound mail uses noreply@mail.hustlelaunch.com until Resend verifies.`
+                      : setupState.domain.resendDomainId
+                        ? "is verified across core DNS and Resend custom sending. Your DNS records are shown below for reference."
+                        : "is verified and active (MX, SPF, and DKIM passing). Your DNS records are shown below for reference."}
                   </span>
                 </div>
                 <Button
@@ -900,6 +1011,14 @@ function NewDomainWizardLive({
               dnsRecords={setupState.dnsRecords}
               view="records"
               showDkimRotation={false}
+              isPro={isPro}
+              isProLoading={isProLoading}
+              initialResendSyncError={initialResendSyncError}
+              initialResendSyncUpgradeUrl={initialResendSyncUpgradeUrl}
+              onResendSynced={() => {
+                setInitialResendSyncError(null);
+                setInitialResendSyncUpgradeUrl(null);
+              }}
               onBusyChange={setIsDnsPanelBusy}
             />
 
@@ -952,9 +1071,9 @@ function NewDomainWizardLive({
                   Verify DNS for {setupState.domain.name}
                 </h1>
                 <p className="text-sm text-zinc-400">
-                  We&apos;ll perform a live server-side DNS lookup of MX, SPF,
-                  and your exact 2048-bit RSA DKIM public key before unlocking
-                  outbound sending.
+                  {setupState.domain.resendDomainId
+                    ? "We'll perform a live server-side check of MX, SPF, your exact 2048-bit RSA DKIM public key, and Resend custom sending records."
+                    : "We'll perform a live server-side check of MX, SPF, and your exact 2048-bit RSA DKIM public key."}
                 </p>
               </div>
             </div>
@@ -965,8 +1084,19 @@ function NewDomainWizardLive({
               dnsRecords={setupState.dnsRecords}
               view="verify"
               showDkimRotation={false}
+              isPro={isPro}
+              isProLoading={isProLoading}
+              initialResendSyncError={initialResendSyncError}
+              initialResendSyncUpgradeUrl={initialResendSyncUpgradeUrl}
+              onResendSynced={() => {
+                setInitialResendSyncError(null);
+                setInitialResendSyncUpgradeUrl(null);
+              }}
               onBusyChange={setIsDnsPanelBusy}
               onVerified={() => {
+                setCurrentStep((step) => (step === "verify" ? "complete" : step));
+              }}
+              onContinueWithFallback={() => {
                 setCurrentStep((step) => (step === "verify" ? "complete" : step));
               }}
             />
@@ -1016,6 +1146,27 @@ function NewDomainWizardLive({
                 <strong className="text-white">{effectiveDomainName}</strong> is
                 verified and active.
               </p>
+              {setupState?.domain.resendDomainId &&
+                !isDomainResendVerified(setupState.domain) && (
+                  <p className="mt-2 text-xs text-amber-200">
+                    Resend custom-domain verification is still{" "}
+                    {setupState.domain.resendStatus === "failed"
+                      ? "failed"
+                      : "pending"}
+                    . Outbound mail will send via{" "}
+                    <code className="font-mono">
+                      noreply@mail.hustlelaunch.com
+                    </code>{" "}
+                    (with your custom Reply-To) until Resend verifies in{" "}
+                    <Link
+                      href={`/dashboard/settings?domainId=${encodeURIComponent(setupState.domain._id)}#dns-dkim`}
+                      className="font-medium text-indigo-300 underline hover:text-indigo-200"
+                    >
+                      Domain Settings
+                    </Link>
+                    .
+                  </p>
+                )}
             </div>
 
             {displayMailboxes.length > 0 && (
@@ -1078,7 +1229,15 @@ function NewDomainLiveShell() {
         router.replace("/dashboard/domains/new", { scroll: false })
       }
     >
-      <NewDomainWizardLive domainIdParam={rawDomainId} />
+      <ProEntitlementBridge>
+        {({ isPro, isProLoading }) => (
+          <NewDomainWizardLive
+            domainIdParam={rawDomainId}
+            isPro={isPro}
+            isProLoading={isProLoading}
+          />
+        )}
+      </ProEntitlementBridge>
     </WizardErrorBoundary>
   );
 }

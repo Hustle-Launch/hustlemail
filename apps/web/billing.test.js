@@ -29,6 +29,8 @@ import { handleAttachmentDownloadGet } from "./lib/api/attachments";
 import { handleEntitlementGet } from "./lib/api/entitlement";
 import { handleSendPost } from "./lib/api/send";
 import { handleSendRetryPost } from "./lib/api/send-retry";
+import { handleDomainsResendPost } from "./lib/api/domains-resend";
+import { verifyProGateToken } from "./lib/pro-gate";
 import {
   computeOutboundPayloadHash,
   verifyOutboundEnqueueToken,
@@ -2553,5 +2555,464 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
       },
     });
     expect(verifiedRetryTok.ok).toBe(true);
+  });
+
+  test("POST /api/domains/resend enforces Clerk auth, Pro entitlement, JSON/ID validation, test-mode guard, HMAC token minting, uniform 403, 409, and 429 Retry-After", async () => {
+    const makeResendReq = (body, rawBody) =>
+      new NextRequest("https://mail.hustlelaunch.com/api/domains/resend", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: rawBody !== undefined ? rawBody : JSON.stringify(body),
+      });
+
+    const liveEnv = () => ({
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+      CLERK_SECRET_KEY: "sk_live_abc",
+      NEXT_PUBLIC_CONVEX_URL: "https://rare-swan-648.convex.cloud",
+      RESEND_API_KEY: "re_live_domain_sync_secret",
+    });
+
+    const proPlanAuth = async () => ({
+      userId: "user_pro_plan",
+      has: ({ plan }) => plan === "pro",
+      getToken: async () => "convex_jwt_1",
+    });
+    const managedOutboundAuth = async () => ({
+      userId: "user_pro_feat",
+      has: ({ feature }) => feature === "managed_outbound",
+      getToken: async () => "convex_jwt_2",
+    });
+
+    // 401 unauthenticated
+    const r401 = await handleDomainsResendPost(
+      makeResendReq({ action: "sync", domainId: "dom_1" }),
+      {
+        getAuth: async () => ({ userId: null, has: () => false, getToken: async () => null }),
+        getEnv: liveEnv,
+      }
+    );
+    expect(r401.status).toBe(401);
+    expect(r401.headers.get("cache-control")).toBe("no-store, private");
+    expect(r401.headers.get("x-content-type-options")).toBe("nosniff");
+
+    // 403 non-Pro with /dashboard/billing upgradeUrl
+    const r403Free = await handleDomainsResendPost(
+      makeResendReq({ action: "sync", domainId: "dom_1" }),
+      {
+        getAuth: async () => ({ userId: "user_free", has: () => false, getToken: async () => "jwt" }),
+        getEnv: liveEnv,
+      }
+    );
+    expect(r403Free.status).toBe(403);
+    expect((await r403Free.json()).upgradeUrl).toBe("/dashboard/billing");
+
+    // 400 malformed JSON, invalid action, invalid domainId
+    expect(
+      (await handleDomainsResendPost(makeResendReq(null, "{bad"), { getAuth: proPlanAuth, getEnv: liveEnv })).status
+    ).toBe(400);
+    expect(
+      (await handleDomainsResendPost(makeResendReq({ action: "delete", domainId: "dom_1" }), { getAuth: proPlanAuth, getEnv: liveEnv })).status
+    ).toBe(400);
+    expect(
+      (await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "bad/id" }), { getAuth: proPlanAuth, getEnv: liveEnv })).status
+    ).toBe(400);
+
+    // 503 Clerk test-mode guard (unless ALLOW_TEST_BILLING_SEND === "true")
+    const rTestMode = await handleDomainsResendPost(
+      makeResendReq({ action: "sync", domainId: "dom_1" }),
+      {
+        getAuth: proPlanAuth,
+        getEnv: () => ({ ...liveEnv(), NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_xyz" }),
+      }
+    );
+    expect(rTestMode.status).toBe(503);
+
+    // 401 when Clerk Convex JWT unavailable
+    const rNoJwt = await handleDomainsResendPost(
+      makeResendReq({ action: "sync", domainId: "dom_1" }),
+      {
+        getAuth: async () => ({ userId: "user_pro", has: ({ plan }) => plan === "pro", getToken: async () => null }),
+        getEnv: liveEnv,
+      }
+    );
+    expect(rNoJwt.status).toBe(401);
+
+    // 200 success for BOTH plan:"pro" and feature:"managed_outbound"; mints verifiable HMAC token and never leaks it
+    let capturedSyncArgs = null;
+    const nowMs = Date.UTC(2026, 11, 14, 16, 0, 0);
+    for (const authFn of [proPlanAuth, managedOutboundAuth]) {
+      const okRes = await handleDomainsResendPost(
+        makeResendReq({ action: "sync", domainId: "dom_sync_1" }),
+        {
+          getAuth: authFn,
+          getEnv: liveEnv,
+          nowMs: () => nowMs,
+          callSync: async (args) => {
+            capturedSyncArgs = args;
+            return {
+              resendDomainId: "re_dom_123",
+              resendStatus: "pending",
+              resendRawStatus: "not_started",
+              resendRegion: "us-east-1",
+              resendReturnPath: "send.acme.com",
+              resendRecords: [
+                { record: "DKIM", name: "resend._domainkey", type: "TXT", value: "p=KEY", ttl: "Auto", status: "not_started" },
+              ],
+              resendSyncedAt: nowMs,
+              resendNextCheckAt: nowMs + 120_000,
+              source: "created",
+            };
+          },
+        }
+      );
+      expect(okRes.status).toBe(200);
+      const okJson = await okRes.json();
+      expect(okJson.success).toBe(true);
+      expect(okJson.domain.resendDomainId).toBe("re_dom_123");
+      expect(JSON.stringify(okJson)).not.toContain(capturedSyncArgs.proGateToken);
+      expect(JSON.stringify(okJson)).not.toContain("re_live_domain_sync_secret");
+    }
+
+    const verifiedTok = await verifyProGateToken({
+      secret: "re_live_domain_sync_secret",
+      token: capturedSyncArgs.proGateToken,
+      payload: {
+        userId: "user_pro_feat",
+        mailboxId: "domain:dom_sync_1",
+        action: "domains:resendSync",
+        targetId: "dom_sync_1",
+      },
+      nowMs: nowMs + 1000,
+    });
+    expect(verifiedTok).toEqual({ ok: true });
+
+    // Error mapping: uniform 403 on foreign/malformed Convex ID, 409 on ownership/conflict, 429 cooldown vs daily cap, 503 on restricted/secret misconfig, 502 masked
+    expect(
+      (
+        await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_foreign" }), {
+          getAuth: proPlanAuth,
+          getEnv: liveEnv,
+          callSync: async () => {
+            throw new Error("Unauthorized: Domain not found or access denied");
+          },
+        })
+      ).status
+    ).toBe(403);
+
+    expect(
+      (
+        await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_wrong_table" }), {
+          getAuth: proPlanAuth,
+          getEnv: liveEnv,
+          callSync: async () => {
+            throw new Error("ArgumentValidationError: Expected ID for table domains");
+          },
+        })
+      ).status
+    ).toBe(403);
+
+    expect(
+      (
+        await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_1" }), {
+          getAuth: proPlanAuth,
+          getEnv: liveEnv,
+          callSync: async () => {
+            throw new Error("Resend sync error [dns_ownership_required]: Verify your HustleMail MX, SPF, and 2048-bit DKIM");
+          },
+        })
+      ).status
+    ).toBe(409);
+
+    expect(
+      (
+        await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_1" }), {
+          getAuth: proPlanAuth,
+          getEnv: liveEnv,
+          callSync: async () => {
+            throw new Error("Resend sync or verification is already in progress for this domain");
+          },
+        })
+      ).status
+    ).toBe(409);
+
+    const r429 = await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_1" }), {
+      getAuth: proPlanAuth,
+      getEnv: liveEnv,
+      callSync: async () => {
+        throw new Error("Resend sync error [rate_limited]: rate limit reached (retry_after_ms:45000)");
+      },
+    });
+    expect(r429.status).toBe(429);
+    expect(r429.headers.get("retry-after")).toBe("45");
+
+    const r429Daily = await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_1" }), {
+      getAuth: proPlanAuth,
+      getEnv: liveEnv,
+      callSync: async () => {
+        throw new Error("Daily Resend domain sync limit reached (max 20 per day)");
+      },
+    });
+    expect(r429Daily.status).toBe(429);
+    expect(r429Daily.headers.get("retry-after")).toBeNull();
+
+    expect(
+      (
+        await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_1" }), {
+          getAuth: proPlanAuth,
+          getEnv: liveEnv,
+          callSync: async () => {
+            throw new Error("Resend sync error [restricted_api_key]: restricted");
+          },
+        })
+      ).status
+    ).toBe(503);
+
+    expect(
+      (
+        await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_1" }), {
+          getAuth: proPlanAuth,
+          getEnv: liveEnv,
+          callSync: async () => {
+            throw new Error("Unauthorized: Pro feature verification unavailable");
+          },
+        })
+      ).status
+    ).toBe(503);
+
+    const r502 = await handleDomainsResendPost(makeResendReq({ action: "sync", domainId: "dom_1" }), {
+      getAuth: proPlanAuth,
+      getEnv: liveEnv,
+      callSync: async () => {
+        throw new Error("Secret internal stack trace re_leak_value");
+      },
+    });
+    expect(r502.status).toBe(502);
+    expect(JSON.stringify(await r502.json())).not.toContain("re_leak_value");
+  });
+
+  test("POST /api/send & POST /api/send/retry enforce Resend custom-domain gate while preserving fallback sender", async () => {
+    const proAuth = async () => ({
+      userId: "user_pro_send",
+      has: ({ feature }) => feature === "managed_outbound",
+      getToken: async () => "convex_jwt",
+    });
+    const liveEnv = () => ({
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+      CLERK_SECRET_KEY: "sk_live_abc",
+      RESEND_API_KEY: "re_live_send_secret",
+      HUSTLEMAIL_DOMAIN: "mail.hustlelaunch.com",
+    });
+    const makeSendReq = (body) =>
+      new NextRequest("https://mail.hustlelaunch.com/api/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    // 1. resendVerified === false -> keeps fallback `HustleMail <noreply@mail.hustlelaunch.com>`
+    let sentFallbackFrom = null;
+    const resFallback = await handleSendPost(
+      makeSendReq({ mailboxId: "mb_1", to: "dest@partner.test", subject: "Hi", text: "Hello" }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "support@acme.com",
+          type: "shared",
+          domainId: "dom_1",
+          dkimVerified: true,
+          resendVerified: false,
+          suppressedRecipients: [],
+        }),
+        sendEmail: async (_apiKey, payload) => {
+          sentFallbackFrom = payload.from;
+          return { data: { id: "em_fallback_1" }, error: null };
+        },
+      }
+    );
+    expect(resFallback.status).toBe(200);
+    expect(sentFallbackFrom).toBe("HustleMail <noreply@mail.hustlelaunch.com>");
+
+    // 2. resendVerified === true -> sends directly from verified custom domain mailbox `support@acme.com`
+    let sentCustomFrom = null;
+    const resCustom = await handleSendPost(
+      makeSendReq({ mailboxId: "mb_1", to: "dest@partner.test", subject: "Hi", text: "Hello" }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "support@acme.com",
+          type: "shared",
+          domainId: "dom_1",
+          dkimVerified: true,
+          resendVerified: true,
+          suppressedRecipients: [],
+        }),
+        sendEmail: async (_apiKey, payload) => {
+          sentCustomFrom = payload.from;
+          return { data: { id: "em_custom_1" }, error: null };
+        },
+      }
+    );
+    expect(resCustom.status).toBe(200);
+    expect(sentCustomFrom).toBe("support@acme.com");
+
+    // 3a. Queued happy-path: selects custom fromAddress when resendVerified === true,
+    //     and lowercased platform fallback when resendVerified === false (even with mixed-case HUSTLEMAIL_DOMAIN)
+    let queuedCustomArgs = null;
+    const resQueueCustom = await handleSendPost(
+      makeSendReq({
+        mailboxId: "mb_1",
+        to: "dest@partner.test",
+        subject: "Queued custom",
+        text: "Hello",
+        deliveryMode: "queued",
+        idempotencyKey: "idem-custom-ok-1",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "support@acme.com",
+          type: "shared",
+          domainId: "dom_1",
+          dkimVerified: true,
+          resendVerified: true,
+          suppressedRecipients: [],
+        }),
+        enqueueOutbound: async ({ payload }) => {
+          queuedCustomArgs = payload;
+          return { queueId: "oq_custom_ok", status: "queued", idempotencyKey: payload.idempotencyKey, deduplicated: false };
+        },
+      }
+    );
+    expect(resQueueCustom.status).toBe(202);
+    expect(queuedCustomArgs.fromAddress).toBe("support@acme.com");
+    const customEnqTokCheck = await verifyOutboundEnqueueToken({
+      secret: "re_live_send_secret",
+      token: queuedCustomArgs.enqueueToken,
+      payload: {
+        userId: "user_pro_send",
+        mailboxId: "mb_1",
+        idempotencyKey: "idem-custom-ok-1",
+        fromAddress: "support@acme.com",
+        to: ["dest@partner.test"],
+        cc: [],
+        bcc: [],
+        subject: "Queued custom",
+        bodyText: "Hello",
+        attachmentStorageIds: [],
+      },
+    });
+    expect(customEnqTokCheck.ok).toBe(true);
+
+    let queuedFallbackArgs = null;
+    const resQueueFallback = await handleSendPost(
+      makeSendReq({
+        mailboxId: "mb_1",
+        to: "dest@partner.test",
+        subject: "Queued fallback",
+        text: "Hello",
+        deliveryMode: "queued",
+        idempotencyKey: "idem-fallback-ok-1",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: () => ({ ...liveEnv(), HUSTLEMAIL_DOMAIN: "Mail.HustleLaunch.COM" }),
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "support@acme.com",
+          type: "shared",
+          domainId: "dom_1",
+          dkimVerified: true,
+          resendVerified: false,
+          suppressedRecipients: [],
+        }),
+        enqueueOutbound: async ({ payload }) => {
+          queuedFallbackArgs = payload;
+          return { queueId: "oq_fallback_ok", status: "queued", idempotencyKey: payload.idempotencyKey, deduplicated: false };
+        },
+      }
+    );
+    expect(resQueueFallback.status).toBe(202);
+    expect(queuedFallbackArgs.fromAddress).toBe("HustleMail <noreply@mail.hustlelaunch.com>");
+
+    // 3b. Queued send TOCTOU Resend revocation maps to HTTP 403 (not 502)
+    const resQueueRevoked = await handleSendPost(
+      makeSendReq({
+        mailboxId: "mb_1",
+        to: "dest@partner.test",
+        subject: "Hi",
+        text: "Hello",
+        deliveryMode: "queued",
+        idempotencyKey: "idem_revoked_01",
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        resolveAuthorizedMailbox: async () => ({
+          allowed: true,
+          role: "owner",
+          address: "support@acme.com",
+          type: "shared",
+          domainId: "dom_1",
+          dkimVerified: true,
+          resendVerified: true,
+          suppressedRecipients: [],
+        }),
+        enqueueOutbound: async () => {
+          throw new Error("Domain must be verified in Resend before sending from this custom domain");
+        },
+      }
+    );
+    expect(resQueueRevoked.status).toBe(403);
+
+    // 4a. POST /api/send/retry maps `reason: "resend_unverified"` and `"invalid_from"` to HTTP 403
+    const retryRes = await handleSendRetryPost(
+      new NextRequest("https://mail.hustlelaunch.com/api/send/retry", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ queueId: "oq_custom_1" }),
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        getRetryState: async () => ({ allowed: false, reason: "resend_unverified" }),
+      }
+    );
+    expect(retryRes.status).toBe(403);
+    expect((await retryRes.json()).error).toContain("Resend");
+
+    // 4b. POST /api/send/retry maps TOCTOU executeRetry Resend error to HTTP 403 (not 502)
+    const retryToctouRes = await handleSendRetryPost(
+      new NextRequest("https://mail.hustlelaunch.com/api/send/retry", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ queueId: "oq_custom_2" }),
+      }),
+      {
+        getAuth: proAuth,
+        getEnv: liveEnv,
+        getRetryState: async () => ({
+          allowed: true,
+          queueId: "oq_custom_2",
+          status: "failed",
+          manualRetryCount: 0,
+          isUncertainExpired: false,
+        }),
+        executeRetry: async () => {
+          throw new Error("Domain must be verified in Resend before retrying this message");
+        },
+      }
+    );
+    expect(retryToctouRes.status).toBe(403);
+    expect((await retryToctouRes.json()).error).toContain("Resend");
   });
 });

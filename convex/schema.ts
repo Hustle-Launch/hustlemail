@@ -77,6 +77,39 @@ export default defineSchema({
     ),
     spfRecord: v.string(),
     dmarcRecord: v.string(),
+    // Resend custom sending domain sync (Pro users)
+    resendDomainId: v.optional(v.string()),
+    resendRegion: v.optional(v.string()),
+    resendStatus: v.optional(
+      v.union(
+        v.literal("pending"),
+        v.literal("verified"),
+        v.literal("failed")
+      )
+    ),
+    resendRawStatus: v.optional(v.string()),
+    resendReturnPath: v.optional(v.string()),
+    resendRecords: v.optional(
+      v.array(
+        v.object({
+          record: v.string(),
+          name: v.string(),
+          type: v.string(),
+          value: v.string(),
+          ttl: v.optional(v.string()),
+          priority: v.optional(v.number()),
+          status: v.optional(v.string()),
+        })
+      )
+    ),
+    resendSyncedAt: v.optional(v.number()),
+    resendLastVerifiedAt: v.optional(v.number()),
+    resendVerifyAttempts: v.optional(v.number()),
+    resendNextCheckAt: v.optional(v.number()),
+    resendVerifyLockId: v.optional(v.string()),
+    resendVerifyLeaseUntil: v.optional(v.number()),
+    resendLastSyncAttemptAt: v.optional(v.number()),
+    resendLastError: v.optional(v.string()),
     config: v.object({
       spamThreshold: v.number(),
       largeFileStrategy: v.union(
@@ -92,7 +125,9 @@ export default defineSchema({
   })
     .index("by_name", ["name"])
     .index("by_owner", ["ownerId"])
-    .index("by_dns_state_next_check", ["dnsVerificationState", "dnsNextCheckAt"]),
+    .index("by_dns_state_next_check", ["dnsVerificationState", "dnsNextCheckAt"])
+    .index("by_resend_domain_id", ["resendDomainId"])
+    .index("by_resend_status_next_check", ["resendStatus", "resendNextCheckAt"]),
 
   /**
    * Internal-only encrypted per-domain DKIM private keys.
@@ -144,6 +179,17 @@ export default defineSchema({
   })
     .index("by_clerk_id", ["clerkId"])
     .index("by_email", ["email"]),
+
+  /**
+   * Internal-only per-owner Resend domain sync rate-limit & daily cap state.
+   * Stored outside `users` so self-service `users.remove` cannot reset sync cooldowns or daily caps.
+   */
+  resendSyncRateLimits: defineTable({
+    ownerClerkId: v.string(),
+    lastSyncAt: v.number(),
+    dayKey: v.string(),
+    dailyCount: v.number(),
+  }).index("by_owner_clerk_id", ["ownerClerkId"]),
 
   /** User access permissions to mailboxes. */
   mailboxAccess: defineTable({

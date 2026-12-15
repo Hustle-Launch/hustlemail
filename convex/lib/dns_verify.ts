@@ -18,12 +18,20 @@ import {
   type DkimStatus,
   type DnsVerificationState,
   type DomainStatus,
+  type ResendDnsRecord,
+  type ResendDomainStatus,
 } from "./dkim_shared";
 import {
   isValidPublicDomainName,
+  type ClaimedResendVerification,
   type ClaimedVerificationDomain,
   type PersistedDnsCheck,
+  type PersistedResendOutcome,
 } from "./domains";
+import {
+  verifyAndFetchResendDomain,
+  type ResendVerifyApiResult,
+} from "./resend_domains";
 
 export interface MxRecord {
   exchange: string;
@@ -48,9 +56,51 @@ export interface DomainVerificationResult {
   nextCheckAt?: number;
   checks: DnsRecordCheck[];
   timestamp: string;
+  resendStatus?: ResendDomainStatus;
+  resendRawStatus?: string;
+  resendRecords?: ResendDnsRecord[];
+  resendVerifyAttempts?: number;
+  resendNextCheckAt?: number;
+  resendLastError?: string;
 }
 
 const DNS_OVERALL_TIMEOUT_MS = 5000;
+export const SCHEDULED_RESEND_SPACING_MS = 600;
+
+function toPersistedResendOutcome(
+  result: ResendVerifyApiResult
+): PersistedResendOutcome {
+  if (result.ok) {
+    return {
+      kind: "ok",
+      status: result.domain.status,
+      rawStatus: result.domain.rawStatus,
+      region: result.domain.region,
+      returnPath: result.domain.returnPath,
+      records: result.domain.records,
+      verifyTriggered: result.verifyTriggered,
+    };
+  }
+  if (result.code === "not_found") {
+    return { kind: "not_found", errorMessage: result.safeMessage };
+  }
+  if (
+    result.code === "auth_error" ||
+    result.code === "restricted_api_key" ||
+    result.code === "invalid_api_key" ||
+    result.code === "missing_api_key"
+  ) {
+    return { kind: "auth_error", errorMessage: result.safeMessage };
+  }
+  if (result.code === "rate_limited") {
+    return {
+      kind: "rate_limited",
+      retryAfterMs: result.retryAfterMs,
+      errorMessage: result.safeMessage,
+    };
+  }
+  return { kind: "transient_error", errorMessage: result.safeMessage };
+}
 const ALLOWED_WEBMAIL_CNAMES = new Set([
   "mail.hustlelaunch.com",
   "codemail-web.vercel.app",
@@ -410,6 +460,9 @@ export interface VerifyActionDeps {
     hadTransientError: boolean;
     checks: DnsRecordCheck[];
     errorSummary?: string;
+    resendLockId?: string;
+    checkedResendDomainId?: string;
+    resendOutcome?: PersistedResendOutcome;
   }) => Promise<{
     applied: boolean;
     status: DomainStatus;
@@ -417,15 +470,36 @@ export interface VerifyActionDeps {
     dnsVerificationState: DnsVerificationState;
     attempts: number;
     nextCheckAt?: number;
+    resendStatus?: ResendDomainStatus;
+    resendRawStatus?: string;
+    resendVerifyAttempts?: number;
+    resendNextCheckAt?: number;
+    resendLastError?: string;
   }>;
   releaseLock: (args: { domainId: Id<"domains">; lockId: string }) => Promise<void>;
   resolver?: DnsResolverLike;
   createResolver?: () => { resolver: DnsResolverLike; cleanup: () => void };
   timeoutMs?: number;
+  resendApiKey?: string | null;
+  resendEnv?: Record<string, string | undefined>;
+  verifyResendDomain?: (params: {
+    apiKey: string | null | undefined;
+    resendDomainId: string;
+    expectedDomainName: string;
+    currentResendStatus?: ResendDomainStatus | null;
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+    interRequestDelayMs?: number;
+    sleepMs?: (ms: number) => Promise<void>;
+  }) => Promise<ResendVerifyApiResult>;
+  fetchImpl?: typeof fetch;
 }
 
 /**
  * Pure testable orchestration for owner-authenticated on-demand `domainActions:verify`.
+ * Runs live DNS verification AND (when `claim.resendLockId && claim.resendDomainId`)
+ * bounded Resend `POST /domains/:id/verify` + `GET /domains/:id` in parallel, ensuring a
+ * transient Resend failure never aborts or degrades local DNS verification.
  */
 export async function verifyOwnedDomainActionHandler(
   domainId: Id<"domains">,
@@ -446,20 +520,51 @@ export async function verifyOwnedDomainActionHandler(
     throw new Error("DNS verification is already in progress for this domain");
   }
 
-  const created = deps.createResolver ? deps.createResolver() : null;
-  const resolver = created?.resolver ?? deps.resolver;
-  if (!resolver) {
-    throw new Error("DNS resolver is not configured");
-  }
+  const verifyResendFn = deps.verifyResendDomain ?? verifyAndFetchResendDomain;
+  const shouldCheckResend = Boolean(
+    claim.resendLockId &&
+      claim.resendDomainId &&
+      (deps.verifyResendDomain ||
+        (typeof deps.resendApiKey === "string" && deps.resendApiKey.trim().length > 0))
+  );
 
+  let created: { resolver: DnsResolverLike; cleanup: () => void } | null = null;
   try {
-    const result = await runDomainDnsChecks({
+    created = deps.createResolver ? deps.createResolver() : null;
+    const resolver = created?.resolver ?? deps.resolver;
+    if (!resolver) {
+      throw new Error("DNS resolver is not configured");
+    }
+
+    const dnsPromise = runDomainDnsChecks({
       domain: claim.domainName,
       dkimSelector: claim.dkimSelector,
       expectedDkimPublicKey: claim.dkimPublicKey,
       resolver,
       timeoutMs: deps.timeoutMs,
     });
+
+    const resendPromise: Promise<ResendVerifyApiResult | null> = shouldCheckResend
+      ? verifyResendFn({
+          apiKey: deps.resendApiKey,
+          resendDomainId: claim.resendDomainId!,
+          expectedDomainName: claim.domainName,
+          currentResendStatus: claim.resendStatus,
+          env: deps.resendEnv,
+          fetchImpl: deps.fetchImpl,
+        }).catch(() => ({
+          ok: false as const,
+          code: "transient_error" as const,
+          retryable: true,
+          safeMessage:
+            "Could not reach Resend right now — please try again shortly.",
+        }))
+      : Promise.resolve(null);
+
+    const [result, resendResult] = await Promise.all([dnsPromise, resendPromise]);
+    const resendOutcome = resendResult
+      ? toPersistedResendOutcome(resendResult)
+      : undefined;
 
     const applied = await deps.applyResult({
       domainId: claim.domainId,
@@ -473,6 +578,11 @@ export async function verifyOwnedDomainActionHandler(
       hadTransientError: result.hadTransientRequiredError,
       checks: result.checks,
       errorSummary: result.errorSummary,
+      ...(claim.resendLockId ? { resendLockId: claim.resendLockId } : {}),
+      ...(claim.resendDomainId
+        ? { checkedResendDomainId: claim.resendDomainId }
+        : {}),
+      ...(resendOutcome ? { resendOutcome } : {}),
     });
 
     return {
@@ -487,6 +597,22 @@ export async function verifyOwnedDomainActionHandler(
       nextCheckAt: applied.nextCheckAt,
       checks: result.checks,
       timestamp: result.timestamp,
+      ...(applied.resendStatus ? { resendStatus: applied.resendStatus } : {}),
+      ...(applied.resendRawStatus
+        ? { resendRawStatus: applied.resendRawStatus }
+        : {}),
+      ...(applied.applied && resendResult?.ok
+        ? { resendRecords: resendResult.domain.records }
+        : {}),
+      ...(applied.resendVerifyAttempts !== undefined
+        ? { resendVerifyAttempts: applied.resendVerifyAttempts }
+        : {}),
+      ...(applied.resendNextCheckAt !== undefined
+        ? { resendNextCheckAt: applied.resendNextCheckAt }
+        : {}),
+      ...(applied.resendLastError
+        ? { resendLastError: applied.resendLastError }
+        : {}),
     };
   } catch (err) {
     try {
@@ -501,9 +627,14 @@ export async function verifyOwnedDomainActionHandler(
 }
 
 export interface ScheduledBatchDeps {
-  listDue: (args: { nowMs: number; limit: number }) => Promise<{
+  listDue: (args: {
+    nowMs: number;
+    limit: number;
+    includeResendOnly?: boolean;
+  }) => Promise<{
     staleVerifyingIds: Id<"domains">[];
     duePendingIds: Id<"domains">[];
+    dueResendOnlyIds?: Id<"domains">[];
   }>;
   recoverStale: (args: {
     domainId: Id<"domains">;
@@ -526,6 +657,9 @@ export interface ScheduledBatchDeps {
     hadTransientError: boolean;
     checks: DnsRecordCheck[];
     errorSummary?: string;
+    resendLockId?: string;
+    checkedResendDomainId?: string;
+    resendOutcome?: PersistedResendOutcome;
   }) => Promise<{
     applied: boolean;
     status: DomainStatus;
@@ -533,9 +667,45 @@ export interface ScheduledBatchDeps {
     dnsVerificationState: DnsVerificationState;
     attempts: number;
     nextCheckAt?: number;
+    resendStatus?: ResendDomainStatus;
   }>;
   releaseLock: (args: { domainId: Id<"domains">; lockId: string }) => Promise<void>;
+  claimResendVerification?: (args: {
+    domainId: Id<"domains">;
+  }) => Promise<ClaimedResendVerification | { claimed: false; skipReason: string }>;
+  applyResendResult?: (args: {
+    domainId: Id<"domains">;
+    lockId: string;
+    checkedResendDomainId: string;
+    outcome: PersistedResendOutcome;
+  }) => Promise<{
+    applied: boolean;
+    resendStatus: ResendDomainStatus;
+    resendRawStatus?: string;
+    resendVerifyAttempts: number;
+    resendNextCheckAt?: number;
+  }>;
+  releaseResendLock?: (args: {
+    domainId: Id<"domains">;
+    lockId: string;
+    errorMessage?: string;
+  }) => Promise<void>;
   createResolver: () => { resolver: DnsResolverLike; cleanup: () => void };
+  resendApiKey?: string | null;
+  resendEnv?: Record<string, string | undefined>;
+  verifyResendDomain?: (params: {
+    apiKey: string | null | undefined;
+    resendDomainId: string;
+    expectedDomainName: string;
+    currentResendStatus?: ResendDomainStatus | null;
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+    interRequestDelayMs?: number;
+    sleepMs?: (ms: number) => Promise<void>;
+  }) => Promise<ResendVerifyApiResult>;
+  fetchImpl?: typeof fetch;
+  sleepMs?: (ms: number) => Promise<void>;
+  resendSpacingMs?: number;
   nowMs?: number;
   limit?: number;
   timeoutMs?: number;
@@ -543,8 +713,11 @@ export interface ScheduledBatchDeps {
 
 /**
  * Pure testable orchestration for scheduled cron `domainActions:runScheduledVerificationBatch`.
- * Recovers stale `"verifying"` locks first, then verifies due `"pending"` domains within a
- * single combined cap (`<= 10`) using per-domain `try/catch/finally` isolation.
+ * Recovers stale `"verifying"` locks first, verifies due `"pending"` DNS domains (plus due
+ * Resend sub-checks), and verifies Resend-only pending domains within a SINGLE combined cap
+ * (`<= 10`). Paces scheduled Resend calls to stay under Resend's 2 req/s limit and
+ * short-circuits remaining Resend HTTP calls in the same tick on 401/403 or 429 while
+ * still completing all local DNS checks.
  */
 export async function runScheduledVerificationBatchHandler(
   deps: ScheduledBatchDeps
@@ -554,11 +727,22 @@ export async function runScheduledVerificationBatchHandler(
   verified: number;
   failed: number;
   rescheduled: number;
+  resendChecked: number;
+  resendVerified: number;
+  resendFailed: number;
   errors: number;
 }> {
   const nowMs = deps.nowMs ?? Date.now();
   const limit = deps.limit ?? 10;
-  const due = await deps.listDue({ nowMs, limit });
+  const hasResendConfigured = Boolean(
+    deps.verifyResendDomain ||
+      (typeof deps.resendApiKey === "string" && deps.resendApiKey.trim().length > 0)
+  );
+  const due = await deps.listDue({
+    nowMs,
+    limit,
+    includeResendOnly: hasResendConfigured,
+  });
 
   let recoveredStale = 0;
   const candidateIds: Id<"domains">[] = [];
@@ -586,11 +770,79 @@ export async function runScheduledVerificationBatchHandler(
     }
   }
 
+  const resendOnlyIds: Id<"domains">[] = [];
+  for (const rId of due.dueResendOnlyIds ?? []) {
+    if (!seen.has(String(rId))) {
+      seen.add(String(rId));
+      resendOnlyIds.push(rId);
+    }
+  }
+
   let checked = 0;
   let verified = 0;
   let failed = 0;
   let rescheduled = 0;
+  let resendChecked = 0;
+  let resendVerified = 0;
+  let resendFailed = 0;
   let errors = 0;
+
+  const verifyResendFn = deps.verifyResendDomain ?? verifyAndFetchResendDomain;
+  const sleepFn =
+    deps.sleepMs ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const spacingMs = deps.resendSpacingMs ?? SCHEDULED_RESEND_SPACING_MS;
+
+  let resendHttpCalls = 0;
+  let resendShortCircuited = false;
+
+  const invokeScheduledResendVerify = async (params: {
+    resendDomainId: string;
+    domainName: string;
+    resendStatus?: ResendDomainStatus;
+  }): Promise<PersistedResendOutcome | null> => {
+    if (!hasResendConfigured || resendShortCircuited) {
+      return null;
+    }
+    if (resendHttpCalls > 0 && spacingMs > 0) {
+      await sleepFn(spacingMs);
+    }
+    resendHttpCalls += 1;
+    let res: ResendVerifyApiResult;
+    try {
+      res = await verifyResendFn({
+        apiKey: deps.resendApiKey,
+        resendDomainId: params.resendDomainId,
+        expectedDomainName: params.domainName,
+        currentResendStatus: params.resendStatus,
+        env: deps.resendEnv,
+        fetchImpl: deps.fetchImpl,
+        interRequestDelayMs: spacingMs,
+        sleepMs: sleepFn,
+      });
+    } catch {
+      res = {
+        ok: false,
+        code: "transient_error",
+        retryable: true,
+        safeMessage:
+          "Could not reach Resend right now — please try again shortly.",
+      };
+    }
+
+    if (
+      !res.ok &&
+      (res.code === "auth_error" ||
+        res.code === "restricted_api_key" ||
+        res.code === "invalid_api_key" ||
+        res.code === "missing_api_key" ||
+        res.code === "rate_limited")
+    ) {
+      resendShortCircuited = true;
+    }
+
+    return toPersistedResendOutcome(res);
+  };
 
   for (const domainId of candidateIds) {
     let activeLockId: string | null = null;
@@ -616,6 +868,18 @@ export async function runScheduledVerificationBatchHandler(
         timeoutMs: deps.timeoutMs,
       });
 
+      let resendOutcome: PersistedResendOutcome | undefined;
+      if (claim.resendLockId && claim.resendDomainId) {
+        const out = await invokeScheduledResendVerify({
+          resendDomainId: claim.resendDomainId,
+          domainName: claim.domainName,
+          resendStatus: claim.resendStatus,
+        });
+        if (out) {
+          resendOutcome = out;
+        }
+      }
+
       const applied = await deps.applyResult({
         domainId: claim.domainId,
         mode: "scheduled",
@@ -628,6 +892,11 @@ export async function runScheduledVerificationBatchHandler(
         hadTransientError: result.hadTransientRequiredError,
         checks: result.checks,
         errorSummary: result.errorSummary,
+        ...(claim.resendLockId ? { resendLockId: claim.resendLockId } : {}),
+        ...(claim.resendDomainId
+          ? { checkedResendDomainId: claim.resendDomainId }
+          : {}),
+        ...(resendOutcome ? { resendOutcome } : {}),
       });
 
       activeLockId = null;
@@ -638,6 +907,15 @@ export async function runScheduledVerificationBatchHandler(
         failed += 1;
       } else {
         rescheduled += 1;
+      }
+
+      if (resendOutcome) {
+        resendChecked += 1;
+        if (applied.resendStatus === "verified") {
+          resendVerified += 1;
+        } else if (applied.resendStatus === "failed") {
+          resendFailed += 1;
+        }
       }
     } catch {
       errors += 1;
@@ -653,12 +931,77 @@ export async function runScheduledVerificationBatchHandler(
     }
   }
 
+  // Process Resend-only pending domains (skip cleanly when RESEND_API_KEY is unset or short-circuited)
+  if (
+    hasResendConfigured &&
+    !resendShortCircuited &&
+    deps.claimResendVerification &&
+    deps.applyResendResult
+  ) {
+    for (const domainId of resendOnlyIds) {
+      if (resendShortCircuited) break;
+      let activeResendLockId: string | null = null;
+      try {
+        const claim = await deps.claimResendVerification({ domainId });
+        if (!claim.claimed) {
+          continue;
+        }
+        activeResendLockId = claim.lockId;
+
+        const outcome = await invokeScheduledResendVerify({
+          resendDomainId: claim.resendDomainId,
+          domainName: claim.domainName,
+          resendStatus: claim.resendStatus,
+        });
+        if (!outcome) {
+          if (deps.releaseResendLock) {
+            await deps.releaseResendLock({
+              domainId: claim.domainId,
+              lockId: claim.lockId,
+            });
+          }
+          activeResendLockId = null;
+          continue;
+        }
+
+        const applied = await deps.applyResendResult({
+          domainId: claim.domainId,
+          lockId: claim.lockId,
+          checkedResendDomainId: claim.resendDomainId,
+          outcome,
+        });
+        activeResendLockId = null;
+        resendChecked += 1;
+        if (applied.resendStatus === "verified") {
+          resendVerified += 1;
+        } else if (applied.resendStatus === "failed") {
+          resendFailed += 1;
+        }
+      } catch {
+        errors += 1;
+        if (activeResendLockId && deps.releaseResendLock) {
+          try {
+            await deps.releaseResendLock({
+              domainId,
+              lockId: activeResendLockId,
+            });
+          } catch {
+            // ignore secondary release errors
+          }
+        }
+      }
+    }
+  }
+
   return {
     recoveredStale,
     checked,
     verified,
     failed,
     rescheduled,
+    resendChecked,
+    resendVerified,
+    resendFailed,
     errors,
   };
 }

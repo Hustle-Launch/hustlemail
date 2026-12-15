@@ -340,24 +340,54 @@ export function toSafeDomain<
     dkimPrivateKey?: unknown;
     dnsVerifyLockId?: unknown;
     dkimGenerationNonce?: unknown;
+    resendVerifyLockId?: unknown;
+    resendVerifyLeaseUntil?: unknown;
   },
->(doc: T): Omit<T, "dkimPrivateKey" | "dnsVerifyLockId" | "dkimGenerationNonce"> {
+>(
+  doc: T
+): Omit<
+  T,
+  | "dkimPrivateKey"
+  | "dnsVerifyLockId"
+  | "dkimGenerationNonce"
+  | "resendVerifyLockId"
+  | "resendVerifyLeaseUntil"
+> {
   const {
     dkimPrivateKey: _dkimPrivateKey,
     dnsVerifyLockId: _dnsVerifyLockId,
     dkimGenerationNonce: _dkimGenerationNonce,
+    resendVerifyLockId: _resendVerifyLockId,
+    resendVerifyLeaseUntil: _resendVerifyLeaseUntil,
     ...safe
   } = doc;
   return safe;
 }
 
 /**
- * Strips internal clerkId from member projections returned by domain/mailbox queries.
+ * Strips internal clerkId and per-owner Resend sync rate-limit fields
+ * from member projections returned by domain/mailbox queries.
  */
-export function toSafeMember<T extends { clerkId?: unknown }>(
+export function toSafeMember<
+  T extends {
+    clerkId?: unknown;
+    lastResendSyncAt?: unknown;
+    resendSyncDayKey?: unknown;
+    resendSyncDailyCount?: unknown;
+  },
+>(
   doc: T
-): Omit<T, "clerkId"> {
-  const { clerkId: _clerkId, ...safe } = doc;
+): Omit<
+  T,
+  "clerkId" | "lastResendSyncAt" | "resendSyncDayKey" | "resendSyncDailyCount"
+> {
+  const {
+    clerkId: _clerkId,
+    lastResendSyncAt: _lastResendSyncAt,
+    resendSyncDayKey: _resendSyncDayKey,
+    resendSyncDailyCount: _resendSyncDailyCount,
+    ...safe
+  } = doc;
   return safe;
 }
 

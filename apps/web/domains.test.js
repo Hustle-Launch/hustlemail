@@ -6,16 +6,20 @@ import { NextRequest } from "next/server";
 import {
   formatConvexError,
   formatFullDnsHost,
+  formatResendRecordLabel,
   formatZoneFileTxtValue,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
   getPendingMailboxesToCreate,
+  getResendStatusMeta,
   getWeeklySinceDayUtc,
   isAlreadyExistsError,
+  isDomainResendVerified,
   isDomainSendReady,
   isValidPublicDomain,
   parseForwardToInput,
   resolveSelectedDomainId,
+  shouldAutoAdvanceVerifiedStep,
   splitDnsTxtChunks,
   validateDisplayName,
   validateDnsSelector,
@@ -26,6 +30,7 @@ import {
 } from "./lib/domains";
 import { handleDnsGet } from "./lib/api/dns";
 import { buildDomainSecurityChecks } from "./app/(app)/(private)/dashboard/security/page";
+import { DomainDnsPanelContent } from "./components/dashboard/domain-dns-panel";
 import { ConvexEnabledContext } from "./components/convex-provider";
 import { ClerkEnabledContext } from "./components/clerk-provider";
 import { BillingPanel } from "./components/billing/billing-panel";
@@ -628,5 +633,403 @@ describe("Dashboard fallback render safety (SSR)", () => {
     expect(html).toContain("pending live payment activation");
     expect(html).not.toContain("Test Mode Billing Active");
     expect(html).not.toContain("Confirming Pro…");
+  });
+
+  test("Resend helpers: formatFullDnsHost subdomain handling, verification predicates, error allowlist, and Security posture checks", () => {
+    // Subdomain, exact domain, trailing dot, and root host formatting
+    expect(formatFullDnsHost("@", "acme.com")).toBe("acme.com");
+    expect(formatFullDnsHost("", "acme.com.")).toBe("acme.com");
+    expect(formatFullDnsHost("acme.com.", "acme.com")).toBe("acme.com");
+    expect(formatFullDnsHost("send.acme.com.", "acme.com")).toBe("send.acme.com");
+    expect(formatFullDnsHost("SEND", "ACME.COM")).toBe("send.acme.com");
+    // Domain-relative mode (default) never drops prefixes on label-matching subdomains or multi-label TLDs
+    expect(formatFullDnsHost("app", "app.acme.com")).toBe("app.app.acme.com");
+    expect(formatFullDnsHost("send", "send.acme.com")).toBe("send.send.acme.com");
+    expect(formatFullDnsHost("send", "send.co.uk")).toBe("send.send.co.uk");
+    // Apex-relative mode (Resend records[].name) resolves subdomain hosts cleanly without breaking multi-label TLDs
+    expect(formatFullDnsHost("send.mail", "mail.acme.com", { apexRelative: true })).toBe("send.mail.acme.com");
+    expect(formatFullDnsHost("resend._domainkey.mail", "mail.acme.com", { apexRelative: true })).toBe("resend._domainkey.mail.acme.com");
+    expect(formatFullDnsHost("send.mail", "mail.acme.co.uk", { apexRelative: true })).toBe("send.mail.acme.co.uk");
+    expect(formatFullDnsHost("send.a.b", "a.b.acme.com", { apexRelative: true })).toBe("send.a.b.acme.com");
+    expect(formatFullDnsHost("send", "send.co.uk", { apexRelative: true })).toBe("send.send.co.uk");
+
+    expect(isDomainResendVerified({ resendDomainId: "re_1", resendStatus: "verified" })).toBe(true);
+    expect(isDomainResendVerified({ status: "suspended", resendDomainId: "re_1", resendStatus: "verified" })).toBe(false);
+    expect(isDomainResendVerified({ resendDomainId: "re_1", resendStatus: "pending" })).toBe(false);
+    expect(isDomainResendVerified({ resendDomainId: "", resendStatus: "verified" })).toBe(false);
+
+    const samplePub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+
+    const baseVerifiedDom = {
+      _id: "dom_1",
+      name: "acme.com",
+      ownerId: "clerk_1",
+      status: "active",
+      dkimSelector: "hm20261214aabbcc",
+      dkimPublicKey: samplePub,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=quarantine; rua=mailto:dmarc@acme.com",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10 * 1024 * 1024 },
+      createdAt: 1700000000000,
+    };
+
+    // Wizard Step 4 auto-advance gates on Resend when synced
+    expect(shouldAutoAdvanceVerifiedStep(baseVerifiedDom)).toBe(true);
+    expect(
+      shouldAutoAdvanceVerifiedStep({ ...baseVerifiedDom, resendDomainId: "re_1", resendStatus: "pending" })
+    ).toBe(false);
+    expect(
+      shouldAutoAdvanceVerifiedStep({ ...baseVerifiedDom, resendDomainId: "re_1", resendStatus: "failed" })
+    ).toBe(false);
+    expect(
+      shouldAutoAdvanceVerifiedStep({ ...baseVerifiedDom, resendDomainId: "re_1", resendStatus: "verified" })
+    ).toBe(true);
+
+    expect(getResendStatusMeta("verified").label).toBe("Resend Verified");
+    expect(getResendStatusMeta("pending", "temporary_failure").label).toBe("Resend Temporary Failure");
+    expect(getResendStatusMeta("failed", "not_found").label).toBe("Resend Disconnected");
+    expect(getResendStatusMeta(undefined).label).toBe("Not Synced");
+
+    expect(formatResendRecordLabel({ record: "DKIM", type: "TXT", name: "resend._domainkey" })).toBe("Resend DKIM");
+    expect(formatResendRecordLabel({ record: "SPF", type: "MX", name: "send" })).toBe("Return-Path (MX)");
+    expect(formatResendRecordLabel({ record: "SPF", type: "TXT", name: "send" })).toBe("Return-Path (SPF)");
+    expect(formatResendRecordLabel({ record: "Receiving", type: "MX", name: "@" })).toBe("Inbound Receiving (MX)");
+
+    expect(formatConvexError(new Error("Resend sync error [dns_ownership_required]: ..."))).toContain(
+      "Verify your HustleMail MX, SPF, and 2048-bit DKIM"
+    );
+    expect(formatConvexError(new Error("Daily Resend domain sync limit reached (max 20 per day)"))).toContain(
+      "Daily Resend domain sync limit reached"
+    );
+    expect(formatConvexError(new Error("Please wait a few seconds before syncing this domain with Resend again"))).toContain(
+      "10 seconds"
+    );
+
+    // Security posture checks across Resend states + liveVerification override + suspended
+    const secFailedResend = buildDomainSecurityChecks(
+      { ...baseVerifiedDom, resendDomainId: "re_1", resendStatus: "failed", resendLastError: "Missing DKIM" },
+      null
+    );
+    expect(secFailedResend.checks.find((c) => c.id === "resend")?.status).toBe("fail");
+    expect(secFailedResend.headline).toContain("Resend Verification Needed");
+    expect(secFailedResend.summary).toContain("noreply@mail.hustlelaunch.com");
+    expect(secFailedResend.summary).not.toContain("(#dns-dkim)");
+
+    const secLiveOverride = buildDomainSecurityChecks(
+      { ...baseVerifiedDom, resendDomainId: "re_1", resendStatus: "pending" },
+      {
+        domain: "acme.com",
+        verified: true,
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "verified",
+        attempts: 0,
+        checks: [],
+        timestamp: new Date().toISOString(),
+        resendStatus: "verified",
+      }
+    );
+    expect(secLiveOverride.checks.find((c) => c.id === "resend")?.status).toBe("pass");
+    expect(secLiveOverride.grade).toBe("A");
+
+    const secSuspended = buildDomainSecurityChecks(
+      { ...baseVerifiedDom, status: "suspended", resendDomainId: "re_1", resendStatus: "verified" },
+      null
+    );
+    expect(secSuspended.checks.find((c) => c.id === "resend")?.status).toBe("fail");
+    expect(secSuspended.checks.find((c) => c.id === "resend")?.statusLabel).toBe("Suspended");
+  });
+
+  test("DomainDnsPanelContent SSR covers Free, isProLoading, Pro Not Synced + error, downgraded Free, pending exact Resend records + split TXT + copy aria-labels, verified, failed, not_found, and verify view", () => {
+    const samplePub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+    const longResendDkimVal = `p=${samplePub}`;
+
+    const baseDomain = {
+      _id: "dom_ui_1",
+      name: "acme.com",
+      ownerId: "clerk_1",
+      status: "pending",
+      dkimSelector: "hm20261214aabbcc",
+      dkimPublicKey: samplePub,
+      dkimStatus: "pending",
+      dnsVerificationState: "pending",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=none; rua=mailto:dmarc@acme.com",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10 * 1024 * 1024 },
+      createdAt: 1700000000000,
+    };
+    const baseDnsRecords = {
+      mx: { type: "MX", host: "@", value: "mail.acme.com", priority: 10, description: "Routes incoming email" },
+      spf: { type: "TXT", host: "@", value: "v=spf1 include:_spf.resend.com ~all", description: "SPF" },
+      dkim: {
+        type: "TXT",
+        host: "hm20261214aabbcc._domainkey",
+        value: `v=DKIM1; k=rsa; p=${samplePub}`,
+        splitValue: `"part1" "part2"`,
+        chunks: ["part1", "part2"],
+        dkimStatus: "pending",
+        pendingProvisioning: false,
+        description: "2048-bit RSA DKIM",
+      },
+      dmarc: { type: "TXT", host: "_dmarc", value: "v=DMARC1; p=none; rua=mailto:dmarc@acme.com", description: "DMARC" },
+      webmail: { type: "CNAME", host: "app", value: "mail.hustlelaunch.com", description: "Webmail" },
+    };
+    const noop = () => {};
+    const renderPanel = (overrides = {}) =>
+      renderToStaticMarkup(
+        React.createElement(DomainDnsPanelContent, {
+          domain: baseDomain,
+          dnsRecords: baseDnsRecords,
+          view: "full",
+          showDkimRotation: false,
+          isPro: false,
+          isProLoading: false,
+          isVerifying: false,
+          isSyncingResend: false,
+          isRetryingKeygen: false,
+          isRotating: false,
+          isBusy: false,
+          nowMs: 1700000000000,
+          activeChecks: null,
+          actionError: null,
+          actionSuccess: null,
+          resendSyncError: null,
+          resendSyncUpgradeUrl: null,
+          resendSyncNotice: null,
+          rotationError: null,
+          rotationNotice: null,
+          copiedKey: null,
+          copyError: null,
+          hasExternalAnnouncer: false,
+          onCopy: noop,
+          onVerifyNow: noop,
+          onSyncResend: noop,
+          onRetryKeygen: noop,
+          onPrepareRotation: noop,
+          onCompleteRotation: noop,
+          onOpenCancelRotation: noop,
+          ...overrides,
+        })
+      );
+
+    // 1. Free user: shows /dashboard/billing callout, hides Sync with Resend button
+    const freeHtml = renderPanel({ isPro: false, isProLoading: false });
+    expect(freeHtml).toContain('data-testid="resend-pro-callout"');
+    expect(freeHtml).toContain('href="/dashboard/billing"');
+    expect(freeHtml).not.toContain("Sync with Resend");
+    expect(freeHtml).toContain("Verify now");
+
+    // 2. isProLoading: suppresses Free upsell flash
+    const loadingHtml = renderPanel({ isPro: false, isProLoading: true });
+    expect(loadingHtml).not.toContain('data-testid="resend-pro-callout"');
+
+    // 3. Pro Not Synced + initial sync error + upgradeUrl inline link
+    const proNotSyncedHtml = renderPanel({
+      isPro: true,
+      resendSyncError: "Automatic Resend sync could not complete.",
+      resendSyncUpgradeUrl: "/dashboard/billing",
+    });
+    expect(proNotSyncedHtml).toContain("Sync with Resend");
+    expect(proNotSyncedHtml).toContain("Automatic Resend sync could not complete.");
+    expect(proNotSyncedHtml).toContain("Upgrade to Pro");
+
+    // 4. Downgraded Free user with existing resendDomainId: read-only, no Refresh button
+    const resendRecs = [
+      { record: "DKIM", name: "resend._domainkey", type: "TXT", value: longResendDkimVal, ttl: "Auto", status: "pending" },
+      { record: "SPF", name: "send", type: "MX", value: "feedback-smtp.us-east-1.amazonses.com", priority: 10, ttl: "Auto", status: "pending" },
+      { record: "SPF", name: "send", type: "TXT", value: "v=spf1 include:amazonses.com ~all", ttl: "Auto", status: "verified" },
+    ];
+    const pendingResendDomain = {
+      ...baseDomain,
+      resendDomainId: "re_dom_ui",
+      resendStatus: "pending",
+      resendRawStatus: "pending",
+      resendRegion: "us-east-1",
+      resendReturnPath: "send.acme.com",
+      resendRecords: resendRecs,
+      resendVerifyAttempts: 0,
+      resendNextCheckAt: 1700000120000,
+    };
+    const pendingDnsRecords = {
+      ...baseDnsRecords,
+      resend: {
+        domainId: "re_dom_ui",
+        region: "us-east-1",
+        status: "pending",
+        rawStatus: "pending",
+        returnPath: "send.acme.com",
+        records: resendRecs,
+        verifyAttempts: 0,
+        nextCheckAt: 1700000120000,
+      },
+    };
+    const downgradedHtml = renderPanel({
+      domain: pendingResendDomain,
+      dnsRecords: pendingDnsRecords,
+      isPro: false,
+    });
+    expect(downgradedHtml).toContain("read-only on the Free plan");
+    expect(downgradedHtml).not.toContain("Refresh Resend Records");
+
+    // 5. Pro pending: exact MX/SPF/DKIM/return-path, disambiguated aria-labels, Priority, Split-TXT unique ID, queued auto-check copy (never "Auto-check 0 of 12")
+    const proPendingHtml = renderPanel({
+      domain: pendingResendDomain,
+      dnsRecords: pendingDnsRecords,
+      isPro: true,
+    });
+    expect(proPendingHtml).toContain('data-testid="resend-records-list"');
+    expect(proPendingHtml).toContain("Custom-Domain Outbound Sending (Resend)");
+    expect(proPendingHtml).toContain("HustleMail Inbound &amp; Core DNS");
+    expect(proPendingHtml).toContain("feedback-smtp.us-east-1.amazonses.com");
+    expect(proPendingHtml).toContain("v=spf1 include:amazonses.com ~all");
+    expect(proPendingHtml).toContain("Copy Resend Return-Path (MX) (send) priority");
+    expect(proPendingHtml).toContain("Copy Resend Return-Path (SPF) (send) value");
+    expect(proPendingHtml).toContain("Copy Resend DKIM (resend._domainkey) value");
+    expect(proPendingHtml).not.toContain("Resend Resend DKIM");
+    expect(proPendingHtml).toContain('id="resend-split-dom_ui_1-0"');
+    expect(proPendingHtml).toContain("Scheduled auto-check queued");
+    expect(proPendingHtml).not.toContain("Auto-check 0 of 12");
+
+    // 5b. Records view (Wizard Step 3) with resendVerifyAttempts > 0 renders "Auto-check N of 12" & hides Verify now button
+    const recordsViewHtml = renderPanel({
+      view: "records",
+      domain: { ...pendingResendDomain, resendVerifyAttempts: 3 },
+      dnsRecords: {
+        ...pendingDnsRecords,
+        resend: { ...pendingDnsRecords.resend, verifyAttempts: 3 },
+      },
+      isPro: true,
+    });
+    expect(recordsViewHtml).toContain('data-testid="resend-records-list"');
+    expect(recordsViewHtml).toContain("Auto-check 3 of 12");
+    expect(recordsViewHtml).not.toContain('data-testid="dns-verify-checks"');
+    expect(recordsViewHtml).not.toContain("Verify now</button>");
+
+    // 5c. Verified state renders Resend Verified badge, direct-sending copy, and hides fallback banner
+    const verifiedResendHtml = renderPanel({
+      domain: {
+        ...pendingResendDomain,
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "verified",
+        resendStatus: "verified",
+        resendRawStatus: "verified",
+        resendLastVerifiedAt: 1700000500000,
+      },
+      dnsRecords: {
+        ...pendingDnsRecords,
+        resend: {
+          ...pendingDnsRecords.resend,
+          status: "verified",
+          rawStatus: "verified",
+          lastVerifiedAt: 1700000500000,
+        },
+      },
+      isPro: true,
+    });
+    expect(verifiedResendHtml).toContain("Resend Verified");
+    expect(verifiedResendHtml).toContain("Outbound emails send directly from @acme.com");
+    expect(verifiedResendHtml).not.toContain('data-testid="resend-fallback-banner"');
+
+    // 5d. Generic non-not_found failed state displays Resend Failed, error alert, Re-sync button, and records
+    const genericFailedHtml = renderPanel({
+      domain: {
+        ...pendingResendDomain,
+        resendStatus: "failed",
+        resendRawStatus: "failed",
+        resendLastError: "Resend DNS verification failed — check your Resend DNS records.",
+      },
+      dnsRecords: {
+        ...pendingDnsRecords,
+        resend: {
+          ...pendingDnsRecords.resend,
+          status: "failed",
+          rawStatus: "failed",
+          lastError: "Resend DNS verification failed — check your Resend DNS records.",
+        },
+      },
+      isPro: true,
+    });
+    expect(genericFailedHtml).toContain("Resend Failed");
+    expect(genericFailedHtml).toContain("Resend DNS verification failed");
+    expect(genericFailedHtml).toContain("Re-sync with Resend");
+    expect(genericFailedHtml).toContain('data-testid="resend-records-list"');
+
+    // 5e. Suspended domain NEVER claims Resend Verified or direct custom sending
+    const suspendedHtml = renderPanel({
+      domain: {
+        ...pendingResendDomain,
+        status: "suspended",
+        resendStatus: "verified",
+        resendRawStatus: "verified",
+      },
+      dnsRecords: {
+        ...pendingDnsRecords,
+        resend: { ...pendingDnsRecords.resend, status: "verified", rawStatus: "verified" },
+      },
+      isPro: true,
+    });
+    expect(suspendedHtml).not.toContain("Resend Verified");
+    expect(suspendedHtml).not.toContain("Outbound emails send directly");
+    expect(suspendedHtml).toContain("custom-domain sending and Resend verification checks are disabled");
+
+    // 5f. Clipboard fallback error renders copyable select-all code box even on verify view
+    const copyFallbackHtml = renderPanel({
+      view: "verify",
+      domain: pendingResendDomain,
+      dnsRecords: pendingDnsRecords,
+      isPro: true,
+      copyError: {
+        label: "Resend DKIM value",
+        value: "p=COPY_FALLBACK_KEY",
+        message: "Clipboard copy was blocked by your browser — copy the value below manually:",
+      },
+    });
+    expect(copyFallbackHtml).toContain("p=COPY_FALLBACK_KEY");
+    expect(copyFallbackHtml).toContain("select-all");
+
+    // 6. not_found recovery copy shows Re-sync with Resend
+    const notFoundHtml = renderPanel({
+      domain: { ...pendingResendDomain, resendStatus: "failed", resendRawStatus: "not_found" },
+      dnsRecords: {
+        ...pendingDnsRecords,
+        resend: { ...pendingDnsRecords.resend, status: "failed", rawStatus: "not_found", records: [] },
+      },
+      isPro: true,
+    });
+    expect(notFoundHtml).toContain("Resend Disconnected");
+    expect(notFoundHtml).toContain("Re-sync with Resend");
+
+    // 7. Verify view when local DNS passed while Resend pending: shows fallback banner + Continue CTA + quick-copy Host/Value/Priority
+    const verifyFallbackHtml = renderPanel({
+      view: "verify",
+      domain: {
+        ...pendingResendDomain,
+        status: "active",
+        dkimStatus: "verified",
+        dnsVerificationState: "verified",
+      },
+      dnsRecords: pendingDnsRecords,
+      isPro: true,
+      onContinueWithFallback: noop,
+    });
+    expect(verifyFallbackHtml).toContain('data-testid="resend-fallback-banner"');
+    expect(verifyFallbackHtml).toContain("Continue (use fallback until Resend verifies)");
+    expect(verifyFallbackHtml).toContain('data-testid="resend-verify-checks"');
+    expect(verifyFallbackHtml).toContain("Copy priority (10)");
   });
 });

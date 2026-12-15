@@ -17,7 +17,8 @@ export type ProGateAction =
   | "labels:bulkApply"
   | "rules:create"
   | "rules:update"
-  | "rules:reorder";
+  | "rules:reorder"
+  | "domains:resendSync";
 
 /**
  * Collision-proof structured JSON canonical target identifier for bulk label application.
