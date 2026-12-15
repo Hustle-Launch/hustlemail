@@ -604,7 +604,78 @@ export type ActivationEventSurface =
   | "wizard_step_5"
   | "dashboard_onboarding_checklist"
   | "dashboard_readiness_nudge"
-  | "dashboard_domain_card";
+  | "dashboard_domain_card"
+  | "settings_resend_verified_banner"
+  | "analytics_activation_funnel";
+
+export type ActivationMilestoneStage =
+  | "domain_added"
+  | "domain_verified"
+  | "resend_verified"
+  | "test_email_sent";
+
+export interface ActivationFunnelRecentEvent {
+  kind: "cta" | "milestone";
+  action: string;
+  event: string;
+  surface: ActivationEventSurface | null;
+  createdAt: number;
+  mode?: "custom" | "fallback";
+  source?: "sync" | "manual_verify" | "scheduled_verify";
+  fromFallback?: boolean;
+}
+
+export interface DomainActivationFunnelResult {
+  domainId: string;
+  domainName: string;
+  isSuspended: boolean;
+  mailboxCount: number;
+  writableMailboxCount: number;
+  stages: {
+    domainAdded: {
+      completed: boolean;
+      completedAt: number | null;
+      loggedCount: number;
+    };
+    domainVerified: {
+      completed: boolean;
+      completedAt: number | null;
+      loggedCount: number;
+    };
+    resendVerified: {
+      completed: boolean;
+      completedAt: number | null;
+      loggedCount: number;
+    };
+    testEmailSent: {
+      completed: boolean;
+      customCompleted: boolean;
+      fallbackCompleted: boolean;
+      mode: "custom" | "fallback" | "none";
+      completedAt: number | null;
+      loggedCount: number;
+    };
+  };
+  activity: {
+    sinceDay: string;
+    windowDays: number;
+    totalEvents: number;
+    totalCtaClicks: number;
+    totalMilestones: number;
+    truncated: boolean;
+    byEvent: Array<{
+      event: ActivationEventName;
+      count: number;
+      lastAt: number | null;
+    }>;
+    bySurface: Array<{
+      surface: ActivationEventSurface;
+      count: number;
+      lastAt: number | null;
+    }>;
+    recentEvents: ActivationFunnelRecentEvent[];
+  };
+}
 
 export interface RecordActivationEventResult {
   recorded: boolean;
@@ -853,6 +924,12 @@ export const queriesGetAnalyticsRef = makeFunctionReference<
   { domainId: string; sinceDay?: string },
   DomainAnalyticsResult | null
 >("queries:getAnalytics");
+
+export const queriesGetActivationFunnelRef = makeFunctionReference<
+  "query",
+  { domainId: string; sinceDay?: string },
+  DomainActivationFunnelResult | null
+>("queries:getActivationFunnel");
 
 export const queriesGetDomainSecuritySummaryRef = makeFunctionReference<
   "query",

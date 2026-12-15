@@ -11,12 +11,14 @@ import {
   buildDomainMailboxesHref,
   buildDomainSetupHref,
   buildSendTestEmailHref,
+  computeAccountActivationFunnel,
   deriveDashboardFallbackReadinessNudges,
   deriveDashboardOnboardingChecklist,
   formatConvexError,
   formatFullDnsHost,
   formatResendRecordLabel,
   formatZoneFileTxtValue,
+  getActivationSinceDayUtc,
   getComposeSenderIndicatorState,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
@@ -48,9 +50,27 @@ import {
   ACTIVATION_ANALYTICS_CUSTOM_EVENT,
   buildActivationEventAttributes,
   emitClientAnalyticsEvent,
+  formatActivationEventLabel,
+  formatActivationMilestoneLabel,
+  formatActivationSurfaceLabel,
   isValidActivationEventPayload,
   trackActivationEventFireAndForget,
 } from "./lib/analytics";
+import {
+  MAX_RESEND_TRANSITION_ENTRIES,
+  RESEND_TRANSITION_STORAGE_KEY,
+  clearResendTransitionState,
+  computeResendVerificationEpochHash,
+  evaluateResendVerifiedTransition,
+  markResendPromptCompleted,
+  markResendPromptDismissed,
+  markResendPromptToastShown,
+  readResendTransitionStore,
+  recordFallbackDomainsSeen,
+  scrubResendTransitionState,
+} from "./lib/resend-transition";
+import { ActivationFunnelSection } from "./components/dashboard/activation-funnel-section";
+import { ResendVerifiedTransitionBanner } from "./components/dashboard/resend-verified-transition-banner";
 import { handleDnsGet } from "./lib/api/dns";
 import { buildDomainSecurityChecks } from "./app/(app)/(private)/dashboard/security/page";
 import { DomainDnsPanelContent } from "./components/dashboard/domain-dns-panel";
@@ -1775,5 +1795,538 @@ describe("Dashboard fallback render safety (SSR)", () => {
     expect(firstEarlyReturnIdx).toBeGreaterThan(0);
     const afterEarlyReturn = liveFnBody.slice(firstEarlyReturnIdx);
     expect(afterEarlyReturn).not.toMatch(/\buse(?:Memo|Effect|State|Ref|Callback|Query|Mutation|ConvexAuth)\s*\(/);
+  });
+
+  test("Activation funnel helpers, Resend-verified transition state machine, BaseProviders isolation, SSR a11y markup, and static Rules-of-Hooks checks", () => {
+    const t0 = Date.UTC(2026, 11, 15, 14, 0, 0);
+    const validPub = "M".repeat(360);
+    const makeDom = (overrides = {}) => ({
+      _id: "dom_1",
+      name: "acme.com",
+      status: "active",
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      dkimSelector: "hm202612abcd1234",
+      dkimPublicKey: validPub,
+      createdAt: t0 - 86_400_000,
+      verifiedAt: t0 - 43_200_000,
+      ...overrides,
+    });
+
+    // 1. getActivationSinceDayUtc & computeAccountActivationFunnel strict monotonicity
+    expect(getActivationSinceDayUtc(30, t0)).toBe("2026-11-16");
+    expect(getActivationSinceDayUtc(1, t0)).toBe("2026-12-15");
+    expect(getActivationSinceDayUtc(999, t0)).toBe("2026-09-17");
+
+    const accountFunnel = computeAccountActivationFunnel([
+      makeDom({ _id: "d1", status: "pending", dkimStatus: "pending", dnsVerificationState: "pending" }),
+      makeDom({ _id: "d2", lastTestEmailSentAt: t0, lastTestEmailMode: "fallback" }),
+      makeDom({ _id: "d3", resendDomainId: "re_3", resendStatus: "verified", lastTestEmailSentAt: t0, lastTestEmailMode: "fallback" }),
+      makeDom({ _id: "d4", resendDomainId: "re_4", resendStatus: "verified", lastTestEmailSentAt: t0, lastTestEmailMode: "custom" }),
+      makeDom({ _id: "d5", status: "suspended", resendDomainId: "re_5", resendStatus: "verified", lastTestEmailSentAt: t0, lastTestEmailMode: "custom" }),
+    ]);
+    expect(accountFunnel).toEqual({
+      totalDomains: 5,
+      activeDomains: 4,
+      suspendedDomains: 1,
+      domainVerified: 3,
+      resendVerified: 2,
+      customTestEmailSent: 1,
+      fallbackTestEmailSent: 2,
+      anyTestEmailSent: 3,
+    });
+    expect(accountFunnel.totalDomains).toBe(
+      accountFunnel.activeDomains + accountFunnel.suspendedDomains
+    );
+    expect(accountFunnel.totalDomains >= accountFunnel.activeDomains).toBe(true);
+    expect(accountFunnel.activeDomains >= accountFunnel.domainVerified).toBe(true);
+    expect(accountFunnel.domainVerified >= accountFunnel.resendVerified).toBe(true);
+    expect(accountFunnel.resendVerified >= accountFunnel.customTestEmailSent).toBe(true);
+
+    // 2. Resend-verified transition state machine & privacy-safe localStorage matrix
+    const createMemoryStorage = () => {
+      const map = new Map();
+      let setCalls = 0;
+      return {
+        get setCalls() {
+          return setCalls;
+        },
+        getItem: (k) => (map.has(k) ? map.get(k) : null),
+        setItem: (k, v) => {
+          setCalls += 1;
+          map.set(k, String(v));
+        },
+        removeItem: (k) => {
+          map.delete(k);
+        },
+      };
+    };
+
+    const storage = createMemoryStorage();
+    const inMemFallback = new Set();
+    const inMemToasted = new Set();
+    const inMemDismissed = new Set();
+
+    const domA = makeDom({ _id: "dom_a", name: "alpha.example.com", resendDomainId: "re_secret_uuid_a", resendStatus: "pending" });
+    const domBAlreadyVerified = makeDom({
+      _id: "dom_b",
+      name: "beta.example.com",
+      resendDomainId: "re_secret_uuid_b",
+      resendStatus: "verified",
+      resendLastVerifiedAt: t0 - 10_000,
+    });
+
+    // Record fallback seen for domA (diff-gated: 2nd identical call triggers 0 extra setItem writes!)
+    expect(
+      recordFallbackDomainsSeen([domA, domBAlreadyVerified], {
+        inMemoryFallbackIds: inMemFallback,
+        ownerUserId: "user_alice_123",
+        nowMs: t0,
+        storage,
+      })
+    ).toBe(true);
+    expect(storage.setCalls).toBe(1);
+    expect(
+      recordFallbackDomainsSeen([domA, domBAlreadyVerified], {
+        inMemoryFallbackIds: inMemFallback,
+        ownerUserId: "user_alice_123",
+        nowMs: t0 + 1000,
+        storage,
+      })
+    ).toBe(false);
+    expect(storage.setCalls).toBe(1);
+
+    // (a) Switching from fallback domA -> already-verified domB (never seen on fallback) MUST NOT trigger
+    const switchToB = evaluateResendVerifiedTransition({
+      domain: domBAlreadyVerified,
+      mailboxes: [{ type: "personal" }],
+      isAuthenticated: true,
+      isProLoading: false,
+      hasManagedOutbound: true,
+      wasInvalidRequest: false,
+      hasFallbackNotice: false,
+      store: readResendTransitionStore(storage),
+      inMemoryFallbackIds: inMemFallback,
+      inMemoryToastedKeys: inMemToasted,
+      inMemoryDismissedKeys: inMemDismissed,
+    });
+    expect(switchToB.shouldShowBanner).toBe(false);
+    expect(switchToB.shouldFireToast).toBe(false);
+
+    // Now domA transitions from fallback -> Resend Verified
+    const domAVerified = makeDom({
+      _id: "dom_a",
+      name: "alpha.example.com",
+      resendDomainId: "re_secret_uuid_a",
+      resendStatus: "verified",
+      resendLastVerifiedAt: t0 + 5_000,
+    });
+    const baseEvalInput = {
+      domain: domAVerified,
+      mailboxes: [{ type: "personal" }],
+      isAuthenticated: true,
+      isProLoading: false,
+      hasManagedOutbound: true,
+      wasInvalidRequest: false,
+      hasFallbackNotice: false,
+      store: readResendTransitionStore(storage),
+      inMemoryFallbackIds: inMemFallback,
+      inMemoryToastedKeys: inMemToasted,
+      inMemoryDismissedKeys: inMemDismissed,
+    };
+
+    const firstEval = evaluateResendVerifiedTransition(baseEvalInput);
+    expect(firstEval.shouldShowBanner).toBe(true);
+    expect(firstEval.shouldFireToast).toBe(true);
+    expect(firstEval.epochHash).toMatch(/^[0-9a-f]{16}$/);
+
+    // (b) After toast fires once, page reload (empty in-memory sets, persisted store) keeps banner WITHOUT re-firing toast!
+    markResendPromptToastShown("dom_a", firstEval.epochHash, {
+      inMemoryToastedKeys: inMemToasted,
+      ownerUserId: "user_alice_123",
+      nowMs: t0 + 5_100,
+      storage,
+    });
+    // Verify ZERO raw resendDomainId, domain name, or userId in localStorage!
+    const rawStored = storage.getItem(RESEND_TRANSITION_STORAGE_KEY);
+    expect(rawStored).toBeTruthy();
+    expect(rawStored).not.toContain("re_secret_uuid_a");
+    expect(rawStored).not.toContain("alpha.example.com");
+    expect(rawStored).not.toContain("user_alice_123");
+
+    const reloadEval = evaluateResendVerifiedTransition({
+      ...baseEvalInput,
+      store: readResendTransitionStore(storage),
+      inMemoryFallbackIds: new Set(),
+      inMemoryToastedKeys: new Set(),
+      inMemoryDismissedKeys: new Set(),
+    });
+    expect(reloadEval.shouldShowBanner).toBe(true);
+    expect(reloadEval.shouldFireToast).toBe(false);
+
+    // Dismiss hides banner permanently for this epoch
+    markResendPromptDismissed("dom_a", firstEval.epochHash, {
+      inMemoryFallbackIds: inMemFallback,
+      inMemoryToastedKeys: inMemToasted,
+      ownerUserId: "user_alice_123",
+      nowMs: t0 + 6_000,
+      storage,
+    });
+    const afterDismissEval = evaluateResendVerifiedTransition({
+      ...baseEvalInput,
+      store: readResendTransitionStore(storage),
+    });
+    expect(afterDismissEval.shouldShowBanner).toBe(false);
+    expect(afterDismissEval.shouldFireToast).toBe(false);
+
+    // Recovery after failed -> verified with newer resendLastVerifiedAt produces a NEW epoch hash!
+    const recoveryEpoch = computeResendVerificationEpochHash({
+      ...domAVerified,
+      resendLastVerifiedAt: t0 + 90_000,
+    });
+    expect(recoveryEpoch).not.toBe(firstEval.epochHash);
+
+    // (c) Storage throwing SecurityError / QuotaExceededError degrades cleanly to in-memory sets
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {
+        throw new Error("SecurityError");
+      },
+    };
+    const memFallbackOnly = new Set();
+    const memToastedOnly = new Set();
+    expect(() =>
+      recordFallbackDomainsSeen([domA], {
+        inMemoryFallbackIds: memFallbackOnly,
+        storage: throwingStorage,
+      })
+    ).not.toThrow();
+    const blockedStorageEval = evaluateResendVerifiedTransition({
+      ...baseEvalInput,
+      store: readResendTransitionStore(throwingStorage),
+      inMemoryFallbackIds: memFallbackOnly,
+      inMemoryToastedKeys: memToastedOnly,
+      inMemoryDismissedKeys: new Set(),
+    });
+    expect(blockedStorageEval.shouldShowBanner).toBe(true);
+    expect(blockedStorageEval.shouldFireToast).toBe(true);
+    markResendPromptToastShown("dom_a", blockedStorageEval.epochHash, {
+      inMemoryToastedKeys: memToastedOnly,
+      storage: throwingStorage,
+    });
+    expect(
+      evaluateResendVerifiedTransition({
+        ...baseEvalInput,
+        store: readResendTransitionStore(throwingStorage),
+        inMemoryFallbackIds: memFallbackOnly,
+        inMemoryToastedKeys: memToastedOnly,
+        inMemoryDismissedKeys: new Set(),
+      }).shouldFireToast
+    ).toBe(false);
+
+    // (d) & (e) Strict gating matrix: !isDomainSendReady, isProLoading, !hasManagedOutbound, wasInvalidRequest,
+    //           hasFallbackNotice, mailboxes === undefined, suspended, and already custom-tested NEVER trigger
+    const serverFallbackOriginDom = makeDom({
+      _id: "dom_srv_fb",
+      resendDomainId: "re_srv",
+      resendStatus: "verified",
+      resendLastVerifiedAt: t0,
+      lastTestEmailSentAt: t0 - 5000,
+      lastTestEmailMode: "fallback",
+    });
+    const gatedCases = [
+      { ...baseEvalInput, domain: { ...serverFallbackOriginDom, dnsVerificationState: "pending" } },
+      { ...baseEvalInput, domain: serverFallbackOriginDom, isProLoading: true },
+      { ...baseEvalInput, domain: serverFallbackOriginDom, hasManagedOutbound: false },
+      { ...baseEvalInput, domain: serverFallbackOriginDom, wasInvalidRequest: true },
+      { ...baseEvalInput, domain: serverFallbackOriginDom, hasFallbackNotice: true },
+      { ...baseEvalInput, domain: serverFallbackOriginDom, mailboxes: undefined },
+      { ...baseEvalInput, domain: { ...serverFallbackOriginDom, status: "suspended" } },
+      { ...baseEvalInput, domain: { ...serverFallbackOriginDom, lastTestEmailMode: "custom" } },
+    ];
+    for (const c of gatedCases) {
+      const res = evaluateResendVerifiedTransition({
+        ...c,
+        store: { entries: Object.create(null) },
+        inMemoryFallbackIds: new Set(["dom_srv_fb"]),
+        inMemoryToastedKeys: new Set(),
+        inMemoryDismissedKeys: new Set(),
+      });
+      expect(res.shouldShowBanner).toBe(false);
+      expect(res.shouldFireToast).toBe(false);
+    }
+
+    // Prototype pollution, corrupted JSON, 100-entry eviction, and shared-device scrubbing
+    const pollutedStorage = createMemoryStorage();
+    const rawEntries = {};
+    for (let i = 0; i < MAX_RESEND_TRANSITION_ENTRIES + 15; i++) {
+      rawEntries[`dom_${i}`] = { seenFallbackAt: t0 + i, updatedAt: t0 + i };
+    }
+    rawEntries["__proto__"] = { seenFallbackAt: t0 + 9999, updatedAt: t0 + 9999 };
+    rawEntries["constructor"] = { seenFallbackAt: t0 + 9999, updatedAt: t0 + 9999 };
+    pollutedStorage.setItem(
+      RESEND_TRANSITION_STORAGE_KEY,
+      JSON.stringify({ entries: rawEntries })
+    );
+    const cleaned = readResendTransitionStore(pollutedStorage);
+    expect(Object.keys(cleaned.entries)).toHaveLength(MAX_RESEND_TRANSITION_ENTRIES);
+    expect(Object.hasOwn(cleaned.entries, "__proto__")).toBe(false);
+    expect(Object.hasOwn(cleaned.entries, "constructor")).toBe(false);
+    expect(Object.hasOwn(cleaned.entries, "dom_0")).toBe(false); // oldest evicted
+    expect(Object.hasOwn(cleaned.entries, `dom_${MAX_RESEND_TRANSITION_ENTRIES + 14}`)).toBe(true);
+
+    // Same-user reload preserved; different user or sign-out wiped cleanly
+    expect(scrubResendTransitionState({ keepUserId: "user_alice_123" }, storage)).toBe(false);
+    expect(Object.keys(readResendTransitionStore(storage).entries)).toHaveLength(1);
+    expect(scrubResendTransitionState({ keepUserId: "user_bob_999" }, storage)).toBe(true);
+    expect(Object.keys(readResendTransitionStore(storage).entries)).toHaveLength(0);
+    markResendPromptCompleted("dom_x", firstEval.epochHash, { ownerUserId: "user_bob_999", storage });
+    clearResendTransitionState(storage);
+    expect(storage.getItem(RESEND_TRANSITION_STORAGE_KEY)).toBeNull();
+
+    // 3. BaseProviders <Toaster theme="dark" closeButton duration={7000} /> & zero @clerk / convex imports
+    const baseProvidersSrc = fs.readFileSync(
+      path.join(import.meta.dir, "components/base-providers.tsx"),
+      "utf8"
+    );
+    expect(baseProvidersSrc).toContain('theme="dark"');
+    expect(baseProvidersSrc).toContain("closeButton");
+    expect(baseProvidersSrc).toContain("duration={7000}");
+    expect(baseProvidersSrc).not.toMatch(/\bfrom\s+["']@clerk\//);
+    expect(baseProvidersSrc).not.toMatch(/\bfrom\s+["']convex\//);
+
+    // 4. SSR Markup & Accessibility checks for ActivationFunnelSection
+    const sampleFunnel = {
+      domainId: "dom_1",
+      domainName: "acme.com",
+      isSuspended: false,
+      mailboxCount: 2,
+      writableMailboxCount: 1,
+      stages: {
+        domainAdded: { completed: true, completedAt: t0 - 86_400_000, loggedCount: 1 },
+        domainVerified: { completed: true, completedAt: t0 - 43_200_000, loggedCount: 1 },
+        resendVerified: { completed: true, completedAt: t0 - 3_600_000, loggedCount: 1 },
+        testEmailSent: {
+          completed: false,
+          customCompleted: false,
+          fallbackCompleted: true,
+          mode: "fallback",
+          completedAt: t0 - 7_200_000,
+          loggedCount: 1,
+        },
+      },
+      activity: {
+        sinceDay: "2026-11-16",
+        windowDays: 30,
+        totalEvents: 5,
+        totalCtaClicks: 2,
+        totalMilestones: 3,
+        truncated: true,
+        byEvent: [
+          { event: "cta_send_test_email", count: 2, lastAt: t0 - 1_000 },
+          { event: "cta_resend_sync", count: 0, lastAt: null },
+        ],
+        bySurface: [
+          { surface: "dashboard_readiness_nudge", count: 2, lastAt: t0 - 1_000 },
+        ],
+        recentEvents: [
+          {
+            kind: "milestone",
+            action: "activation:milestone:resend_verified",
+            event: "resend_verified",
+            surface: null,
+            createdAt: t0 - 3_600_000,
+            source: "manual_verify",
+            fromFallback: true,
+          },
+          {
+            kind: "cta",
+            action: "activation:dashboard_readiness_nudge:cta_send_test_email",
+            event: "cta_send_test_email",
+            surface: "dashboard_readiness_nudge",
+            createdAt: t0 - 1_000,
+            mode: "fallback",
+          },
+        ],
+      },
+    };
+
+    const proFunnelHtml = renderToStaticMarkup(
+      React.createElement(ActivationFunnelSection, {
+        accountFunnel,
+        selectedDomainId: "dom_1",
+        selectedDomainName: "acme.com",
+        selectedDomainFunnel: sampleFunnel,
+        isProLoading: false,
+        hasManagedOutbound: true,
+      })
+    );
+    expect(proFunnelHtml).toContain('data-testid="activation-funnel-section"');
+    expect(proFunnelHtml).toContain('data-testid="activation-funnel-sr-table"');
+    expect(proFunnelHtml).toContain("<caption");
+    expect(proFunnelHtml).toContain('scope="col"');
+    expect(proFunnelHtml).toContain('scope="row"');
+    expect(proFunnelHtml).toContain("+2 fallback-only");
+    expect(proFunnelHtml).toContain("fallback-only test emails");
+    expect(proFunnelHtml).toContain('data-testid="funnel-send-test-email-cta"');
+    expect(proFunnelHtml).toContain('data-analytics-surface="analytics_activation_funnel"');
+    expect(proFunnelHtml).toContain('data-testid="activation-funnel-truncated-notice"');
+    expect(proFunnelHtml).toContain("<time dateTime=");
+    expect(proFunnelHtml).toContain(formatActivationEventLabel("cta_send_test_email"));
+    expect(proFunnelHtml).toContain(formatActivationSurfaceLabel("dashboard_readiness_nudge"));
+    expect(proFunnelHtml).toContain(formatActivationMilestoneLabel("resend_verified"));
+    // Zero raw snake_case action/surface keys in visible text (strip HTML tags first)
+    const visibleFunnelText = proFunnelHtml.replace(/<[^>]+>/g, " ");
+    expect(visibleFunnelText).not.toContain("cta_send_test_email");
+    expect(visibleFunnelText).not.toContain("dashboard_readiness_nudge");
+    expect(visibleFunnelText).not.toContain("resend_verified");
+
+    // 0-writable/alias-only domain routes to Create a mailbox (never dead-end #send-test-email)
+    const aliasOnlyFunnelHtml = renderToStaticMarkup(
+      React.createElement(ActivationFunnelSection, {
+        accountFunnel,
+        selectedDomainId: "dom_alias",
+        selectedDomainName: "alias.acme.com",
+        selectedDomainFunnel: { ...sampleFunnel, domainId: "dom_alias", writableMailboxCount: 0 },
+        isProLoading: false,
+        hasManagedOutbound: true,
+      })
+    );
+    expect(aliasOnlyFunnelHtml).toContain('data-testid="funnel-create-mailbox-cta"');
+    expect(aliasOnlyFunnelHtml).toContain('href="/dashboard/mailboxes?domainId=dom_alias"');
+    expect(aliasOnlyFunnelHtml).not.toContain('data-testid="funnel-send-test-email-cta"');
+
+    // Free user gets calm "Pro outbound" badges (never misleading Pending or dead-end CTA)
+    const freeFunnelHtml = renderToStaticMarkup(
+      React.createElement(ActivationFunnelSection, {
+        accountFunnel,
+        selectedDomainId: "dom_free",
+        selectedDomainName: "free.acme.com",
+        selectedDomainFunnel: {
+          ...sampleFunnel,
+          stages: {
+            ...sampleFunnel.stages,
+            resendVerified: { completed: false, completedAt: null, loggedCount: 0 },
+            testEmailSent: {
+              completed: false,
+              customCompleted: false,
+              fallbackCompleted: false,
+              mode: "none",
+              completedAt: null,
+              loggedCount: 0,
+            },
+          },
+          activity: { ...sampleFunnel.activity, totalEvents: 0, totalCtaClicks: 0, totalMilestones: 0, truncated: false, recentEvents: [] },
+        },
+        isProLoading: false,
+        hasManagedOutbound: false,
+      })
+    );
+    expect(freeFunnelHtml).toContain("Pro outbound");
+    expect(freeFunnelHtml).toContain('data-testid="activation-funnel-empty-events"');
+    expect(freeFunnelHtml).not.toContain('data-testid="funnel-send-test-email-cta"');
+
+    // Loading state renders inline aria-busy skeleton without hiding Account-wide funnel
+    const loadingFunnelHtml = renderToStaticMarkup(
+      React.createElement(ActivationFunnelSection, {
+        accountFunnel,
+        selectedDomainId: "dom_1",
+        selectedDomainName: "acme.com",
+        selectedDomainFunnel: undefined,
+        isProLoading: true,
+        hasManagedOutbound: false,
+      })
+    );
+    expect(loadingFunnelHtml).toContain('data-testid="activation-funnel-telemetry-loading"');
+    expect(loadingFunnelHtml).toContain('aria-busy="true"');
+
+    // Null (unavailable) state renders "Unavailable" instead of stuck "Loading…" / "Loading"
+    const unavailableFunnelHtml = renderToStaticMarkup(
+      React.createElement(ActivationFunnelSection, {
+        accountFunnel,
+        selectedDomainId: "dom_1",
+        selectedDomainName: "acme.com",
+        selectedDomainFunnel: null,
+        isProLoading: false,
+        hasManagedOutbound: true,
+      })
+    );
+    expect(unavailableFunnelHtml).toContain('data-testid="activation-funnel-unavailable"');
+    expect(unavailableFunnelHtml).toContain("Unavailable");
+    expect(unavailableFunnelHtml).not.toContain("Loading…");
+    expect(unavailableFunnelHtml).not.toContain("<td>Loading</td>");
+
+    // 5. SSR Markup & Accessibility checks for ResendVerifiedTransitionBanner
+    const bannerSendHtml = renderToStaticMarkup(
+      React.createElement(ResendVerifiedTransitionBanner, {
+        domainId: "dom_1",
+        domainName: "acme.com",
+        writableMailboxCount: 2,
+        hadPriorFallbackTest: true,
+        onSendTestEmailClick: () => {},
+        onDismiss: () => {},
+      })
+    );
+    expect(bannerSendHtml).toContain('<section aria-labelledby="resend-verified-transition-heading"');
+    expect(bannerSendHtml).not.toContain('role="status"');
+    expect(bannerSendHtml).not.toContain('role="alert"');
+    expect(bannerSendHtml).toContain('data-testid="resend-verified-banner-dismiss"');
+    expect(bannerSendHtml).toContain('aria-label="Dismiss Resend verified notice"');
+    expect(bannerSendHtml).toContain("min-h-9 min-w-9");
+    expect(bannerSendHtml).toContain("bg-emerald-700");
+    expect(bannerSendHtml).not.toContain("bg-emerald-600");
+    expect(bannerSendHtml).toContain('data-testid="resend-verified-banner-send-cta"');
+    expect(bannerSendHtml).toContain('data-analytics-event="cta_send_test_email"');
+    expect(bannerSendHtml).toContain('data-analytics-surface="settings_resend_verified_banner"');
+    expect(bannerSendHtml).toContain("Nothing sends until you click Send");
+
+    const bannerNoMailboxHtml = renderToStaticMarkup(
+      React.createElement(ResendVerifiedTransitionBanner, {
+        domainId: "dom_alias",
+        domainName: "alias.acme.com",
+        writableMailboxCount: 0,
+        hadPriorFallbackTest: false,
+        onSendTestEmailClick: () => {},
+        onDismiss: () => {},
+      })
+    );
+    expect(bannerNoMailboxHtml).toContain('data-testid="resend-verified-banner-create-mailbox-cta"');
+    expect(bannerNoMailboxHtml).toContain('href="/dashboard/mailboxes?domainId=dom_alias"');
+    expect(bannerNoMailboxHtml).toContain('data-analytics-event="cta_create_mailbox"');
+    expect(bannerNoMailboxHtml).not.toContain('data-testid="resend-verified-banner-send-cta"');
+
+    // 6. Static Rules-of-Hooks checks for AnalyticsLiveSection and DomainSettingsLiveSection
+    const analyticsSrc = fs.readFileSync(
+      path.join(import.meta.dir, "app/(app)/(private)/dashboard/analytics/page.tsx"),
+      "utf8"
+    );
+    const analyticsLiveMatch = analyticsSrc.match(
+      /function AnalyticsLiveSection[\s\S]*?(?=\nfunction AnalyticsLiveShell)/
+    );
+    expect(analyticsLiveMatch).toBeTruthy();
+    const analyticsFirstReturn = analyticsLiveMatch[0].indexOf("if (isAuthLoading");
+    expect(analyticsFirstReturn).toBeGreaterThan(0);
+    expect(analyticsLiveMatch[0].slice(analyticsFirstReturn)).not.toMatch(
+      /\buse(?:Memo|Effect|State|Ref|Callback|Query|Mutation|ConvexAuth)\s*\(/
+    );
+
+    const settingsSrc = fs.readFileSync(
+      path.join(import.meta.dir, "app/(app)/(private)/dashboard/settings/page.tsx"),
+      "utf8"
+    );
+    const settingsLiveMatch = settingsSrc.match(
+      /function DomainSettingsLiveSection[\s\S]*?(?=\nfunction ClerkAccountSecurityControls)/
+    );
+    expect(settingsLiveMatch).toBeTruthy();
+    const settingsFirstReturn = settingsLiveMatch[0].indexOf("if (isAuthLoading");
+    expect(settingsFirstReturn).toBeGreaterThan(0);
+    expect(settingsLiveMatch[0].slice(settingsFirstReturn)).not.toMatch(
+      /\buse(?:Memo|Effect|State|Ref|Callback|Query|Mutation|ConvexAuth)\s*\(/
+    );
   });
 });

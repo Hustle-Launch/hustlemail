@@ -479,7 +479,9 @@ const activationSurfaceValidator = v.union(
   v.literal("wizard_step_5"),
   v.literal("dashboard_onboarding_checklist"),
   v.literal("dashboard_readiness_nudge"),
-  v.literal("dashboard_domain_card")
+  v.literal("dashboard_domain_card"),
+  v.literal("settings_resend_verified_banner"),
+  v.literal("analytics_activation_funnel")
 );
 
 /**

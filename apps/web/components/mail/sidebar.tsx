@@ -52,6 +52,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
+import { clearResendTransitionState } from "@/lib/resend-transition";
 import { getLabelColorMeta, MAX_LABELS_PER_MAILBOX } from "@/lib/labels";
 import { buildMailRouteHref, getMailboxEmailAddress } from "@/lib/mail";
 
@@ -160,6 +161,7 @@ function ClerkSidebarUserMenu() {
       imageUrl={user?.imageUrl}
       onSignOut={() => {
         scrubLocalDraftBackups();
+        clearResendTransitionState();
         void signOut({ redirectUrl: "/" });
       }}
     />

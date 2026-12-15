@@ -469,6 +469,8 @@ export async function createDomainHandler(
     createdAt: nowMs,
   });
 
+  await insertActivationMilestone(ctx, domainId, "domain_added", {}, nowMs);
+
   if (generateKeysRef) {
     await ctx.scheduler.runAfter(0, generateKeysRef, {
       domainId,
@@ -566,6 +568,8 @@ export async function markDomainVerifiedHandler(
     throw new Error("Domain cannot be verified without a provisioned 2048-bit DKIM key");
   }
 
+  const wasSendReady = isDomainSendReady(domain);
+  const wasFirstVerification = domain.verifiedAt === undefined;
   const clearMatchingResendLock =
     Boolean(domain.dnsVerifyLockId) &&
     domain.resendVerifyLockId === domain.dnsVerifyLockId;
@@ -585,6 +589,16 @@ export async function markDomainVerifiedHandler(
       ? { resendVerifyLockId: undefined, resendVerifyLeaseUntil: undefined }
       : {}),
   });
+
+  if (!wasSendReady) {
+    await insertActivationMilestone(
+      ctx,
+      args.id,
+      "domain_verified",
+      { firstTime: wasFirstVerification },
+      nowMs
+    );
+  }
 }
 
 export async function removeDomainHandler(
@@ -1061,7 +1075,10 @@ export function computeResendVerificationPatch(params: {
       patch: {
         ...commonMetadata,
         resendStatus: "verified",
-        resendLastVerifiedAt: domain.resendLastVerifiedAt ?? nowMs,
+        resendLastVerifiedAt:
+          priorStatus === "verified"
+            ? (domain.resendLastVerifiedAt ?? nowMs)
+            : nowMs,
         resendVerifyAttempts: 0,
         resendNextCheckAt: undefined,
         resendLastError: undefined,
@@ -1847,6 +1864,28 @@ export async function applyDomainVerificationResultHandler(
     : undefined;
   const currentAttempts = domain.dnsVerificationAttempts ?? 0;
   const priorState = domain.dnsVerifyPreviousState;
+  const wasSendReady = isDomainSendReady(domain);
+  const wasFirstVerification = domain.verifiedAt === undefined;
+  const wasResendVerified = isDomainResendVerified(domain);
+  const emitResendVerifiedIfTransitioned = async () => {
+    if (
+      computedResend !== null &&
+      domain.status !== "suspended" &&
+      !wasResendVerified &&
+      computedResend.resendStatus === "verified"
+    ) {
+      await insertActivationMilestone(
+        ctx,
+        args.domainId,
+        "resend_verified",
+        {
+          fromFallback: wasSendReady && !wasResendVerified,
+          source: args.mode === "manual" ? "manual_verify" : "scheduled_verify",
+        },
+        nowMs
+      );
+    }
+  };
 
   // Case 1: All required checks (MX, SPF, DKIM) passed!
   if (args.verified) {
@@ -1864,6 +1903,23 @@ export async function applyDomainVerificationResultHandler(
       dnsLastChecks: safeChecks,
       ...resendPatch,
     });
+    const nextIsSendReady = isDomainSendReady({
+      ...domain,
+      status: "active",
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      dnsVerifyPreviousState: undefined,
+    });
+    if (!wasSendReady && nextIsSendReady) {
+      await insertActivationMilestone(
+        ctx,
+        args.domainId,
+        "domain_verified",
+        { firstTime: wasFirstVerification },
+        nowMs
+      );
+    }
+    await emitResendVerifiedIfTransitioned();
     return {
       applied: true,
       status: "active",
@@ -1895,6 +1951,7 @@ export async function applyDomainVerificationResultHandler(
         dnsLastChecks: safeChecks,
         ...resendPatch,
       });
+      await emitResendVerifiedIfTransitioned();
       return {
         applied: true,
         status: "active",
@@ -1923,6 +1980,7 @@ export async function applyDomainVerificationResultHandler(
       dnsLastChecks: safeChecks,
       ...resendPatch,
     });
+    await emitResendVerifiedIfTransitioned();
     return {
       applied: true,
       status: nextStatus,
@@ -1948,6 +2006,7 @@ export async function applyDomainVerificationResultHandler(
       dnsLastChecks: safeChecks,
       ...resendPatch,
     });
+    await emitResendVerifiedIfTransitioned();
     return {
       applied: true,
       status: "failed",
@@ -1983,6 +2042,7 @@ export async function applyDomainVerificationResultHandler(
       dnsLastChecks: safeChecks,
       ...resendPatch,
     });
+    await emitResendVerifiedIfTransitioned();
     return {
       applied: true,
       status: terminalStatus,
@@ -2011,6 +2071,7 @@ export async function applyDomainVerificationResultHandler(
     dnsLastChecks: safeChecks,
     ...resendPatch,
   });
+  await emitResendVerifiedIfTransitioned();
 
   return {
     applied: true,
@@ -2647,6 +2708,8 @@ export async function applyResendSyncResultHandler(
       : undefined;
 
   const idChanged = domain.resendDomainId !== cleanResendId;
+  const wasResendVerified = isDomainResendVerified(domain);
+  const wasSendReady = isDomainSendReady(domain);
   // Reset attempt counter on ID change, verified status, or recovery from non-pending (e.g. failed -> pending);
   // preserve attempts only when refreshing an already-pending domain so re-sync cannot extend an active budget.
   const nextAttempts =
@@ -2655,9 +2718,9 @@ export async function applyResendSyncResultHandler(
       : (domain.resendVerifyAttempts ?? 0);
   const nextVerifiedAt =
     normalized.status === "verified"
-      ? idChanged
-        ? nowMs
-        : (domain.resendLastVerifiedAt ?? nowMs)
+      ? !idChanged && domain.resendStatus === "verified"
+        ? (domain.resendLastVerifiedAt ?? nowMs)
+        : nowMs
       : idChanged
         ? undefined
         : domain.resendLastVerifiedAt;
@@ -2685,6 +2748,22 @@ export async function applyResendSyncResultHandler(
     resendVerifyLeaseUntil: undefined,
     resendLastError: undefined,
   });
+
+  if (
+    normalized.status === "verified" &&
+    (!wasResendVerified || idChanged)
+  ) {
+    await insertActivationMilestone(
+      ctx,
+      args.domainId,
+      "resend_verified",
+      {
+        fromFallback: wasSendReady && !wasResendVerified,
+        source: "sync",
+      },
+      nowMs
+    );
+  }
 
   return {
     applied: true,
@@ -2933,6 +3012,8 @@ export async function applyResendVerificationResultHandler(
     };
   }
 
+  const wasResendVerified = isDomainResendVerified(domain);
+  const wasSendReady = isDomainSendReady(domain);
   const computed = computeResendVerificationPatch({
     domain,
     mode: "scheduled",
@@ -2941,6 +3022,21 @@ export async function applyResendVerificationResultHandler(
   });
 
   await ctx.db.patch(args.domainId, computed.patch);
+  if (
+    computed.resendStatus === "verified" &&
+    !wasResendVerified
+  ) {
+    await insertActivationMilestone(
+      ctx,
+      args.domainId,
+      "resend_verified",
+      {
+        fromFallback: wasSendReady && !wasResendVerified,
+        source: "scheduled_verify",
+      },
+      nowMs
+    );
+  }
   return {
     applied: true,
     resendStatus: computed.resendStatus,
@@ -3203,12 +3299,129 @@ export const ACTIVATION_EVENT_SURFACES = [
   "dashboard_onboarding_checklist",
   "dashboard_readiness_nudge",
   "dashboard_domain_card",
+  "settings_resend_verified_banner",
+  "analytics_activation_funnel",
 ] as const;
 
 export type ActivationEventSurface = (typeof ACTIVATION_EVENT_SURFACES)[number];
 
-const ACTIVATION_EVENT_NAME_SET = new Set<string>(ACTIVATION_EVENT_NAMES);
-const ACTIVATION_EVENT_SURFACE_SET = new Set<string>(ACTIVATION_EVENT_SURFACES);
+/**
+ * Single shared allowlist of valid `(surface, event)` CTA pairs enforced identically by
+ * `recordActivationEventHandler` (write) and `getActivationFunnelHandler` (bounded read).
+ */
+export const ACTIVATION_VALID_SURFACE_EVENTS: Readonly<
+  Record<ActivationEventSurface, readonly ActivationEventName[]>
+> = {
+  wizard_step_5: [
+    "cta_send_test_email",
+    "cta_resend_sync",
+    "cta_resend_verify",
+    "cta_create_mailbox",
+  ],
+  dashboard_onboarding_checklist: [
+    "cta_create_mailbox",
+    "cta_verify_dns",
+    "cta_send_test_email",
+  ],
+  dashboard_readiness_nudge: [
+    "cta_resend_sync",
+    "cta_resend_verify",
+    "cta_create_mailbox",
+    "cta_send_test_email",
+  ],
+  dashboard_domain_card: [
+    "cta_resend_sync",
+    "cta_resend_verify",
+    "cta_send_test_email",
+  ],
+  settings_resend_verified_banner: [
+    "cta_send_test_email",
+    "cta_create_mailbox",
+  ],
+  analytics_activation_funnel: [
+    "cta_send_test_email",
+    "cta_create_mailbox",
+  ],
+};
+
+export const ACTIVATION_CTA_ACTIONS: ReadonlyArray<{
+  surface: ActivationEventSurface;
+  event: ActivationEventName;
+  action: string;
+}> = ACTIVATION_EVENT_SURFACES.flatMap((surface) =>
+  ACTIVATION_VALID_SURFACE_EVENTS[surface].map((event) => ({
+    surface,
+    event,
+    action: `activation:${surface}:${event}`,
+  }))
+);
+
+export const ACTIVATION_MILESTONE_STAGES = [
+  "domain_added",
+  "domain_verified",
+  "resend_verified",
+  "test_email_sent",
+] as const;
+
+export type ActivationMilestoneStage =
+  (typeof ACTIVATION_MILESTONE_STAGES)[number];
+
+export const ACTIVATION_MILESTONE_ACTIONS: Readonly<
+  Record<ActivationMilestoneStage, string>
+> = {
+  domain_added: "activation:milestone:domain_added",
+  domain_verified: "activation:milestone:domain_verified",
+  resend_verified: "activation:milestone:resend_verified",
+  test_email_sent: "activation:milestone:test_email_sent",
+};
+
+const ACTIVATION_VALID_PAIR_SET = new Set<string>(
+  ACTIVATION_CTA_ACTIONS.map((entry) => `${entry.surface}:${entry.event}`)
+);
+
+export function isValidActivationSurfaceEvent(
+  surface: string,
+  event: string
+): boolean {
+  return ACTIVATION_VALID_PAIR_SET.has(`${surface}:${event}`);
+}
+
+/**
+ * Server-only zero-PII activation milestone writer into `activityLog`.
+ * Always omits `userId`, `ipAddress`, and `userAgent`; pruned automatically after 90 days.
+ */
+export async function insertActivationMilestone(
+  ctx: MutationCtx,
+  domainId: Id<"domains">,
+  stage: ActivationMilestoneStage,
+  metadata: {
+    firstTime?: boolean;
+    fromFallback?: boolean;
+    source?: "sync" | "manual_verify" | "scheduled_verify";
+    mode?: "custom" | "fallback";
+  },
+  nowMs: number = Date.now()
+): Promise<void> {
+  const detailsPayload: Record<string, string | boolean> = { stage };
+  if (typeof metadata.firstTime === "boolean") {
+    detailsPayload.firstTime = metadata.firstTime;
+  }
+  if (typeof metadata.fromFallback === "boolean") {
+    detailsPayload.fromFallback = metadata.fromFallback;
+  }
+  if (metadata.source) {
+    detailsPayload.source = metadata.source;
+  }
+  if (metadata.mode) {
+    detailsPayload.mode = metadata.mode;
+  }
+  await ctx.db.insert("activityLog", {
+    domainId,
+    action: ACTIVATION_MILESTONE_ACTIONS[stage],
+    details: JSON.stringify(detailsPayload),
+    createdAt: nowMs,
+  });
+}
 
 export const ACTIVATION_EVENT_DEDUP_MS = 10_000;
 export const MAX_ACTIVATION_EVENTS_PER_OWNER_HOUR = 60;
@@ -3252,9 +3465,8 @@ export async function recordActivationEventHandler(
 
   if (
     typeof args.event !== "string" ||
-    !ACTIVATION_EVENT_NAME_SET.has(args.event) ||
     typeof args.surface !== "string" ||
-    !ACTIVATION_EVENT_SURFACE_SET.has(args.surface)
+    !isValidActivationSurfaceEvent(args.surface, args.event)
   ) {
     return { recorded: false, reason: "invalid_event" };
   }

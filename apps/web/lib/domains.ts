@@ -1239,6 +1239,113 @@ export function getWeeklySinceDayUtc(nowMs: number = Date.now()): string {
     .slice(0, 10);
 }
 
+/**
+ * Returns a quantized inclusive UTC "YYYY-MM-DD" day string `(windowDays - 1)` days prior
+ * to `nowMs` (default 30 UTC days, clamped to [1, 90] to match the 90-day `activityLog` TTL).
+ */
+export function getActivationSinceDayUtc(
+  windowDays: number = 30,
+  nowMs: number = Date.now()
+): string {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const clampedDays =
+    typeof windowDays === "number" && Number.isFinite(windowDays)
+      ? Math.max(1, Math.min(90, Math.floor(windowDays)))
+      : 30;
+  const startMs = safeNow - (clampedDays - 1) * 86_400_000;
+  const d = new Date(startMs);
+  return new Date(
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+  )
+    .toISOString()
+    .slice(0, 10);
+}
+
+export interface AccountActivationFunnelDomainInput {
+  status?: string | null;
+  dkimStatus?: string | null;
+  dnsVerificationState?: string | null;
+  dnsVerifyPreviousState?: string | null;
+  dkimSelector?: string | null;
+  dkimPublicKey?: string | null;
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+  resendVerified?: boolean | null;
+  lastTestEmailSentAt?: number | null;
+  lastTestEmailMode?: TestEmailMode | null;
+}
+
+export interface AccountActivationFunnelSummary {
+  totalDomains: number;
+  activeDomains: number;
+  suspendedDomains: number;
+  domainVerified: number;
+  resendVerified: number;
+  customTestEmailSent: number;
+  fallbackTestEmailSent: number;
+  anyTestEmailSent: number;
+}
+
+/**
+ * Pure owner-scoped account activation funnel derivation over already-subscribed `domains:listBasic`.
+ * Guarantees `totalDomains === activeDomains + suspendedDomains` and strict monotonicity:
+ * `totalDomains >= activeDomains >= domainVerified >= resendVerified >= customTestEmailSent`.
+ */
+export function computeAccountActivationFunnel(
+  domains: readonly AccountActivationFunnelDomainInput[]
+): AccountActivationFunnelSummary {
+  let activeDomains = 0;
+  let suspendedDomains = 0;
+  let domainVerified = 0;
+  let resendVerified = 0;
+  let customTestEmailSent = 0;
+  let fallbackTestEmailSent = 0;
+  let anyTestEmailSent = 0;
+
+  for (const domain of domains) {
+    if (domain.status === "suspended") {
+      suspendedDomains += 1;
+      continue;
+    }
+    activeDomains += 1;
+
+    const sendReady = isDomainSendReady(domain);
+    if (!sendReady) continue;
+    domainVerified += 1;
+
+    const isResendOk = isEffectiveResendVerified(domain);
+    if (isResendOk) {
+      resendVerified += 1;
+    }
+
+    const hasValidStamp =
+      typeof domain.lastTestEmailSentAt === "number" &&
+      Number.isFinite(domain.lastTestEmailSentAt) &&
+      domain.lastTestEmailSentAt > 0;
+
+    if (hasValidStamp && domain.lastTestEmailMode === "custom") {
+      anyTestEmailSent += 1;
+      if (isResendOk) {
+        customTestEmailSent += 1;
+      }
+    } else if (hasValidStamp && domain.lastTestEmailMode === "fallback") {
+      anyTestEmailSent += 1;
+      fallbackTestEmailSent += 1;
+    }
+  }
+
+  return {
+    totalDomains: domains.length,
+    activeDomains,
+    suspendedDomains,
+    domainVerified,
+    resendVerified,
+    customTestEmailSent,
+    fallbackTestEmailSent,
+    anyTestEmailSent,
+  };
+}
+
 export function getDomainStatusMeta(status: string): {
   label: string;
   tone: "emerald" | "amber" | "indigo" | "red";

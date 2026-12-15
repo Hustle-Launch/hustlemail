@@ -36,6 +36,7 @@ import {
 } from "./attachments";
 import { findSuppressedRecipientsForDomain } from "./delivery";
 import { isDomainResendVerified, isDomainSendReady } from "./dkim_shared";
+import { insertActivationMilestone } from "./domains";
 import {
   MAX_ACTIVE_OUTBOUND_PER_MAILBOX,
   MAX_DRAFT_COMPOSE_KEY_CHARS,
@@ -1755,14 +1756,15 @@ export async function completeOutboundSendHandler(
     sentMessageId = inserted.messageId;
     deduplicated = inserted.deduplicated;
 
-    // Stamp confirmed owner test-email readiness strictly after provider 2xx completion.
+    // Stamp confirmed owner test-email readiness & milestone strictly after provider 2xx completion.
     // Uses the exact dispatched `item.fromAddress` so fallback vs custom-domain mode is ground truth,
-    // and guards against out-of-order retrying fallback jobs overwriting a newer or custom-domain stamp.
+    // skips deduplicated replays and suspended domains, and guards against out-of-order retrying
+    // fallback jobs overwriting a newer or custom-domain stamp.
     const isOwnerTestEmail =
       typeof item.idempotencyKey === "string" &&
       item.idempotencyKey.startsWith("test:") &&
       item.createdByClerkId === domain.ownerId;
-    if (isOwnerTestEmail) {
+    if (isOwnerTestEmail && !deduplicated && domain.status !== "suspended") {
       const trimmedFrom = (item.fromAddress ?? "").trim();
       const parsedFrom = parseStrictOutboundFromEmail(trimmedFrom);
       const expectedMailboxEmail = `${mailbox.name.trim().toLowerCase()}@${domain.name.trim().toLowerCase()}`;
@@ -1786,6 +1788,13 @@ export async function completeOutboundSendHandler(
           lastTestEmailMode: nextMode,
         });
       }
+      await insertActivationMilestone(
+        ctx,
+        domain._id,
+        "test_email_sent",
+        { mode: nextMode },
+        nowMs
+      );
     }
   }
 

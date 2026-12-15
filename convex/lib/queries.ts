@@ -9,12 +9,17 @@ import { Doc, Id } from "../_generated/dataModel";
 import { hasMailboxAccess, MailboxRole, resolveMailboxAccess } from "./auth";
 import {
   MAX_ACCESS_RECORDS,
+  MAX_ACTIVATION_ADDED_ROWS,
+  MAX_ACTIVATION_EVENTS_PER_ACTION,
+  MAX_ACTIVATION_MILESTONE_ROWS,
+  MAX_ACTIVATION_RECENT_EVENTS,
   MAX_DOMAINS,
   MAX_MAILBOXES_PER_DOMAIN,
   MAX_MEMBERS_PER_MAILBOX,
   MAX_SECURITY_SPAM_LIST,
   MAX_USERS_PER_DOMAIN,
   getRecentUtcDayRange,
+  resolveActivationWindow,
   stripAuthHeaders,
   toMessageSummary,
   toSafeDomain,
@@ -37,8 +42,22 @@ import {
   readMailboxWeeklyTotal,
   readUserDraftCount,
 } from "./stats";
-import { enrichOwnedDomains } from "./domains";
-import { isDomainDkimVerified, isDomainResendVerified } from "./dkim_shared";
+import {
+  ACTIVATION_CTA_ACTIONS,
+  ACTIVATION_EVENT_NAMES,
+  ACTIVATION_EVENT_SURFACES,
+  ACTIVATION_MILESTONE_ACTIONS,
+  ACTIVATION_MILESTONE_STAGES,
+  enrichOwnedDomains,
+  type ActivationEventName,
+  type ActivationEventSurface,
+  type ActivationMilestoneStage,
+} from "./domains";
+import {
+  isDomainDkimVerified,
+  isDomainResendVerified,
+  isDomainSendReady,
+} from "./dkim_shared";
 
 export async function listDomainsHandler(
   ctx: QueryCtx,
@@ -582,6 +601,372 @@ export async function getAnalyticsHandler(
   if (!domain || domain.ownerId !== identity.subject) return null;
 
   return await readDomainAnalytics(ctx, args.domainId, args.sinceDay);
+}
+
+interface SafeParsedActivationDetails {
+  mode?: "custom" | "fallback";
+  source?: "sync" | "manual_verify" | "scheduled_verify";
+  firstTime?: boolean;
+  fromFallback?: boolean;
+}
+
+function parseSafeActivationDetails(raw: string): SafeParsedActivationDetails {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: SafeParsedActivationDetails = {};
+    if (parsed.mode === "custom" || parsed.mode === "fallback") {
+      out.mode = parsed.mode;
+    } else if (
+      parsed.testEmailMode === "custom" ||
+      parsed.testEmailMode === "fallback"
+    ) {
+      out.mode = parsed.testEmailMode;
+    }
+    if (
+      parsed.source === "sync" ||
+      parsed.source === "manual_verify" ||
+      parsed.source === "scheduled_verify"
+    ) {
+      out.source = parsed.source;
+    }
+    if (typeof parsed.firstTime === "boolean") {
+      out.firstTime = parsed.firstTime;
+    }
+    if (typeof parsed.fromFallback === "boolean") {
+      out.fromFallback = parsed.fromFallback;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export interface ActivationFunnelRecentEvent {
+  kind: "cta" | "milestone";
+  action: string;
+  event: string;
+  surface: ActivationEventSurface | null;
+  createdAt: number;
+  mode?: "custom" | "fallback";
+  source?: "sync" | "manual_verify" | "scheduled_verify";
+  fromFallback?: boolean;
+}
+
+export interface DomainActivationFunnelResult {
+  domainId: Id<"domains">;
+  domainName: string;
+  isSuspended: boolean;
+  mailboxCount: number;
+  writableMailboxCount: number;
+  stages: {
+    domainAdded: {
+      completed: boolean;
+      completedAt: number | null;
+      loggedCount: number;
+    };
+    domainVerified: {
+      completed: boolean;
+      completedAt: number | null;
+      loggedCount: number;
+    };
+    resendVerified: {
+      completed: boolean;
+      completedAt: number | null;
+      loggedCount: number;
+    };
+    testEmailSent: {
+      completed: boolean;
+      customCompleted: boolean;
+      fallbackCompleted: boolean;
+      mode: "custom" | "fallback" | "none";
+      completedAt: number | null;
+      loggedCount: number;
+    };
+  };
+  activity: {
+    sinceDay: string;
+    windowDays: number;
+    totalEvents: number;
+    totalCtaClicks: number;
+    totalMilestones: number;
+    truncated: boolean;
+    byEvent: Array<{
+      event: ActivationEventName;
+      count: number;
+      lastAt: number | null;
+    }>;
+    bySurface: Array<{
+      surface: ActivationEventSurface;
+      count: number;
+      lastAt: number | null;
+    }>;
+    recentEvents: ActivationFunnelRecentEvent[];
+  };
+}
+
+/**
+ * Owner-only, strictly bounded activation funnel & `activation:*` `activityLog` read-out
+ * for a single owned domain on `/dashboard/analytics`.
+ *
+ * Performance, Security & Privacy Invariants:
+ * - Uniform `null` on unauthenticated, malformed (>128 chars or non-domain ID), missing, or
+ *   unowned `domainId` BEFORE any child table reads (zero cross-tenant existence oracle).
+ * - Zero `domains.by_owner` scan (avoids duplicate reads & cross-domain reactive invalidation;
+ *   account-wide funnel counts derive client-side from already-subscribed `domains:listBasic`).
+ * - Scans ONLY the 22 pruned allowlisted `activation:*` actions (4 milestones + 18 valid CTA
+ *   pairs) via `by_domain_action` with tight per-action caps (1/10/10/25/25 + 1 probe <= 518
+ *   tiny rows), slicing before counting and setting `truncated` truthfully.
+ * - Zero PII: projects only allowlisted enums/booleans from `details`, never returning raw
+ *   `details`, `activityLog._id`, `userId`, `ipAddress`, `userAgent`, `ownerId`, or `resendDomainId`.
+ */
+export async function getActivationFunnelHandler(
+  ctx: QueryCtx,
+  args: { domainId: string; sinceDay?: string },
+  nowMs: number = Date.now()
+): Promise<DomainActivationFunnelResult | null> {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) return null;
+
+  const trimmed = typeof args.domainId === "string" ? args.domainId.trim() : "";
+  if (!trimmed || trimmed.length > 128) return null;
+
+  const normalizedId = ctx.db.normalizeId("domains", trimmed);
+  if (!normalizedId) return null;
+
+  const domain = await ctx.db.get(normalizedId);
+  if (!domain || domain.ownerId !== identity.subject) return null;
+
+  const { sinceDay, windowStartMs, windowDays } = resolveActivationWindow(
+    args.sinceDay,
+    nowMs
+  );
+
+  const milestoneCapFor = (stage: ActivationMilestoneStage): number => {
+    if (stage === "domain_added") return MAX_ACTIVATION_ADDED_ROWS;
+    if (stage === "test_email_sent") return MAX_ACTIVATION_EVENTS_PER_ACTION;
+    return MAX_ACTIVATION_MILESTONE_ROWS;
+  };
+
+  const [mailboxes, milestoneBuckets, ctaBuckets] = await Promise.all([
+    ctx.db
+      .query("mailboxes")
+      .withIndex("by_domain", (q) => q.eq("domainId", domain._id))
+      .take(MAX_MAILBOXES_PER_DOMAIN),
+    Promise.all(
+      ACTIVATION_MILESTONE_STAGES.map(async (stage) => {
+        const cap = milestoneCapFor(stage);
+        const action = ACTIVATION_MILESTONE_ACTIONS[stage];
+        const rows = await ctx.db
+          .query("activityLog")
+          .withIndex("by_domain_action", (q) =>
+            q
+              .eq("domainId", domain._id)
+              .eq("action", action)
+              .gte("createdAt", windowStartMs)
+          )
+          .order("desc")
+          .take(cap + 1);
+        const truncated = rows.length > cap;
+        const bounded = truncated ? rows.slice(0, cap) : rows;
+        return { stage, action, rows: bounded, truncated };
+      })
+    ),
+    Promise.all(
+      ACTIVATION_CTA_ACTIONS.map(async (entry) => {
+        const cap = MAX_ACTIVATION_EVENTS_PER_ACTION;
+        const rows = await ctx.db
+          .query("activityLog")
+          .withIndex("by_domain_action", (q) =>
+            q
+              .eq("domainId", domain._id)
+              .eq("action", entry.action)
+              .gte("createdAt", windowStartMs)
+          )
+          .order("desc")
+          .take(cap + 1);
+        const truncated = rows.length > cap;
+        const bounded = truncated ? rows.slice(0, cap) : rows;
+        return { ...entry, rows: bounded, truncated };
+      })
+    ),
+  ]);
+
+  let truncated = false;
+  let totalMilestones = 0;
+  let totalCtaClicks = 0;
+
+  const milestoneCountByStage = new Map<ActivationMilestoneStage, number>();
+  const milestoneLastAtByStage = new Map<
+    ActivationMilestoneStage,
+    number | null
+  >();
+  const allProjectedEvents: ActivationFunnelRecentEvent[] = [];
+
+  for (const bucket of milestoneBuckets) {
+    if (bucket.truncated) truncated = true;
+    totalMilestones += bucket.rows.length;
+    milestoneCountByStage.set(bucket.stage, bucket.rows.length);
+    milestoneLastAtByStage.set(
+      bucket.stage,
+      bucket.rows.length > 0 ? bucket.rows[0].createdAt : null
+    );
+    for (const row of bucket.rows) {
+      const parsed = parseSafeActivationDetails(row.details);
+      allProjectedEvents.push({
+        kind: "milestone",
+        action: bucket.action,
+        event: bucket.stage,
+        surface: null,
+        createdAt: row.createdAt,
+        ...(parsed.mode ? { mode: parsed.mode } : {}),
+        ...(parsed.source ? { source: parsed.source } : {}),
+        ...(parsed.fromFallback !== undefined
+          ? { fromFallback: parsed.fromFallback }
+          : {}),
+      });
+    }
+  }
+
+  const eventStats = new Map<
+    ActivationEventName,
+    { count: number; lastAt: number | null }
+  >(ACTIVATION_EVENT_NAMES.map((event) => [event, { count: 0, lastAt: null }]));
+  const surfaceStats = new Map<
+    ActivationEventSurface,
+    { count: number; lastAt: number | null }
+  >(
+    ACTIVATION_EVENT_SURFACES.map((surface) => [
+      surface,
+      { count: 0, lastAt: null },
+    ])
+  );
+
+  for (const bucket of ctaBuckets) {
+    if (bucket.truncated) truncated = true;
+    if (bucket.rows.length === 0) continue;
+
+    totalCtaClicks += bucket.rows.length;
+    const latestAt = bucket.rows[0].createdAt;
+
+    const evStat = eventStats.get(bucket.event)!;
+    evStat.count += bucket.rows.length;
+    if (evStat.lastAt === null || latestAt > evStat.lastAt) {
+      evStat.lastAt = latestAt;
+    }
+
+    const surfStat = surfaceStats.get(bucket.surface)!;
+    surfStat.count += bucket.rows.length;
+    if (surfStat.lastAt === null || latestAt > surfStat.lastAt) {
+      surfStat.lastAt = latestAt;
+    }
+
+    for (const row of bucket.rows) {
+      const parsed = parseSafeActivationDetails(row.details);
+      allProjectedEvents.push({
+        kind: "cta",
+        action: bucket.action,
+        event: bucket.event,
+        surface: bucket.surface,
+        createdAt: row.createdAt,
+        ...(parsed.mode ? { mode: parsed.mode } : {}),
+      });
+    }
+  }
+
+  allProjectedEvents.sort(
+    (a, b) => b.createdAt - a.createdAt || b.action.localeCompare(a.action)
+  );
+  const recentEvents = allProjectedEvents.slice(0, MAX_ACTIVATION_RECENT_EVENTS);
+
+  const isSuspended = domain.status === "suspended";
+  const sendReady = !isSuspended && isDomainSendReady(domain);
+  const resendVerified = sendReady && isDomainResendVerified(domain);
+  const hasConfirmedTestStamp =
+    sendReady &&
+    typeof domain.lastTestEmailSentAt === "number" &&
+    Number.isFinite(domain.lastTestEmailSentAt) &&
+    domain.lastTestEmailSentAt > 0 &&
+    (domain.lastTestEmailMode === "custom" ||
+      domain.lastTestEmailMode === "fallback");
+  const testMode: "custom" | "fallback" | "none" = hasConfirmedTestStamp
+    ? domain.lastTestEmailMode!
+    : "none";
+  const customCompleted = resendVerified && testMode === "custom";
+  const fallbackCompleted = hasConfirmedTestStamp && testMode === "fallback";
+  const writableMailboxCount = mailboxes.filter(
+    (mb) => mb.type !== "alias"
+  ).length;
+
+  return {
+    domainId: domain._id,
+    domainName: domain.name,
+    isSuspended,
+    mailboxCount: mailboxes.length,
+    writableMailboxCount,
+    stages: {
+      domainAdded: {
+        completed: true,
+        completedAt:
+          typeof domain.createdAt === "number" && domain.createdAt > 0
+            ? domain.createdAt
+            : (milestoneLastAtByStage.get("domain_added") ?? null),
+        loggedCount: milestoneCountByStage.get("domain_added") ?? 0,
+      },
+      domainVerified: {
+        completed: sendReady,
+        completedAt: sendReady
+          ? (domain.verifiedAt ??
+            milestoneLastAtByStage.get("domain_verified") ??
+            null)
+          : null,
+        loggedCount: milestoneCountByStage.get("domain_verified") ?? 0,
+      },
+      resendVerified: {
+        completed: resendVerified,
+        completedAt: resendVerified
+          ? (domain.resendLastVerifiedAt ??
+            milestoneLastAtByStage.get("resend_verified") ??
+            null)
+          : null,
+        loggedCount: milestoneCountByStage.get("resend_verified") ?? 0,
+      },
+      testEmailSent: {
+        completed: customCompleted,
+        customCompleted,
+        fallbackCompleted,
+        mode: testMode,
+        completedAt: hasConfirmedTestStamp
+          ? domain.lastTestEmailSentAt!
+          : null,
+        loggedCount: milestoneCountByStage.get("test_email_sent") ?? 0,
+      },
+    },
+    activity: {
+      sinceDay,
+      windowDays,
+      totalEvents: totalMilestones + totalCtaClicks,
+      totalCtaClicks,
+      totalMilestones,
+      truncated,
+      byEvent: ACTIVATION_EVENT_NAMES.map((event) => ({
+        event,
+        count: eventStats.get(event)!.count,
+        lastAt: eventStats.get(event)!.lastAt,
+      })),
+      bySurface: ACTIVATION_EVENT_SURFACES.map((surface) => ({
+        surface,
+        count: surfaceStats.get(surface)!.count,
+        lastAt: surfaceStats.get(surface)!.lastAt,
+      })),
+      recentEvents,
+    },
+  };
 }
 
 /**

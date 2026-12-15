@@ -21,7 +21,10 @@ export function BaseProviders({ children }: { children: React.ReactNode }) {
       <TooltipProvider delayDuration={0}>
         {children}
         <Toaster
+          theme="dark"
           position="bottom-right"
+          closeButton
+          duration={7000}
           toastOptions={{
             className: "font-sans",
           }}

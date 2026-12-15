@@ -7,7 +7,7 @@
 
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
@@ -56,6 +56,7 @@ import {
   buildActivationEventAttributes,
   type ActivationEventRecorder,
 } from "@/lib/analytics";
+import { recordFallbackDomainsSeen } from "@/lib/resend-transition";
 import {
   DEFAULT_FALLBACK_SENDER_EMAIL,
   buildDnsSettingsHref,
@@ -222,11 +223,13 @@ function DashboardDomainsLive({
   isPro,
   hasManagedOutbound,
   isProLoading,
+  ownerUserId,
   onTrackEvent,
 }: {
   isPro: boolean;
   hasManagedOutbound: boolean;
   isProLoading: boolean;
+  ownerUserId: string | null;
   onTrackEvent: ActivationEventRecorder;
 }) {
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
@@ -265,6 +268,15 @@ function DashboardDomainsLive({
       }),
     [domainList, isPro, hasManagedOutbound, isProLoading]
   );
+
+  // Record fallback-sending observation (diff-gated, zero-PII) so domains that verify
+  // in Resend via background cron trigger the one-time banner on `/dashboard/settings`.
+  useEffect(() => {
+    if (!isAuthenticated || domains === undefined || isProLoading || !hasManagedOutbound) {
+      return;
+    }
+    recordFallbackDomainsSeen(domainList, { ownerUserId });
+  }, [isAuthenticated, domains, domainList, isProLoading, hasManagedOutbound, ownerUserId]);
 
   const handleConfirmDelete = async () => {
     if (!domainToDelete || deletingRef.current) return;
@@ -782,13 +794,14 @@ export default function DomainsPage() {
       {convexEnabled ? (
         <DomainsErrorBoundary>
           <ProEntitlementBridge>
-            {({ isPro, hasManagedOutbound, isProLoading }) => (
+            {({ isPro, hasManagedOutbound, isProLoading, userId }) => (
               <ActivationTrackerBridge>
                 {(trackEvent) => (
                   <DashboardDomainsLive
                     isPro={isPro}
                     hasManagedOutbound={hasManagedOutbound}
                     isProLoading={isProLoading}
+                    ownerUserId={userId}
                     onTrackEvent={trackEvent}
                   />
                 )}

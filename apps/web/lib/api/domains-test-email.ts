@@ -628,6 +628,7 @@ export async function handleDomainsTestEmailPost(
     });
 
   const sendDeps: SendHandlerDeps = {
+    allowReservedTestKeyPrefix: true,
     getAuth: async () => ({
       userId,
       has: (params: { feature?: string; plan?: string }) =>

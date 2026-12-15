@@ -25,11 +25,13 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { clerkDarkAppearance, useClerkEnabled } from "@/components/clerk-provider";
 import { useConvexEnabled } from "@/components/convex-provider";
 import { ProEntitlementBridge } from "@/components/billing/pro-entitlement";
+import { ActivationTrackerBridge } from "@/components/dashboard/activation-tracker-bridge";
 import {
   DashboardErrorBoundary,
   DashboardNoDomainsState,
@@ -39,6 +41,7 @@ import {
 } from "@/components/dashboard/dashboard-convex-states";
 import { DomainDnsPanel } from "@/components/dashboard/domain-dns-panel";
 import { DomainTestEmailCard } from "@/components/dashboard/domain-test-email-card";
+import { ResendVerifiedTransitionBanner } from "@/components/dashboard/resend-verified-transition-banner";
 import {
   MailboxSummary,
   SafeDomainRecord,
@@ -47,11 +50,25 @@ import {
   domainsUpdateConfigRef,
   mailboxesListByDomainRef,
 } from "@/lib/convex-api";
+import type { ActivationEventRecorder } from "@/lib/analytics";
 import {
   formatConvexError,
+  hasVerifiedTestEmail,
+  isDomainOnFallbackSending,
+  isDomainSendReady,
+  isEffectiveResendVerified,
   resolveSelectedDomainId,
   validateDomainSettingsConfig,
 } from "@/lib/domains";
+import {
+  computeResendVerificationEpochHash,
+  evaluateResendVerifiedTransition,
+  markResendPromptCompleted,
+  markResendPromptDismissed,
+  markResendPromptToastShown,
+  readResendTransitionStore,
+  recordFallbackDomainsSeen,
+} from "@/lib/resend-transition";
 
 type LargeFileStrategy = "store" | "bounce" | "byo";
 
@@ -443,11 +460,15 @@ function DomainSettingsLiveSection({
   isPro,
   hasManagedOutbound,
   isProLoading,
+  ownerUserId,
+  onTrackEvent,
 }: {
   requestedDomainId: string | null;
   isPro: boolean;
   hasManagedOutbound: boolean;
   isProLoading: boolean;
+  ownerUserId: string | null;
+  onTrackEvent: ActivationEventRecorder;
 }) {
   const router = useRouter();
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
@@ -484,9 +505,158 @@ function DomainSettingsLiveSection({
   const [isFormBusy, setIsFormBusy] = useState(false);
   const [isDnsBusy, setIsDnsBusy] = useState(false);
   const [isTestEmailBusy, setIsTestEmailBusy] = useState(false);
+  const [transitionRevision, setTransitionRevision] = useState(0);
   const handledHashScrollKeyRef = useRef<string | null>(null);
   const suppressHashScrollRef = useRef(false);
   const selfNavigatedDomainIdRef = useRef<string | null>(null);
+  const inMemoryFallbackIdsRef = useRef<Set<string>>(new Set());
+  const inMemoryToastedKeysRef = useRef<Set<string>>(new Set());
+  const inMemoryDismissedKeysRef = useRef<Set<string>>(new Set());
+  const activeToastIdRef = useRef<string | null>(null);
+  const isSettingsMountedRef = useRef(true);
+
+  // Capture in-memory fallback state immediately (even while Clerk Pro entitlement hydrates)
+  // so a fast live fallback -> Resend Verified transition during hydration is never missed.
+  useEffect(() => {
+    if (!isAuthenticated || !domains) return;
+    for (const domain of domains) {
+      if (isDomainOnFallbackSending(domain)) {
+        inMemoryFallbackIdsRef.current.add(domain._id);
+      }
+    }
+  }, [isAuthenticated, domains]);
+
+  // Persist fallback observation (diff-gated) and auto-acknowledge completed custom tests
+  useEffect(() => {
+    if (!isAuthenticated || !domains || isProLoading || !hasManagedOutbound) {
+      return;
+    }
+    const recordedFallback = recordFallbackDomainsSeen(domains, {
+      inMemoryFallbackIds: inMemoryFallbackIdsRef.current,
+      ownerUserId,
+    });
+    let completedAny = false;
+    for (const domain of domains) {
+      if (
+        domain.status !== "suspended" &&
+        isDomainSendReady(domain) &&
+        isEffectiveResendVerified(domain) &&
+        hasVerifiedTestEmail(domain)
+      ) {
+        const epochHash = computeResendVerificationEpochHash(domain);
+        if (epochHash) {
+          const toastId = `resend-verified:${domain._id}`;
+          if (activeToastIdRef.current === toastId) {
+            toast.dismiss(toastId);
+            activeToastIdRef.current = null;
+          }
+          inMemoryDismissedKeysRef.current.add(`${domain._id}:${epochHash}`);
+          const wrote = markResendPromptCompleted(domain._id, epochHash, {
+            inMemoryFallbackIds: inMemoryFallbackIdsRef.current,
+            inMemoryToastedKeys: inMemoryToastedKeysRef.current,
+            ownerUserId,
+          });
+          if (wrote) completedAny = true;
+        }
+      }
+    }
+    if (recordedFallback || completedAny) {
+      setTransitionRevision((rev) => rev + 1);
+    }
+  }, [isAuthenticated, domains, isProLoading, hasManagedOutbound, ownerUserId]);
+
+  const resendTransitionState = useMemo(() => {
+    void transitionRevision;
+    return evaluateResendVerifiedTransition({
+      domain: selectedDomain,
+      mailboxes,
+      isAuthenticated,
+      isProLoading,
+      hasManagedOutbound,
+      wasInvalidRequest,
+      hasFallbackNotice: Boolean(fallbackNotice),
+      store: readResendTransitionStore(),
+      inMemoryFallbackIds: inMemoryFallbackIdsRef.current,
+      inMemoryToastedKeys: inMemoryToastedKeysRef.current,
+      inMemoryDismissedKeys: inMemoryDismissedKeysRef.current,
+    });
+  }, [
+    transitionRevision,
+    selectedDomain,
+    mailboxes,
+    isAuthenticated,
+    isProLoading,
+    hasManagedOutbound,
+    wasInvalidRequest,
+    fallbackNotice,
+  ]);
+
+  // Fire strictly one-time informational Sonner toast when transitioning from fallback -> Resend Verified
+  useEffect(() => {
+    if (
+      !resendTransitionState.shouldFireToast ||
+      !selectedDomain ||
+      !resendTransitionState.epochHash
+    ) {
+      return;
+    }
+    const toastId = `resend-verified:${selectedDomain._id}`;
+    markResendPromptToastShown(
+      selectedDomain._id,
+      resendTransitionState.epochHash,
+      {
+        inMemoryToastedKeys: inMemoryToastedKeysRef.current,
+        ownerUserId,
+      }
+    );
+    activeToastIdRef.current = toastId;
+    toast.success(`${selectedDomain.name} is now Resend Verified`, {
+      id: toastId,
+      description:
+        resendTransitionState.writableMailboxCount > 0
+          ? `Direct @${selectedDomain.name} sending is active. Send a self-only custom-domain test email below to confirm delivery.`
+          : `Direct @${selectedDomain.name} sending is active. Create a mailbox to send a self-only custom-domain test email.`,
+    });
+    setTransitionRevision((rev) => rev + 1);
+  }, [
+    resendTransitionState.shouldFireToast,
+    resendTransitionState.epochHash,
+    resendTransitionState.writableMailboxCount,
+    selectedDomain,
+    ownerUserId,
+  ]);
+
+  // Dismiss any lingering Resend-verified toast on domain switch or unmount
+  useEffect(() => {
+    const expectedToastId = selectedDomainId
+      ? `resend-verified:${selectedDomainId}`
+      : null;
+    if (
+      activeToastIdRef.current &&
+      activeToastIdRef.current !== expectedToastId
+    ) {
+      toast.dismiss(activeToastIdRef.current);
+      activeToastIdRef.current = null;
+    }
+  }, [selectedDomainId]);
+
+  useEffect(() => {
+    isSettingsMountedRef.current = true;
+    return () => {
+      isSettingsMountedRef.current = false;
+      const pendingToastId = activeToastIdRef.current;
+      if (!pendingToastId) return;
+      setTimeout(() => {
+        if (
+          !isSettingsMountedRef.current &&
+          activeToastIdRef.current === pendingToastId
+        ) {
+          toast.dismiss(pendingToastId);
+          activeToastIdRef.current = null;
+        }
+      }, 0);
+    };
+  }, []);
 
   // Re-arm hash scroll on external `?domainId=` navigation while keeping self-triggered
   // domain selector switches and invalid-domain fallback redirects suppressed.
@@ -557,6 +727,10 @@ function DomainSettingsLiveSection({
   }, [selectedDomain, wasInvalidRequest, fallbackNotice, dnsRecords, mailboxes, isProLoading]);
 
   const handleSelectDomain = (nextDomainId: string) => {
+    if (activeToastIdRef.current) {
+      toast.dismiss(activeToastIdRef.current);
+      activeToastIdRef.current = null;
+    }
     suppressHashScrollRef.current = true;
     selfNavigatedDomainIdRef.current = nextDomainId;
     setFallbackNotice(null);
@@ -564,6 +738,50 @@ function DomainSettingsLiveSection({
       `/dashboard/settings?domainId=${encodeURIComponent(nextDomainId)}`,
       { scroll: false }
     );
+  };
+
+  const handleDismissResendBanner = () => {
+    if (!selectedDomain || !resendTransitionState.epochHash) return;
+    const epochKey = `${selectedDomain._id}:${resendTransitionState.epochHash}`;
+    inMemoryDismissedKeysRef.current.add(epochKey);
+    markResendPromptDismissed(
+      selectedDomain._id,
+      resendTransitionState.epochHash,
+      {
+        inMemoryFallbackIds: inMemoryFallbackIdsRef.current,
+        inMemoryToastedKeys: inMemoryToastedKeysRef.current,
+        ownerUserId,
+      }
+    );
+    const toastId = `resend-verified:${selectedDomain._id}`;
+    toast.dismiss(toastId);
+    if (activeToastIdRef.current === toastId) {
+      activeToastIdRef.current = null;
+    }
+    setTransitionRevision((rev) => rev + 1);
+    setStatusAnnouncement(`Dismissed Resend verified notice for ${selectedDomain.name}.`);
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        const focusTarget =
+          document.getElementById("settings-domain-selector") ??
+          document.getElementById("dns-dkim");
+        focusTarget?.focus({ preventScroll: true });
+      });
+    }
+  };
+
+  const handleScrollToSendTestEmail = () => {
+    if (typeof window === "undefined") return;
+    const target = document.getElementById("send-test-email");
+    if (!target) return;
+    const prefersReducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "start",
+    });
+    target.focus({ preventScroll: true });
   };
 
   if (isAuthLoading || (isAuthenticated && domains === undefined)) {
@@ -626,6 +844,19 @@ function DomainSettingsLiveSection({
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+      )}
+
+      {/* One-time Resend Verified transition prompt */}
+      {resendTransitionState.shouldShowBanner && (
+        <ResendVerifiedTransitionBanner
+          domainId={selectedDomain._id}
+          domainName={selectedDomain.name}
+          writableMailboxCount={resendTransitionState.writableMailboxCount}
+          hadPriorFallbackTest={resendTransitionState.hadPriorFallbackTest}
+          onSendTestEmailClick={handleScrollToSendTestEmail}
+          onDismiss={handleDismissResendBanner}
+          onTrackEvent={onTrackEvent}
+        />
       )}
 
       {/* Card 1: DNS & DKIM Verification */}
@@ -826,13 +1057,19 @@ function DomainSettingsLiveShell() {
       testId="settings-error-state"
     >
       <ProEntitlementBridge>
-        {({ isPro, hasManagedOutbound, isProLoading }) => (
-          <DomainSettingsLiveSection
-            requestedDomainId={rawDomainId}
-            isPro={isPro}
-            hasManagedOutbound={hasManagedOutbound}
-            isProLoading={isProLoading}
-          />
+        {({ isPro, hasManagedOutbound, isProLoading, userId }) => (
+          <ActivationTrackerBridge>
+            {(trackEvent) => (
+              <DomainSettingsLiveSection
+                requestedDomainId={rawDomainId}
+                isPro={isPro}
+                hasManagedOutbound={hasManagedOutbound}
+                isProLoading={isProLoading}
+                ownerUserId={userId}
+                onTrackEvent={trackEvent}
+              />
+            )}
+          </ActivationTrackerBridge>
         )}
       </ProEntitlementBridge>
     </DashboardErrorBoundary>

@@ -16,6 +16,7 @@ export interface ProEntitlementState {
   isPro: boolean;
   hasManagedOutbound: boolean;
   isProLoading: boolean;
+  userId: string | null;
 }
 
 function ClerkProEntitlementReader({
@@ -23,14 +24,23 @@ function ClerkProEntitlementReader({
 }: {
   children: (state: ProEntitlementState) => React.ReactNode;
 }) {
-  const { isLoaded, has } = useAuth();
+  const { isLoaded, has, userId } = useAuth();
   const hasManagedOutbound = Boolean(
     isLoaded && has?.({ feature: "managed_outbound" })
   );
   const isPro = Boolean(
     isLoaded && (has?.({ plan: PRO_PLAN_SLUG }) || hasManagedOutbound)
   );
-  return <>{children({ isPro, hasManagedOutbound, isProLoading: !isLoaded })}</>;
+  return (
+    <>
+      {children({
+        isPro,
+        hasManagedOutbound,
+        isProLoading: !isLoaded,
+        userId: isLoaded ? (userId ?? null) : null,
+      })}
+    </>
+  );
 }
 
 export function ProEntitlementBridge({
@@ -46,6 +56,7 @@ export function ProEntitlementBridge({
           isPro: false,
           hasManagedOutbound: false,
           isProLoading: false,
+          userId: null,
         })}
       </>
     );

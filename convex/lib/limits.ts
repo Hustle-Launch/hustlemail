@@ -51,6 +51,14 @@ export const MAX_RULE_LABELS_APPLIED_PER_MESSAGE = 10;
 export const MAX_TRACKED_SENDER_DOMAINS = 50;
 export const WEEKLY_STATS_DAYS = 7;
 
+/** Bounded activation funnel query window & per-action scan caps. */
+export const ACTIVATION_DEFAULT_WINDOW_DAYS = 30;
+export const ACTIVATION_MAX_WINDOW_DAYS = 90;
+export const MAX_ACTIVATION_ADDED_ROWS = 1;
+export const MAX_ACTIVATION_MILESTONE_ROWS = 10;
+export const MAX_ACTIVATION_EVENTS_PER_ACTION = 25;
+export const MAX_ACTIVATION_RECENT_EVENTS = 10;
+
 /** Safe under Convex 16 MiB BytesRead even for worst-case 1 MiB HTML emails. */
 export const MESSAGE_DELETE_BATCH_SIZE = 15;
 export const STORAGE_DELETE_BATCH_SIZE = 20;
@@ -433,6 +441,50 @@ export function getRecentUtcDayRange(
 function getUtcMidnight(timestampMs: number): Date {
   const d = new Date(timestampMs);
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+}
+
+/**
+ * Resolves a validated, quantized UTC activation funnel window clamped strictly to
+ * `[todayUtcMidnight - (ACTIVATION_MAX_WINDOW_DAYS - 1)d, todayUtcMidnight]` (aligned
+ * with the 90-day `activityLog` TTL). Rejects JS calendar rollover strings (e.g. "2026-02-31").
+ */
+export function resolveActivationWindow(
+  sinceDay?: string,
+  nowMs: number = Date.now()
+): { sinceDay: string; windowStartMs: number; windowDays: number } {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const todayMidnightMs = getUtcMidnight(safeNow).getTime();
+  const minStartMs =
+    todayMidnightMs - (ACTIVATION_MAX_WINDOW_DAYS - 1) * 86_400_000;
+  const defaultStartMs =
+    todayMidnightMs - (ACTIVATION_DEFAULT_WINDOW_DAYS - 1) * 86_400_000;
+
+  let candidateStartMs = defaultStartMs;
+  if (typeof sinceDay === "string") {
+    const trimmed = sinceDay.trim();
+    if (UTC_DAY_RE.test(trimmed)) {
+      const parsed = new Date(`${trimmed}T00:00:00.000Z`);
+      if (
+        !Number.isNaN(parsed.getTime()) &&
+        parsed.toISOString().slice(0, 10) === trimmed
+      ) {
+        candidateStartMs = parsed.getTime();
+      }
+    }
+  }
+
+  const clampedStartMs = Math.max(
+    minStartMs,
+    Math.min(todayMidnightMs, candidateStartMs)
+  );
+  const windowDays =
+    Math.floor((todayMidnightMs - clampedStartMs) / 86_400_000) + 1;
+
+  return {
+    sinceDay: new Date(clampedStartMs).toISOString().slice(0, 10),
+    windowStartMs: clampedStartMs,
+    windowDays,
+  };
 }
 
 /**

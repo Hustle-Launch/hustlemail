@@ -21,6 +21,9 @@ import {
   X,
 } from "lucide-react";
 import { useConvexEnabled } from "@/components/convex-provider";
+import { ProEntitlementBridge } from "@/components/billing/pro-entitlement";
+import { ActivationFunnelSection } from "@/components/dashboard/activation-funnel-section";
+import { ActivationTrackerBridge } from "@/components/dashboard/activation-tracker-bridge";
 import {
   DashboardErrorBoundary,
   DashboardNoDomainsState,
@@ -30,10 +33,18 @@ import {
 } from "@/components/dashboard/dashboard-convex-states";
 import {
   domainsListBasicRef,
+  queriesGetActivationFunnelRef,
   queriesGetAnalyticsRef,
   type DomainAnalyticsResult,
 } from "@/lib/convex-api";
-import { getWeeklySinceDayUtc, resolveSelectedDomainId } from "@/lib/domains";
+import type { ActivationEventRecorder } from "@/lib/analytics";
+import {
+  computeAccountActivationFunnel,
+  getActivationSinceDayUtc,
+  getWeeklySinceDayUtc,
+  resolveSelectedDomainId,
+  type AccountActivationFunnelSummary,
+} from "@/lib/domains";
 
 function AnalyticsSkeleton() {
   return (
@@ -102,14 +113,60 @@ export function computeAnalyticsSummary(analytics: DomainAnalyticsResult) {
   };
 }
 
+function AnalyticsActivationFunnelLive({
+  accountFunnel,
+  selectedDomainId,
+  selectedDomainName,
+  activationSinceDay,
+  isAuthenticated,
+  isProLoading,
+  hasManagedOutbound,
+  onTrackEvent,
+}: {
+  accountFunnel: AccountActivationFunnelSummary;
+  selectedDomainId: string;
+  selectedDomainName: string;
+  activationSinceDay: string;
+  isAuthenticated: boolean;
+  isProLoading: boolean;
+  hasManagedOutbound: boolean;
+  onTrackEvent: ActivationEventRecorder;
+}) {
+  const selectedDomainFunnel = useQuery(
+    queriesGetActivationFunnelRef,
+    isAuthenticated && selectedDomainId
+      ? { domainId: selectedDomainId, sinceDay: activationSinceDay }
+      : "skip"
+  );
+
+  return (
+    <ActivationFunnelSection
+      accountFunnel={accountFunnel}
+      selectedDomainId={selectedDomainId}
+      selectedDomainName={selectedDomainName}
+      selectedDomainFunnel={selectedDomainFunnel}
+      isProLoading={isProLoading}
+      hasManagedOutbound={hasManagedOutbound}
+      onTrackEvent={onTrackEvent}
+    />
+  );
+}
+
 function AnalyticsLiveSection({
   requestedDomainId,
+  hasManagedOutbound,
+  isProLoading,
+  onTrackEvent,
 }: {
   requestedDomainId: string | null;
+  hasManagedOutbound: boolean;
+  isProLoading: boolean;
+  onTrackEvent: ActivationEventRecorder;
 }) {
   const router = useRouter();
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
   const [sinceDay] = useState(() => getWeeklySinceDayUtc());
+  const [activationSinceDay] = useState(() => getActivationSinceDayUtc(30));
 
   const domains = useQuery(
     domainsListBasicRef,
@@ -124,6 +181,11 @@ function AnalyticsLiveSection({
   const selectedDomain = useMemo(
     () => (domains ?? []).find((d) => d._id === selectedDomainId) ?? null,
     [domains, selectedDomainId]
+  );
+
+  const accountFunnel = useMemo(
+    () => computeAccountActivationFunnel(domains ?? []),
+    [domains]
   );
 
   const analytics = useQuery(
@@ -569,6 +631,25 @@ function AnalyticsLiveSection({
           ))}
         </div>
       </section>
+
+      {/* Owner-only Activation Funnel & bounded 30-day telemetry (isolated boundary) */}
+      <DashboardErrorBoundary
+        resetKey={`activation-funnel:${selectedDomain._id}`}
+        title="Unable to load activation funnel"
+        fallbackMessage="We could not load activation funnel telemetry right now. Core 7-day email analytics remain available above."
+        testId="activation-funnel-error-state"
+      >
+        <AnalyticsActivationFunnelLive
+          accountFunnel={accountFunnel}
+          selectedDomainId={selectedDomain._id}
+          selectedDomainName={selectedDomain.name}
+          activationSinceDay={activationSinceDay}
+          isAuthenticated={isAuthenticated}
+          isProLoading={isProLoading}
+          hasManagedOutbound={hasManagedOutbound}
+          onTrackEvent={onTrackEvent}
+        />
+      </DashboardErrorBoundary>
     </div>
   );
 }
@@ -584,7 +665,20 @@ function AnalyticsLiveShell() {
       fallbackMessage="We could not load live email analytics right now. Please try again."
       testId="analytics-error-state"
     >
-      <AnalyticsLiveSection requestedDomainId={rawDomainId} />
+      <ProEntitlementBridge>
+        {({ hasManagedOutbound, isProLoading }) => (
+          <ActivationTrackerBridge>
+            {(trackEvent) => (
+              <AnalyticsLiveSection
+                requestedDomainId={rawDomainId}
+                hasManagedOutbound={hasManagedOutbound}
+                isProLoading={isProLoading}
+                onTrackEvent={trackEvent}
+              />
+            )}
+          </ActivationTrackerBridge>
+        )}
+      </ProEntitlementBridge>
     </DashboardErrorBoundary>
   );
 }

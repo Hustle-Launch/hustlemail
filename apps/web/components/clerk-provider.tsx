@@ -6,10 +6,14 @@
 
 "use client";
 
-import { createContext, useContext, useEffect } from "react";
+import { createContext, useContext, useEffect, useRef } from "react";
 import { ClerkProvider, useAuth, useClerk } from "@clerk/nextjs";
 import { dark } from "@clerk/themes";
 import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
+import {
+  clearResendTransitionState,
+  scrubResendTransitionState,
+} from "@/lib/resend-transition";
 
 /** Indicates whether ClerkProvider is mounted in the current React tree. */
 export const ClerkEnabledContext = createContext<boolean>(false);
@@ -74,12 +78,21 @@ export const clerkDarkAppearance = {
 function DraftLocalStorageScrubber() {
   const { isLoaded, userId } = useAuth();
   const clerk = useClerk();
+  const prevUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isLoaded) return;
     if (!userId) {
       scrubLocalDraftBackups();
+      clearResendTransitionState();
+      prevUserIdRef.current = null;
     } else {
+      if (prevUserIdRef.current !== null && prevUserIdRef.current !== userId) {
+        clearResendTransitionState();
+      } else {
+        scrubResendTransitionState({ keepUserId: userId });
+      }
+      prevUserIdRef.current = userId;
       scrubLocalDraftBackups({ keepUserId: userId });
     }
   }, [isLoaded, userId]);
@@ -87,10 +100,26 @@ function DraftLocalStorageScrubber() {
   useEffect(() => {
     if (!clerk || typeof clerk.addListener !== "function") return;
     const unsubscribe = clerk.addListener((resources) => {
+      // Guard against pre-loaded `resources.user === undefined` so normal reloads
+      // for the same signed-in user never wipe transition state prematurely.
+      if (resources.user === undefined) return;
       const nextUserId = resources.user?.id ?? null;
       if (!nextUserId) {
         scrubLocalDraftBackups();
+        if (prevUserIdRef.current !== null) {
+          clearResendTransitionState();
+          prevUserIdRef.current = null;
+        }
       } else {
+        if (
+          prevUserIdRef.current !== null &&
+          prevUserIdRef.current !== nextUserId
+        ) {
+          clearResendTransitionState();
+        } else {
+          scrubResendTransitionState({ keepUserId: nextUserId });
+        }
+        prevUserIdRef.current = nextUserId;
         scrubLocalDraftBackups({ keepUserId: nextUserId });
       }
     });

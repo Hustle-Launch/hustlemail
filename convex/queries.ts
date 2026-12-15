@@ -13,6 +13,7 @@ import {
   toSafeDomain,
 } from "./lib/limits";
 import {
+  getActivationFunnelHandler,
   getAnalyticsHandler,
   getDomainHandler,
   getDomainSecuritySummaryHandler,
@@ -132,6 +133,16 @@ export const getAnalytics = query({
   },
   handler: async (ctx, args) => {
     return await getAnalyticsHandler(ctx, args);
+  },
+});
+
+export const getActivationFunnel = query({
+  args: {
+    domainId: v.string(),
+    sinceDay: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    return await getActivationFunnelHandler(ctx, args);
   },
 });
 

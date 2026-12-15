@@ -110,6 +110,11 @@ export interface SendHandlerDeps {
   getAuth?: () => Promise<SendAuthContext>;
   getEnv?: () => Record<string, string | undefined>;
   nowMs?: () => number;
+  /**
+   * Internal-only flag passed exclusively by `handleDomainsTestEmailPost` so public
+   * callers of `POST /api/send` cannot spoof the reserved `test:` idempotencyKey prefix.
+   */
+  allowReservedTestKeyPrefix?: boolean;
   resolveAuthorizedMailbox?: (args: {
     mailboxId: string;
     userId: string;
@@ -689,7 +694,17 @@ export async function handleSendPost(
         { status: 400, headers: PRIVATE_HEADERS }
       );
     }
-    cleanIdempotencyKey = body.idempotencyKey.trim();
+    const trimmedKey = body.idempotencyKey.trim();
+    if (
+      !deps.allowReservedTestKeyPrefix &&
+      trimmedKey.toLowerCase().startsWith("test:")
+    ) {
+      return NextResponse.json(
+        { error: "Invalid idempotencyKey" },
+        { status: 400, headers: PRIVATE_HEADERS }
+      );
+    }
+    cleanIdempotencyKey = trimmedKey;
   }
 
   let cleanDraftId: string | undefined;

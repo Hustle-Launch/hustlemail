@@ -15,6 +15,8 @@ import {
   resolveMailboxAccess,
 } from "../convex/lib/auth";
 import {
+  MAX_ACTIVATION_EVENTS_PER_ACTION,
+  MAX_ACTIVATION_RECENT_EVENTS,
   MAX_BULK_DELETE_BATCH,
   MAX_BULK_MESSAGE_BATCH,
   MAX_THREAD_MESSAGES,
@@ -22,6 +24,7 @@ import {
   MESSAGE_DELETE_BATCH_SIZE,
   STORAGE_DELETE_BATCH_SIZE,
   clampLimit,
+  resolveActivationWindow,
   sanitizePublicAttachments,
   sanitizeSenderDomain,
   stripAuthHeaders,
@@ -68,6 +71,7 @@ import {
   readSingleMailboxUnreadCounts,
 } from "../convex/lib/stats";
 import {
+  getActivationFunnelHandler,
   getDomainHandler,
   getDomainSecuritySummaryHandler,
   getMessageHandler,
@@ -205,6 +209,9 @@ import {
 } from "../convex/lib/auth_config";
 import {
   ACTIVATION_EVENT_DEDUP_MS,
+  ACTIVATION_EVENT_SURFACES,
+  ACTIVATION_MILESTONE_ACTIONS,
+  ACTIVATION_VALID_SURFACE_EVENTS,
   MAX_ACTIVATION_EVENTS_PER_OWNER_DAY,
   MAX_ACTIVATION_EVENTS_PER_OWNER_HOUR,
   MAX_DAILY_TEST_EMAILS_PER_OWNER,
@@ -303,6 +310,13 @@ import {
   verifyDkimSelectorOnly,
   verifyOwnedDomainActionHandler,
 } from "../convex/lib/dns_verify";
+
+import {
+  ALLOWED_ACTIVATION_SURFACE_EVENTS as webAllowedActivationSurfaceEvents,
+  ALLOWED_ACTIVATION_SURFACES as webAllowedActivationSurfaces,
+} from "../apps/web/lib/analytics";
+import { handleSendPost } from "../apps/web/lib/api/send";
+import { handleDomainsTestEmailPost } from "../apps/web/lib/api/domains-test-email";
 
 // Runtime-generated 2048-bit RSA test keypair (zero committed PEM/key literals; gitleaks-clean)
 const SHARED_TEST_RSA_KEYPAIR = generateDkimKeyPair(Date.UTC(2026, 11, 14));
@@ -10805,5 +10819,550 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(pruneRes).toEqual({ done: true, deleted: 1 });
     expect(await ctx.db.get(oldLogId)).toBeNull();
     expect(await ctx.db.get(freshLogId)).toBeTruthy();
+  });
+
+  test("Activation funnel read-out, lifecycle milestones, resendLastVerifiedAt recovery, 4-way surface parity, and POST /api/send test: prefix reservation", async () => {
+    const t0 = Date.UTC(2026, 11, 15, 12, 0, 0);
+    const kp = generateDkimKeyPair(t0);
+    const repoRoot = path.resolve(import.meta.dir, "..");
+
+    // 1. 4-way surface allowlist parity (convex/domains.ts, convex/lib/domains.ts, apps/web/lib/convex-api.ts, apps/web/lib/analytics.ts)
+    //    and strict exclusion of "milestone" from all client-writable surfaces
+    const convexDomainsSrc = fs.readFileSync(
+      path.join(repoRoot, "convex/domains.ts"),
+      "utf8"
+    );
+    const surfaceValidatorBlock = convexDomainsSrc.match(
+      /const activationSurfaceValidator = v\.union\(([\s\S]*?)\);/
+    );
+    expect(surfaceValidatorBlock).toBeTruthy();
+    const validatorSurfaces = [
+      ...surfaceValidatorBlock[1].matchAll(/v\.literal\("([^"]+)"\)/g),
+    ]
+      .map((m) => m[1])
+      .sort();
+
+    const convexApiSrc = fs.readFileSync(
+      path.join(repoRoot, "apps/web/lib/convex-api.ts"),
+      "utf8"
+    );
+    const apiSurfaceBlock = convexApiSrc.match(
+      /export type ActivationEventSurface =([\s\S]*?);/
+    );
+    expect(apiSurfaceBlock).toBeTruthy();
+    const apiSurfaces = [
+      ...apiSurfaceBlock[1].matchAll(/"([^"]+)"/g),
+    ]
+      .map((m) => m[1])
+      .sort();
+
+    const libSurfaces = [...ACTIVATION_EVENT_SURFACES].sort();
+    const webSurfaces = [...webAllowedActivationSurfaces].sort();
+
+    expect(validatorSurfaces).toEqual(libSurfaces);
+    expect(apiSurfaces).toEqual(libSurfaces);
+    expect(webSurfaces).toEqual(libSurfaces);
+    expect(libSurfaces).toContain("settings_resend_verified_banner");
+    expect(libSurfaces).toContain("analytics_activation_funnel");
+    expect(libSurfaces).not.toContain("milestone");
+    expect(webAllowedActivationSurfaceEvents).toEqual(ACTIVATION_VALID_SURFACE_EVENTS);
+
+    // 2. resolveActivationWindow: strict calendar rollover rejection & [today - 89d, today] clamping
+    expect(resolveActivationWindow(undefined, t0)).toEqual({
+      sinceDay: "2026-11-16",
+      windowStartMs: Date.UTC(2026, 10, 16, 0, 0, 0),
+      windowDays: 30,
+    });
+    expect(resolveActivationWindow("2026-02-31", t0)).toEqual({
+      sinceDay: "2026-11-16",
+      windowStartMs: Date.UTC(2026, 10, 16, 0, 0, 0),
+      windowDays: 30,
+    });
+    expect(resolveActivationWindow("2020-01-01", t0)).toEqual({
+      sinceDay: "2026-09-17",
+      windowStartMs: Date.UTC(2026, 8, 17, 0, 0, 0),
+      windowDays: 90,
+    });
+    expect(resolveActivationWindow("2099-01-01", t0)).toEqual({
+      sinceDay: "2026-12-15",
+      windowStartMs: Date.UTC(2026, 11, 15, 0, 0, 0),
+      windowDays: 1,
+    });
+
+    // 3. Server-side milestone transitions (domain_added, domain_verified, resend_verified across all paths, test_email_sent)
+    //    and resendLastVerifiedAt advancement on genuine recovery into "verified"
+    const ctx = createFakeCtx(
+      {
+        users: [
+          {
+            _id: "usr_alice",
+            clerkId: "clerk_alice",
+            email: "alice@example.org",
+            name: "Alice",
+            createdAt: t0 - 50_000,
+          },
+        ],
+        domains: [],
+        domainDkimKeys: [],
+        mailboxes: [],
+        messages: [],
+        outboundQueue: [],
+        storedAttachments: [],
+        mailboxCounters: [],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+        activityLog: [],
+        activationEventRateLimits: [],
+        resendSyncRateLimits: [],
+      },
+      { subject: "clerk_alice", email: "alice@example.org", emailVerified: true }
+    );
+
+    // 3a. createDomainHandler logs activation:milestone:domain_added (zero PII)
+    const domId = await createDomainHandler(
+      ctx,
+      { name: "funnel.example.org" },
+      undefined,
+      t0 - 20_000
+    );
+    const addedRows = ctx.tables
+      .get("activityLog")
+      .filter((r) => r.domainId === domId && r.action === ACTIVATION_MILESTONE_ACTIONS.domain_added);
+    expect(addedRows).toHaveLength(1);
+    expect(addedRows[0].userId).toBeUndefined();
+    expect(addedRows[0].details).not.toContain("funnel.example.org");
+    expect(JSON.parse(addedRows[0].details)).toEqual({ stage: "domain_added" });
+
+    // Provision valid DKIM key so verification can pass
+    await ctx.db.patch(domId, {
+      dkimSelector: kp.selector,
+      dkimPublicKey: kp.publicKeyBase64,
+      dkimStatus: "pending",
+      dnsVerificationState: "pending",
+    });
+
+    // 3b. First-time DNS verification emits activation:milestone:domain_verified;
+    //     routine healthy re-check on already-verified domain does NOT spam a duplicate milestone!
+    const claim1 = await claimDomainVerificationHandler(
+      ctx,
+      { domainId: domId, mode: "manual", ownerClerkId: "clerk_alice" },
+      t0 - 15_000
+    );
+    expect(claim1.claimed).toBe(true);
+    await applyDomainVerificationResultHandler(
+      ctx,
+      {
+        domainId: domId,
+        mode: "manual",
+        lockId: claim1.lockId,
+        checkedSelector: kp.selector,
+        checkedPublicKey: kp.publicKeyBase64,
+        verified: true,
+        mxPassed: true,
+        dkimPassed: true,
+        hadTransientError: false,
+        checks: [],
+      },
+      t0 - 14_000
+    );
+    const verifiedRows1 = ctx.tables
+      .get("activityLog")
+      .filter((r) => r.domainId === domId && r.action === ACTIVATION_MILESTONE_ACTIONS.domain_verified);
+    expect(verifiedRows1).toHaveLength(1);
+    expect(JSON.parse(verifiedRows1[0].details)).toEqual({
+      stage: "domain_verified",
+      firstTime: true,
+    });
+
+    const claimRecheck = await claimDomainVerificationHandler(
+      ctx,
+      { domainId: domId, mode: "manual", ownerClerkId: "clerk_alice" },
+      t0 - 2_000
+    );
+    expect(claimRecheck.claimed).toBe(true);
+    await applyDomainVerificationResultHandler(
+      ctx,
+      {
+        domainId: domId,
+        mode: "manual",
+        lockId: claimRecheck.lockId,
+        checkedSelector: kp.selector,
+        checkedPublicKey: kp.publicKeyBase64,
+        verified: true,
+        mxPassed: true,
+        dkimPassed: true,
+        hadTransientError: false,
+        checks: [],
+      },
+      t0 - 1_500
+    );
+    expect(
+      ctx.tables
+        .get("activityLog")
+        .filter((r) => r.domainId === domId && r.action === ACTIVATION_MILESTONE_ACTIONS.domain_verified)
+    ).toHaveLength(1);
+
+    // 3c. Resend sync pending -> scheduled verify verified emits resend_verified (fromFallback: true),
+    //     idempotent refresh keeps resendLastVerifiedAt & does not duplicate milestone,
+    //     and failed -> verified recovery advances resendLastVerifiedAt & emits recovery milestone!
+    const syncClaim1 = await claimResendSyncHandler(
+      ctx,
+      { domainId: domId, ownerClerkId: "clerk_alice" },
+      {},
+      t0
+    );
+    await applyResendSyncResultHandler(
+      ctx,
+      {
+        domainId: domId,
+        lockId: syncClaim1.lockId,
+        resendDomainId: "re_funnel_1",
+        status: "pending",
+        rawStatus: "pending",
+        records: [],
+      },
+      t0 + 100
+    );
+    expect(
+      ctx.tables
+        .get("activityLog")
+        .filter((r) => r.domainId === domId && r.action === ACTIVATION_MILESTONE_ACTIONS.resend_verified)
+    ).toHaveLength(0);
+
+    await ctx.db.patch(domId, { resendNextCheckAt: t0 + 1_000 });
+    const resendClaim = await claimResendVerificationHandler(
+      ctx,
+      { domainId: domId },
+      t0 + 1_000
+    );
+    expect(resendClaim.claimed).toBe(true);
+    await applyResendVerificationResultHandler(
+      ctx,
+      {
+        domainId: domId,
+        lockId: resendClaim.lockId,
+        checkedResendDomainId: "re_funnel_1",
+        outcome: { kind: "ok", status: "verified", rawStatus: "verified", records: [] },
+      },
+      t0 + 1_500
+    );
+    expect((await ctx.db.get(domId)).resendLastVerifiedAt).toBe(t0 + 1_500);
+    const rvRows1 = ctx.tables
+      .get("activityLog")
+      .filter((r) => r.domainId === domId && r.action === ACTIVATION_MILESTONE_ACTIONS.resend_verified);
+    expect(rvRows1).toHaveLength(1);
+    expect(JSON.parse(rvRows1[0].details)).toEqual({
+      stage: "resend_verified",
+      fromFallback: true,
+      source: "scheduled_verify",
+    });
+
+    // Idempotent already-verified sync refresh keeps resendLastVerifiedAt and does not emit duplicate milestone
+    const syncClaim2 = await claimResendSyncHandler(
+      ctx,
+      { domainId: domId, ownerClerkId: "clerk_alice" },
+      {},
+      t0 + 15_000
+    );
+    await applyResendSyncResultHandler(
+      ctx,
+      {
+        domainId: domId,
+        lockId: syncClaim2.lockId,
+        resendDomainId: "re_funnel_1",
+        status: "verified",
+        rawStatus: "verified",
+        records: [],
+      },
+      t0 + 15_100
+    );
+    expect((await ctx.db.get(domId)).resendLastVerifiedAt).toBe(t0 + 1_500);
+    expect(
+      ctx.tables
+        .get("activityLog")
+        .filter((r) => r.domainId === domId && r.action === ACTIVATION_MILESTONE_ACTIONS.resend_verified)
+    ).toHaveLength(1);
+
+    // Failed -> verified recovery via applyDomainVerificationResultHandler non-Case-1 branch (Case 2a transient DNS error!)
+    // MUST advance resendLastVerifiedAt AND emit activation:milestone:resend_verified!
+    await ctx.db.patch(domId, {
+      resendStatus: "failed",
+      lastManualVerifyAt: t0,
+    });
+    const recoveryClaim = await claimDomainVerificationHandler(
+      ctx,
+      { domainId: domId, mode: "manual", ownerClerkId: "clerk_alice" },
+      t0 + 30_000
+    );
+    expect(recoveryClaim.claimed).toBe(true);
+    await applyDomainVerificationResultHandler(
+      ctx,
+      {
+        domainId: domId,
+        mode: "manual",
+        lockId: recoveryClaim.lockId,
+        checkedSelector: kp.selector,
+        checkedPublicKey: kp.publicKeyBase64,
+        verified: false,
+        mxPassed: true,
+        dkimPassed: true,
+        hadTransientError: true,
+        checks: [],
+        errorSummary: "DNS timeout",
+        resendLockId: recoveryClaim.resendLockId,
+        checkedResendDomainId: "re_funnel_1",
+        resendOutcome: { kind: "ok", status: "verified", rawStatus: "verified", records: [] },
+      },
+      t0 + 30_500
+    );
+    expect((await ctx.db.get(domId)).resendLastVerifiedAt).toBe(t0 + 30_500);
+    const rvRows2 = ctx.tables
+      .get("activityLog")
+      .filter((r) => r.domainId === domId && r.action === ACTIVATION_MILESTONE_ACTIONS.resend_verified);
+    expect(rvRows2).toHaveLength(2);
+    expect(JSON.parse(rvRows2[1].details)).toEqual({
+      stage: "resend_verified",
+      fromFallback: true,
+      source: "manual_verify",
+    });
+
+    // 3d. completeOutboundSendHandler logs activation:milestone:test_email_sent once (skips deduplicated replay & suspended)
+    const mbWritable = await ctx.db.insert("mailboxes", {
+      domainId: domId,
+      name: "hello",
+      type: "personal",
+      createdAt: t0,
+    });
+    await ctx.db.insert("mailboxes", {
+      domainId: domId,
+      name: "sales",
+      type: "alias",
+      forwardTo: ["alice@example.org"],
+      createdAt: t0,
+    });
+
+    const testQ1 = await ctx.db.insert("outboundQueue", {
+      domainId: domId,
+      mailboxId: mbWritable,
+      userId: "usr_alice",
+      createdByClerkId: "clerk_alice",
+      idempotencyKey: "test:funnel-custom-1",
+      fromAddress: "hello@funnel.example.org",
+      to: ["alice@example.org"],
+      subject: "Test",
+      bodyText: "ok",
+      attachments: [],
+      status: "sending",
+      createdAt: t0 + 31_000,
+    });
+    await completeOutboundSendHandler(
+      ctx,
+      { queueId: testQ1, providerMessageId: "re_funnel_msg_1" },
+      t0 + 31_500
+    );
+    // Deduplicated replay with identical providerMessageId MUST NOT emit a 2nd milestone or re-patch domain
+    const testQReplay = await ctx.db.insert("outboundQueue", {
+      domainId: domId,
+      mailboxId: mbWritable,
+      userId: "usr_alice",
+      createdByClerkId: "clerk_alice",
+      idempotencyKey: "test:funnel-custom-replay",
+      fromAddress: "hello@funnel.example.org",
+      to: ["alice@example.org"],
+      subject: "Test",
+      bodyText: "ok",
+      attachments: [],
+      status: "sending",
+      createdAt: t0 + 32_000,
+    });
+    await completeOutboundSendHandler(
+      ctx,
+      { queueId: testQReplay, providerMessageId: "re_funnel_msg_1" },
+      t0 + 32_500
+    );
+    const testMilestoneRows = ctx.tables
+      .get("activityLog")
+      .filter((r) => r.domainId === domId && r.action === ACTIVATION_MILESTONE_ACTIONS.test_email_sent);
+    expect(testMilestoneRows).toHaveLength(1);
+    expect(JSON.parse(testMilestoneRows[0].details)).toEqual({
+      stage: "test_email_sent",
+      mode: "custom",
+    });
+    expect((await ctx.db.get(domId)).lastTestEmailSentAt).toBe(t0 + 31_500);
+
+    // 3e. recordActivationEventHandler rejects impossible (surface, event) pair & accepts new surfaces
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: domId, event: "cta_verify_dns", surface: "wizard_step_5" },
+        t0 + 35_000
+      )
+    ).toEqual({ recorded: false, reason: "invalid_event" });
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: domId, event: "cta_send_test_email", surface: "settings_resend_verified_banner" },
+        t0 + 35_000
+      )
+    ).toEqual({ recorded: true });
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: domId, event: "cta_create_mailbox", surface: "analytics_activation_funnel" },
+        t0 + 36_000
+      )
+    ).toEqual({ recorded: true });
+
+    // 4. getActivationFunnelHandler: auth/oracle defense, zero domains.by_owner scan, cap slicing, malformed JSON safety, zero PII
+    const unauthCtx = { ...ctx, auth: { getUserIdentity: async () => null } };
+    expect(await getActivationFunnelHandler(unauthCtx, { domainId: domId }, t0 + 40_000)).toBeNull();
+
+    const bobCtx = { ...ctx, auth: { getUserIdentity: async () => ({ subject: "clerk_bob" }) } };
+    ctx.readsByTable.clear();
+    for (const bad of ["", "x".repeat(129), "dom_nonexistent", domId]) {
+      expect(await getActivationFunnelHandler(bobCtx, { domainId: bad }, t0 + 40_000)).toBeNull();
+    }
+    expect(ctx.readsByTable.get("activityLog")).toBeUndefined();
+    expect(ctx.readsByTable.get("mailboxes")).toBeUndefined();
+
+    // Insert > MAX_ACTIVATION_EVENTS_PER_ACTION rows on one CTA bucket + malformed JSON row + unrelated audit rows
+    for (let i = 0; i < MAX_ACTIVATION_EVENTS_PER_ACTION + 4; i++) {
+      await ctx.db.insert("activityLog", {
+        domainId: domId,
+        action: "activation:wizard_step_5:cta_send_test_email",
+        details: i === 0 ? "{not-valid-json" : JSON.stringify({ testEmailMode: "custom", secretLeak: "nope" }),
+        userId: "usr_alice",
+        ipAddress: "203.0.113.10",
+        userAgent: "SecretUA/1.0",
+        createdAt: t0 + 40_000 + i,
+      });
+    }
+    for (let i = 0; i < 20; i++) {
+      await ctx.db.insert("activityLog", {
+        domainId: domId,
+        action: "dns:unrelated_audit",
+        details: "{}",
+        createdAt: t0 + 50_000 + i,
+      });
+    }
+
+    ctx.readsByTable.clear();
+    const funnel = await getActivationFunnelHandler(
+      ctx,
+      { domainId: domId, sinceDay: "2026-11-16" },
+      t0 + 60_000
+    );
+    expect(funnel).toBeTruthy();
+    // Zero domains.by_owner table scan!
+    expect(ctx.readsByTable.get("domains")).toBeUndefined();
+    expect(funnel.domainName).toBe("funnel.example.org");
+    expect(funnel.mailboxCount).toBe(2);
+    expect(funnel.writableMailboxCount).toBe(1); // excludes alias!
+    expect(funnel.stages.domainAdded.completed).toBe(true);
+    expect(funnel.stages.domainVerified.completed).toBe(true);
+    expect(funnel.stages.resendVerified.completed).toBe(true);
+    expect(funnel.stages.testEmailSent.customCompleted).toBe(true);
+    expect(funnel.stages.testEmailSent.mode).toBe("custom");
+    // Truncated bucket sliced to cap BEFORE counting!
+    expect(funnel.activity.truncated).toBe(true);
+    const sendCtaStat = funnel.activity.byEvent.find((e) => e.event === "cta_send_test_email");
+    expect(sendCtaStat.count).toBe(MAX_ACTIVATION_EVENTS_PER_ACTION + 1); // 25 capped wizard_step_5 + 1 settings_resend_verified_banner
+    expect(funnel.activity.recentEvents).toHaveLength(MAX_ACTIVATION_RECENT_EVENTS);
+    // Strict zero-PII projection: no raw details, userId, ipAddress, userAgent, ownerId, resendDomainId, or _id on events
+    const serializedFunnel = JSON.stringify(funnel);
+    expect(serializedFunnel).not.toContain("203.0.113.10");
+    expect(serializedFunnel).not.toContain("SecretUA");
+    expect(serializedFunnel).not.toContain("secretLeak");
+    expect(serializedFunnel).not.toContain("re_funnel_1");
+    expect(serializedFunnel).not.toContain("clerk_alice");
+    expect(serializedFunnel).not.toContain("usr_alice");
+    expect("details" in funnel.activity.recentEvents[0]).toBe(false);
+    expect("_id" in funnel.activity.recentEvents[0]).toBe(false);
+
+    // Suspended domain NEVER reports verified/completed stages even with historical milestones
+    await ctx.db.patch(domId, { status: "suspended" });
+    const suspendedFunnel = await getActivationFunnelHandler(ctx, { domainId: domId }, t0 + 60_000);
+    expect(suspendedFunnel.isSuspended).toBe(true);
+    expect(suspendedFunnel.stages.domainVerified.completed).toBe(false);
+    expect(suspendedFunnel.stages.resendVerified.completed).toBe(false);
+    expect(suspendedFunnel.stages.testEmailSent.completed).toBe(false);
+
+    // 5. Public POST /api/send rejects caller-supplied `test:` idempotencyKey prefix (case-insensitive),
+    //    while internal handleDomainsTestEmailPost passes allowReservedTestKeyPrefix: true
+    for (const spoofedKey of ["test:spoofed-1234", "TEST:spoofed-5678"]) {
+      const spoofReq = new Request("https://mail.hustlelaunch.com/api/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deliveryMode: "queued",
+          idempotencyKey: spoofedKey,
+          mailboxId: "mb_1",
+          to: ["victim@example.org"],
+          subject: "Hello",
+          text: "Hi",
+        }),
+      });
+      const spoofRes = await handleSendPost(spoofReq, {
+        getAuth: async () => ({
+          userId: "clerk_alice",
+          has: ({ feature }) => feature === "managed_outbound",
+          getToken: async () => "tok_1",
+        }),
+        getEnv: () => ({
+          NEXT_PUBLIC_CONVEX_URL: "https://unit.convex.cloud",
+          RESEND_API_KEY: "unit-test-relay-token",
+          SENT_RECEIPT_SECRET: "unit-test-hmac-secret-0123456789",
+          ALLOW_TEST_BILLING_SEND: "true",
+        }),
+      });
+      expect(spoofRes.status).toBe(400);
+      expect(await spoofRes.json()).toEqual({ error: "Invalid idempotencyKey" });
+    }
+
+    // Internal handleDomainsTestEmailPost still succeeds with `test:` key via allowReservedTestKeyPrefix
+    let capturedAllowFlag = false;
+    const testEmailReq = new Request("https://mail.hustlelaunch.com/api/domains/test-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domainId: "dom_1", mailboxId: "mb_1" }),
+    });
+    const testEmailRes = await handleDomainsTestEmailPost(testEmailReq, {
+      getAuth: async () => ({
+        userId: "clerk_alice",
+        has: ({ feature }) => feature === "managed_outbound",
+        getToken: async () => "tok_1",
+      }),
+      getEnv: () => ({
+        NEXT_PUBLIC_CONVEX_URL: "https://unit.convex.cloud",
+        RESEND_API_KEY: "unit-test-relay-token",
+        SENT_RECEIPT_SECRET: "unit-test-hmac-secret-0123456789",
+        ALLOW_TEST_BILLING_SEND: "true",
+      }),
+      getVerifiedUserEmail: async () => ({ ok: true, email: "alice@example.org" }),
+      claimTestEmail: async () => ({
+        domainId: "dom_1",
+        domainName: "funnel.example.org",
+        mailboxId: "mb_1",
+        mailboxAddress: "hello@funnel.example.org",
+        resendVerified: true,
+        dailyUsed: 1,
+        dailyLimit: 5,
+      }),
+      invokeSend: async (req, sendDeps) => {
+        capturedAllowFlag = sendDeps?.allowReservedTestKeyPrefix === true;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            queued: true,
+            queueId: "oq_1",
+            from: "hello@funnel.example.org",
+            replyTo: "hello@funnel.example.org",
+          }),
+          { status: 202, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
+    expect(testEmailRes.status).toBe(202);
+    expect(capturedAllowFlag).toBe(true);
   });
 });

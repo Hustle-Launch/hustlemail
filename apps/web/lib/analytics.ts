@@ -28,7 +28,111 @@ export const ALLOWED_ACTIVATION_SURFACES: ReadonlySet<ActivationEventSurface> =
     "dashboard_onboarding_checklist",
     "dashboard_readiness_nudge",
     "dashboard_domain_card",
+    "settings_resend_verified_banner",
+    "analytics_activation_funnel",
   ]);
+
+/**
+ * Valid `(surface, event)` CTA pairs mirroring `convex/lib/domains.ts#ACTIVATION_VALID_SURFACE_EVENTS`.
+ */
+export const ALLOWED_ACTIVATION_SURFACE_EVENTS: Readonly<
+  Record<ActivationEventSurface, readonly ActivationEventName[]>
+> = {
+  wizard_step_5: [
+    "cta_send_test_email",
+    "cta_resend_sync",
+    "cta_resend_verify",
+    "cta_create_mailbox",
+  ],
+  dashboard_onboarding_checklist: [
+    "cta_create_mailbox",
+    "cta_verify_dns",
+    "cta_send_test_email",
+  ],
+  dashboard_readiness_nudge: [
+    "cta_resend_sync",
+    "cta_resend_verify",
+    "cta_create_mailbox",
+    "cta_send_test_email",
+  ],
+  dashboard_domain_card: [
+    "cta_resend_sync",
+    "cta_resend_verify",
+    "cta_send_test_email",
+  ],
+  settings_resend_verified_banner: [
+    "cta_send_test_email",
+    "cta_create_mailbox",
+  ],
+  analytics_activation_funnel: [
+    "cta_send_test_email",
+    "cta_create_mailbox",
+  ],
+};
+
+const ALLOWED_ACTIVATION_PAIR_SET = new Set<string>(
+  Object.entries(ALLOWED_ACTIVATION_SURFACE_EVENTS).flatMap(([surface, events]) =>
+    events.map((event) => `${surface}:${event}`)
+  )
+);
+
+export function isAllowedActivationSurfaceEvent(
+  surface: string,
+  event: string
+): boolean {
+  return ALLOWED_ACTIVATION_PAIR_SET.has(`${surface}:${event}`);
+}
+
+export function formatActivationEventLabel(event: string): string {
+  switch (event) {
+    case "cta_send_test_email":
+      return "Send test email CTA";
+    case "cta_resend_sync":
+      return "Sync with Resend CTA";
+    case "cta_resend_verify":
+      return "Verify Resend DNS CTA";
+    case "cta_verify_dns":
+      return "Verify core DNS CTA";
+    case "cta_create_mailbox":
+      return "Create mailbox CTA";
+    default:
+      return "Activation CTA";
+  }
+}
+
+export function formatActivationSurfaceLabel(surface: string | null): string {
+  switch (surface) {
+    case "wizard_step_5":
+      return "Setup Wizard Step 5";
+    case "dashboard_onboarding_checklist":
+      return "Onboarding Checklist";
+    case "dashboard_readiness_nudge":
+      return "Sending Readiness Nudge";
+    case "dashboard_domain_card":
+      return "Dashboard Domain Card";
+    case "settings_resend_verified_banner":
+      return "Settings Resend Verified Banner";
+    case "analytics_activation_funnel":
+      return "Analytics Activation Funnel";
+    default:
+      return "Lifecycle Milestone";
+  }
+}
+
+export function formatActivationMilestoneLabel(stage: string): string {
+  switch (stage) {
+    case "domain_added":
+      return "Domain added";
+    case "domain_verified":
+      return "Core DNS & DKIM verified";
+    case "resend_verified":
+      return "Resend custom sending verified";
+    case "test_email_sent":
+      return "Confirmed test email sent";
+    default:
+      return "Activation milestone";
+  }
+}
 
 export interface ActivationEventPayload {
   domainId: string;
@@ -63,6 +167,9 @@ export function isValidActivationEventPayload(
   ) {
     return false;
   }
+  if (!isAllowedActivationSurfaceEvent(payload.surface, payload.event)) {
+    return false;
+  }
   return true;
 }
 
@@ -93,7 +200,8 @@ export function emitClientAnalyticsEvent(params: {
 }): boolean {
   if (
     !ALLOWED_ACTIVATION_EVENTS.has(params.event) ||
-    !ALLOWED_ACTIVATION_SURFACES.has(params.surface)
+    !ALLOWED_ACTIVATION_SURFACES.has(params.surface) ||
+    !isAllowedActivationSurfaceEvent(params.surface, params.event)
   ) {
     return false;
   }

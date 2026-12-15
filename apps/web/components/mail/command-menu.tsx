@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/command";
 import { useCommandMenu } from "@/hooks/use-command-menu";
 import { scrubLocalDraftBackups } from "@/lib/draft-autosave";
+import { clearResendTransitionState } from "@/lib/resend-transition";
 import { buildMailRouteHref } from "@/lib/mail";
 
 function CommandMenuDialog({ onSignOut }: { onSignOut: () => void }) {
@@ -282,6 +283,7 @@ function ClerkCommandMenu() {
     <CommandMenuDialog
       onSignOut={() => {
         scrubLocalDraftBackups();
+        clearResendTransitionState();
         void signOut({ redirectUrl: "/" });
       }}
     />
