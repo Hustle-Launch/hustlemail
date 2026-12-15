@@ -1754,6 +1754,39 @@ export async function completeOutboundSendHandler(
     });
     sentMessageId = inserted.messageId;
     deduplicated = inserted.deduplicated;
+
+    // Stamp confirmed owner test-email readiness strictly after provider 2xx completion.
+    // Uses the exact dispatched `item.fromAddress` so fallback vs custom-domain mode is ground truth,
+    // and guards against out-of-order retrying fallback jobs overwriting a newer or custom-domain stamp.
+    const isOwnerTestEmail =
+      typeof item.idempotencyKey === "string" &&
+      item.idempotencyKey.startsWith("test:") &&
+      item.createdByClerkId === domain.ownerId;
+    if (isOwnerTestEmail) {
+      const trimmedFrom = (item.fromAddress ?? "").trim();
+      const parsedFrom = parseStrictOutboundFromEmail(trimmedFrom);
+      const expectedMailboxEmail = `${mailbox.name.trim().toLowerCase()}@${domain.name.trim().toLowerCase()}`;
+      const nextMode: "custom" | "fallback" =
+        parsedFrom === expectedMailboxEmail &&
+        trimmedFrom.toLowerCase() === expectedMailboxEmail
+          ? "custom"
+          : "fallback";
+      const prevSentAt = domain.lastTestEmailSentAt ?? 0;
+      const isUpgradeToCustom =
+        domain.lastTestEmailMode !== "custom" && nextMode === "custom";
+      const isOlderThanRecorded =
+        !isUpgradeToCustom && prevSentAt > 0 && item.createdAt < prevSentAt;
+      const wouldDowngradeCustom =
+        domain.lastTestEmailMode === "custom" &&
+        nextMode === "fallback" &&
+        isDomainResendVerified(domain);
+      if (!isOlderThanRecorded && !wouldDowngradeCustom) {
+        await ctx.db.patch(domain._id, {
+          lastTestEmailSentAt: nowMs,
+          lastTestEmailMode: nextMode,
+        });
+      }
+    }
   }
 
   const prevStatus = item.status;

@@ -56,6 +56,8 @@ export interface SafeDomainRecord {
   resendNextCheckAt?: number;
   resendLastSyncAttemptAt?: number;
   resendLastError?: string;
+  lastTestEmailSentAt?: number;
+  lastTestEmailMode?: "custom" | "fallback";
   config: {
     spamThreshold: number;
     largeFileStrategy: "store" | "bounce" | "byo";
@@ -91,6 +93,8 @@ export type MemberSafeDomainRecord = Omit<
   | "resendNextCheckAt"
   | "resendLastSyncAttemptAt"
   | "resendLastError"
+  | "lastTestEmailSentAt"
+  | "lastTestEmailMode"
 > & {
   resendVerified?: boolean;
 };
@@ -405,6 +409,7 @@ export interface RecordSentMessageResult {
 
 export interface DashboardDomainItem extends SafeDomainRecord {
   mailboxCount: number;
+  writableMailboxCount?: number;
   messagesThisWeek: number;
 }
 
@@ -588,6 +593,30 @@ export interface ClaimDomainTestEmailResponse {
   dailyLimit: number;
 }
 
+export type ActivationEventName =
+  | "cta_send_test_email"
+  | "cta_resend_sync"
+  | "cta_resend_verify"
+  | "cta_verify_dns"
+  | "cta_create_mailbox";
+
+export type ActivationEventSurface =
+  | "wizard_step_5"
+  | "dashboard_onboarding_checklist"
+  | "dashboard_readiness_nudge"
+  | "dashboard_domain_card";
+
+export interface RecordActivationEventResult {
+  recorded: boolean;
+  reason?:
+    | "unauthenticated"
+    | "invalid_event"
+    | "not_found"
+    | "not_eligible"
+    | "deduplicated"
+    | "rate_limited";
+}
+
 export interface PrepareDkimRotationResponse {
   selector: string;
   host: string;
@@ -671,6 +700,16 @@ export const domainsClaimTestEmailRef = makeFunctionReference<
   },
   ClaimDomainTestEmailResponse
 >("domains:claimTestEmail");
+
+export const domainsRecordActivationEventRef = makeFunctionReference<
+  "mutation",
+  {
+    domainId: string;
+    event: ActivationEventName;
+    surface: ActivationEventSurface;
+  },
+  RecordActivationEventResult
+>("domains:recordActivationEvent");
 
 export const domainActionsVerifyRef = makeFunctionReference<
   "action",

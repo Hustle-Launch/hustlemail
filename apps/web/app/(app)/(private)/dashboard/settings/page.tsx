@@ -440,8 +440,14 @@ function DomainSettingsForm({
 
 function DomainSettingsLiveSection({
   requestedDomainId,
+  isPro,
+  hasManagedOutbound,
+  isProLoading,
 }: {
   requestedDomainId: string | null;
+  isPro: boolean;
+  hasManagedOutbound: boolean;
+  isProLoading: boolean;
 }) {
   const router = useRouter();
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
@@ -478,9 +484,28 @@ function DomainSettingsLiveSection({
   const [isFormBusy, setIsFormBusy] = useState(false);
   const [isDnsBusy, setIsDnsBusy] = useState(false);
   const [isTestEmailBusy, setIsTestEmailBusy] = useState(false);
+  const handledHashScrollKeyRef = useRef<string | null>(null);
+  const suppressHashScrollRef = useRef(false);
+  const selfNavigatedDomainIdRef = useRef<string | null>(null);
+
+  // Re-arm hash scroll on external `?domainId=` navigation while keeping self-triggered
+  // domain selector switches and invalid-domain fallback redirects suppressed.
+  useEffect(() => {
+    if (
+      selfNavigatedDomainIdRef.current !== null &&
+      requestedDomainId === selfNavigatedDomainIdRef.current
+    ) {
+      selfNavigatedDomainIdRef.current = null;
+      return;
+    }
+    suppressHashScrollRef.current = false;
+  }, [requestedDomainId]);
 
   useEffect(() => {
     if (!domains || !wasInvalidRequest) return;
+    // Cancel any initial hash jump so fallbackNotice stays visible and we never scroll onto the wrong domain
+    suppressHashScrollRef.current = true;
+    selfNavigatedDomainIdRef.current = selectedDomainId;
     if (selectedDomainId) {
       setFallbackNotice(
         "The requested domain was not found under your account. Showing your available domain instead."
@@ -494,7 +519,46 @@ function DomainSettingsLiveSection({
     }
   }, [domains, wasInvalidRequest, selectedDomainId, router]);
 
+  // Post-hydration hash scroll + WCAG focus management for allowlisted anchors.
+  // Waits for dnsRecords, mailboxes, and Pro entitlement on `#send-test-email` to prevent
+  // layout shift from DomainDnsPanel expanding above the card.
+  useEffect(() => {
+    if (suppressHashScrollRef.current) return;
+    if (!selectedDomain || wasInvalidRequest || fallbackNotice) return;
+    if (typeof window === "undefined") return;
+
+    const rawHash = window.location.hash.replace(/^#/, "");
+    if (rawHash !== "send-test-email" && rawHash !== "dns-dkim") {
+      return;
+    }
+
+    const scrollKey = `${selectedDomain._id}:${rawHash}`;
+    if (handledHashScrollKeyRef.current === scrollKey) return;
+
+    if (
+      rawHash === "send-test-email" &&
+      (dnsRecords === undefined || mailboxes === undefined || isProLoading)
+    ) {
+      return;
+    }
+
+    const target = document.getElementById(rawHash);
+    if (!target) return;
+
+    handledHashScrollKeyRef.current = scrollKey;
+    const prefersReducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "start",
+    });
+    target.focus({ preventScroll: true });
+  }, [selectedDomain, wasInvalidRequest, fallbackNotice, dnsRecords, mailboxes, isProLoading]);
+
   const handleSelectDomain = (nextDomainId: string) => {
+    suppressHashScrollRef.current = true;
+    selfNavigatedDomainIdRef.current = nextDomainId;
     setFallbackNotice(null);
     router.replace(
       `/dashboard/settings?domainId=${encodeURIComponent(nextDomainId)}`,
@@ -564,67 +628,62 @@ function DomainSettingsLiveSection({
         </div>
       )}
 
-      <ProEntitlementBridge>
-        {({ isPro, hasManagedOutbound, isProLoading }) => (
-          <>
-            {/* Card 1: DNS & DKIM Verification */}
-            <section
-              id="dns-dkim"
-              aria-labelledby="domain-dns-dkim-heading"
-              className="scroll-mt-20 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
+      {/* Card 1: DNS & DKIM Verification */}
+      <section
+        id="dns-dkim"
+        tabIndex={-1}
+        aria-labelledby="domain-dns-dkim-heading"
+        className="scroll-mt-20 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+            <Terminal className="h-5 w-5 text-indigo-400" aria-hidden="true" />
+          </div>
+          <div>
+            <h2
+              id="domain-dns-dkim-heading"
+              className="text-lg font-medium text-white"
             >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
-                  <Terminal className="h-5 w-5 text-indigo-400" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2
-                    id="domain-dns-dkim-heading"
-                    className="text-lg font-medium text-white"
-                  >
-                    DNS &amp; DKIM Verification
-                  </h2>
-                  <p className="text-sm text-zinc-400">
-                    Exact Resend custom-sending records, per-domain 2048-bit RSA DKIM,
-                    MX, SPF, and DMARC records, live verification status, and key
-                    rotation
-                  </p>
-                </div>
-              </div>
+              DNS &amp; DKIM Verification
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Exact Resend custom-sending records, per-domain 2048-bit RSA DKIM,
+              MX, SPF, and DMARC records, live verification status, and key
+              rotation
+            </p>
+          </div>
+        </div>
 
-              {dnsRecords === undefined ? (
-                <div
-                  aria-busy="true"
-                  className="h-48 rounded-lg bg-zinc-800/50 animate-pulse"
-                />
-              ) : (
-                <DomainDnsPanel
-                  key={selectedDomain._id}
-                  domain={selectedDomain}
-                  dnsRecords={dnsRecords}
-                  view="full"
-                  showDkimRotation
-                  isPro={isPro}
-                  isProLoading={isProLoading}
-                  onStatusAnnounce={setStatusAnnouncement}
-                  onBusyChange={setIsDnsBusy}
-                />
-              )}
-            </section>
-
-            {/* Card 2: In-App Send Test Email */}
-            <DomainTestEmailCard
-              key={selectedDomain._id}
-              domain={selectedDomain}
-              mailboxes={mailboxes}
-              hasManagedOutbound={hasManagedOutbound}
-              isProLoading={isProLoading}
-              onStatusAnnounce={setStatusAnnouncement}
-              onBusyChange={setIsTestEmailBusy}
-            />
-          </>
+        {dnsRecords === undefined ? (
+          <div
+            aria-busy="true"
+            className="h-48 rounded-lg bg-zinc-800/50 animate-pulse"
+          />
+        ) : (
+          <DomainDnsPanel
+            key={selectedDomain._id}
+            domain={selectedDomain}
+            dnsRecords={dnsRecords}
+            view="full"
+            showDkimRotation
+            isPro={isPro}
+            isProLoading={isProLoading}
+            onStatusAnnounce={setStatusAnnouncement}
+            onBusyChange={setIsDnsBusy}
+          />
         )}
-      </ProEntitlementBridge>
+      </section>
+
+      {/* Card 2: In-App Send Test Email */}
+      <DomainTestEmailCard
+        key={selectedDomain._id}
+        domain={selectedDomain}
+        mailboxes={mailboxes}
+        hasManagedOutbound={hasManagedOutbound}
+        isProLoading={isProLoading}
+        onStatusAnnounce={setStatusAnnouncement}
+        onBusyChange={setIsTestEmailBusy}
+      />
 
       {/* Card 2: Domain Email Settings */}
       <section
@@ -766,7 +825,16 @@ function DomainSettingsLiveShell() {
       fallbackMessage="We could not load your domain settings right now. Please try again."
       testId="settings-error-state"
     >
-      <DomainSettingsLiveSection requestedDomainId={rawDomainId} />
+      <ProEntitlementBridge>
+        {({ isPro, hasManagedOutbound, isProLoading }) => (
+          <DomainSettingsLiveSection
+            requestedDomainId={rawDomainId}
+            isPro={isPro}
+            hasManagedOutbound={hasManagedOutbound}
+            isProLoading={isProLoading}
+          />
+        )}
+      </ProEntitlementBridge>
     </DashboardErrorBoundary>
   );
 }

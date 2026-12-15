@@ -187,7 +187,9 @@ import {
   resolveInboundTargetsHandler,
 } from "../convex/lib/inbound";
 import {
+  ACTIVITY_LOG_TTL_MS,
   backfillStatsStep,
+  pruneOldActivityLogBatch,
   pruneOldDeliveryEventsBatch,
   pruneStaleDraftsAndQueueBatch,
   purgeDomainDataBatch,
@@ -202,6 +204,9 @@ import {
   resolveClerkIssuerDomain,
 } from "../convex/lib/auth_config";
 import {
+  ACTIVATION_EVENT_DEDUP_MS,
+  MAX_ACTIVATION_EVENTS_PER_OWNER_DAY,
+  MAX_ACTIVATION_EVENTS_PER_OWNER_HOUR,
   MAX_DAILY_TEST_EMAILS_PER_OWNER,
   TEST_EMAIL_COOLDOWN_MS,
   applyDomainVerificationResultHandler,
@@ -226,6 +231,7 @@ import {
   markDomainVerifiedHandler,
   markKeyGenerationFailedHandler,
   promoteStagedDkimKeyHandler,
+  recordActivationEventHandler,
   recoverStaleVerifyingDomainHandler,
   releaseResendLockHandler,
   releaseVerificationLockHandler,
@@ -10447,5 +10453,357 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     );
     expect(claimNextDay.dailyUsed).toBe(1);
     expect(claimNextDay.dailyLimit).toBe(MAX_DAILY_TEST_EMAILS_PER_OWNER);
+    // claimDomainTestEmailHandler MUST NOT prematurely stamp lastTestEmailSentAt before delivery
+    expect((await ctx.db.get("dom_1")).lastTestEmailSentAt).toBeUndefined();
+    expect((await ctx.db.get("dom_1")).lastTestEmailMode).toBeUndefined();
+  });
+
+  test("Activation telemetry (recordActivationEventHandler), writableMailboxCount, post-delivery test-email stamping, MemberSafeDomain stripping, and 90-day activityLog pruning", async () => {
+    const t0 = Date.UTC(2026, 11, 15, 10, 0, 0);
+    const kp = generateDkimKeyPair(t0);
+    const baseDomain = {
+      _id: "dom_act_1",
+      name: "launch.example.org",
+      ownerId: "clerk_alice",
+      status: "active",
+      dkimSelector: kp.selector,
+      dkimPublicKey: kp.publicKeyBase64,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      resendDomainId: "re_act_1",
+      resendStatus: "pending",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=none",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10_000_000 },
+      createdAt: t0 - 10_000,
+    };
+
+    const ctx = createFakeCtx(
+      {
+        users: [
+          {
+            _id: "usr_alice",
+            clerkId: "clerk_alice",
+            email: "alice@example.org",
+            name: "Alice",
+            createdAt: t0 - 20_000,
+          },
+          {
+            _id: "usr_bob",
+            clerkId: "clerk_bob",
+            email: "bob@example.org",
+            name: "Bob",
+            createdAt: t0 - 20_000,
+          },
+        ],
+        domains: [
+          baseDomain,
+          { ...baseDomain, _id: "dom_alias_only", name: "aliases.example.org" },
+          { ...baseDomain, _id: "dom_empty", name: "empty.example.org" },
+          { ...baseDomain, _id: "dom_suspended", name: "suspended.example.org", status: "suspended" },
+          { ...baseDomain, _id: "dom_bob", name: "bob.example.org", ownerId: "clerk_bob" },
+        ],
+        mailboxes: [
+          { _id: "mb_shared", domainId: "dom_act_1", name: "support", type: "shared", createdAt: t0 },
+          { _id: "mb_personal", domainId: "dom_act_1", name: "alice", type: "personal", createdAt: t0 },
+          { _id: "mb_alias_1", domainId: "dom_act_1", name: "sales", type: "alias", createdAt: t0 },
+          { _id: "mb_alias_only_1", domainId: "dom_alias_only", name: "info", type: "alias", createdAt: t0 },
+          { _id: "mb_alias_only_2", domainId: "dom_alias_only", name: "hello", type: "alias", createdAt: t0 },
+        ],
+        mailboxAccess: [
+          { _id: "acc_bob", userId: "usr_bob", mailboxId: "mb_shared", role: "member", createdAt: t0 },
+        ],
+        mailboxCounters: [],
+        domainDailyStats: [],
+        mailboxDailyStats: [],
+        messages: [],
+        outboundQueue: [],
+        storedAttachments: [],
+        activityLog: [],
+        activationEventRateLimits: [],
+      },
+      { subject: "clerk_alice", email: "alice@example.org", emailVerified: true }
+    );
+
+    // 1. enrichOwnedDomains returns exact writableMailboxCount across 0, alias-only, and mixed domains with 0 extra reads
+    const listed = await listDomainsByOwnerHandler(ctx, {});
+    const byId = new Map(listed.map((d) => [d._id, d]));
+    expect(byId.get("dom_act_1").mailboxCount).toBe(3);
+    expect(byId.get("dom_act_1").writableMailboxCount).toBe(2);
+    expect(byId.get("dom_alias_only").mailboxCount).toBe(2);
+    expect(byId.get("dom_alias_only").writableMailboxCount).toBe(0);
+    expect(byId.get("dom_empty").mailboxCount).toBe(0);
+    expect(byId.get("dom_empty").writableMailboxCount).toBe(0);
+
+    // 2. completeOutboundSendHandler stamps lastTestEmailSentAt & lastTestEmailMode strictly after confirmed provider 2xx
+    // 2a. Non-test normal Compose send NEVER stamps domain test-email fields
+    const normalQ = await ctx.db.insert("outboundQueue", {
+      domainId: "dom_act_1",
+      mailboxId: "mb_shared",
+      userId: "usr_alice",
+      createdByClerkId: "clerk_alice",
+      idempotencyKey: "compose:normal-1",
+      fromAddress: "HustleMail <noreply@mail.hustlelaunch.com>",
+      to: ["alice@example.org"],
+      subject: "Hello",
+      bodyText: "hi",
+      attachments: [],
+      status: "sending",
+      createdAt: t0,
+    });
+    await completeOutboundSendHandler(ctx, { queueId: normalQ, providerMessageId: "re_msg_normal" }, t0 + 100);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailSentAt).toBeUndefined();
+
+    // 2b. Non-owner member send with test: prefix NEVER stamps owner's domain
+    const memberQ = await ctx.db.insert("outboundQueue", {
+      domainId: "dom_act_1",
+      mailboxId: "mb_shared",
+      userId: "usr_bob",
+      createdByClerkId: "clerk_bob",
+      idempotencyKey: "test:spoofed-member",
+      fromAddress: "HustleMail <noreply@mail.hustlelaunch.com>",
+      to: ["bob@example.org"],
+      subject: "Test",
+      bodyText: "hi",
+      attachments: [],
+      status: "sending",
+      createdAt: t0 + 200,
+    });
+    await completeOutboundSendHandler(ctx, { queueId: memberQ, providerMessageId: "re_msg_member" }, t0 + 300);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailSentAt).toBeUndefined();
+
+    // 2c. Confirmed owner fallback test email stamps "fallback"
+    const fallbackTestQ = await ctx.db.insert("outboundQueue", {
+      domainId: "dom_act_1",
+      mailboxId: "mb_shared",
+      userId: "usr_alice",
+      createdByClerkId: "clerk_alice",
+      idempotencyKey: "test:fallback-1",
+      fromAddress: "HustleMail <noreply@mail.hustlelaunch.com>",
+      to: ["alice@example.org"],
+      subject: "HustleMail test email for launch.example.org",
+      bodyText: "ok",
+      attachments: [],
+      status: "sending",
+      createdAt: t0 + 1_000,
+    });
+    await completeOutboundSendHandler(ctx, { queueId: fallbackTestQ, providerMessageId: "re_msg_fb1" }, t0 + 1_500);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailSentAt).toBe(t0 + 1_500);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailMode).toBe("fallback");
+
+    // 2d. After Resend verifies, confirmed custom-domain test email transitions "fallback" -> "custom"
+    await ctx.db.patch("dom_act_1", { resendStatus: "verified" });
+    const customTestQ = await ctx.db.insert("outboundQueue", {
+      domainId: "dom_act_1",
+      mailboxId: "mb_shared",
+      userId: "usr_alice",
+      createdByClerkId: "clerk_alice",
+      idempotencyKey: "test:custom-1",
+      fromAddress: "support@launch.example.org",
+      to: ["alice@example.org"],
+      subject: "HustleMail test email for launch.example.org",
+      bodyText: "ok",
+      attachments: [],
+      status: "sending",
+      createdAt: t0 + 5_000,
+    });
+    await completeOutboundSendHandler(ctx, { queueId: customTestQ, providerMessageId: "re_msg_c1" }, t0 + 5_500);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailSentAt).toBe(t0 + 5_500);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailMode).toBe("custom");
+
+    // 2e. Out-of-order delayed retrying fallback job MUST NOT downgrade "custom" -> "fallback"
+    const staleRetryFallbackQ = await ctx.db.insert("outboundQueue", {
+      domainId: "dom_act_1",
+      mailboxId: "mb_shared",
+      userId: "usr_alice",
+      createdByClerkId: "clerk_alice",
+      idempotencyKey: "test:old-fallback-retry",
+      fromAddress: "HustleMail <noreply@mail.hustlelaunch.com>",
+      to: ["alice@example.org"],
+      subject: "HustleMail test email for launch.example.org",
+      bodyText: "ok",
+      attachments: [],
+      status: "sending",
+      createdAt: t0 + 2_000, // older than t0 + 5_500
+    });
+    await completeOutboundSendHandler(ctx, { queueId: staleRetryFallbackQ, providerMessageId: "re_msg_stale" }, t0 + 9_000);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailSentAt).toBe(t0 + 5_500);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailMode).toBe("custom");
+
+    // 2f. Upgrading "fallback" -> "custom" succeeds even if the custom job was enqueued slightly before a retrying fallback job finished
+    await ctx.db.patch("dom_act_1", {
+      lastTestEmailSentAt: t0 + 62_000,
+      lastTestEmailMode: "fallback",
+    });
+    const upgradeCustomQ = await ctx.db.insert("outboundQueue", {
+      domainId: "dom_act_1",
+      mailboxId: "mb_shared",
+      userId: "usr_alice",
+      createdByClerkId: "clerk_alice",
+      idempotencyKey: "test:custom-upgrade",
+      fromAddress: "support@launch.example.org",
+      to: ["alice@example.org"],
+      subject: "HustleMail test email for launch.example.org",
+      bodyText: "ok",
+      attachments: [],
+      status: "sending",
+      createdAt: t0 + 61_500, // enqueued 500ms before retrying fallback completed at t0 + 62_000
+    });
+    await completeOutboundSendHandler(ctx, { queueId: upgradeCustomQ, providerMessageId: "re_msg_upgrade" }, t0 + 62_500);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailSentAt).toBe(t0 + 62_500);
+    expect((await ctx.db.get("dom_act_1")).lastTestEmailMode).toBe("custom");
+    await ctx.db.patch("dom_act_1", { lastTestEmailSentAt: t0 + 5_500, lastTestEmailMode: "custom" });
+
+    // 3. toSafeDomain preserves test-email fields while toMemberSafeDomain (listMailboxesHandler) strips them
+    const safeDom = toSafeDomain(await ctx.db.get("dom_act_1"));
+    expect(safeDom.lastTestEmailSentAt).toBe(t0 + 5_500);
+    expect(safeDom.lastTestEmailMode).toBe("custom");
+
+    const bobCtx = { ...ctx, auth: { getUserIdentity: async () => ({ subject: "clerk_bob" }) } };
+    const bobMailboxes = await listMailboxesHandler(bobCtx, {});
+    const bobShared = bobMailboxes.find((m) => m._id === "mb_shared");
+    expect(bobShared).toBeTruthy();
+    expect("lastTestEmailSentAt" in bobShared.domain).toBe(false);
+    expect("lastTestEmailMode" in bobShared.domain).toBe(false);
+
+    // 4. recordActivationEventHandler: auth, allowlist, ownership, suspended, zero-PII, O(1) dedup, per-owner caps
+    const unauthCtx = { ...ctx, auth: { getUserIdentity: async () => null } };
+    expect(
+      await recordActivationEventHandler(
+        unauthCtx,
+        { domainId: "dom_act_1", event: "cta_send_test_email", surface: "wizard_step_5" },
+        t0
+      )
+    ).toEqual({ recorded: false, reason: "unauthenticated" });
+
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: "dom_act_1", event: "cta_invalid", surface: "wizard_step_5" },
+        t0
+      )
+    ).toEqual({ recorded: false, reason: "invalid_event" });
+
+    // Uniform not_found for malformed, >128 char, missing, and foreign domain IDs (zero existence oracle)
+    for (const badId of ["", "x".repeat(129), "dom_missing", "dom_bob"]) {
+      expect(
+        await recordActivationEventHandler(
+          ctx,
+          { domainId: badId, event: "cta_send_test_email", surface: "wizard_step_5" },
+          t0
+        )
+      ).toEqual({ recorded: false, reason: "not_found" });
+    }
+
+    // Suspended domain -> not_eligible
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: "dom_suspended", event: "cta_send_test_email", surface: "wizard_step_5" },
+        t0
+      )
+    ).toEqual({ recorded: false, reason: "not_eligible" });
+
+    // Insert 35 unrelated activityLog rows on dom_act_1 to verify O(1) by_domain_action dedup is immune to mixed rows
+    for (let i = 0; i < 35; i++) {
+      await ctx.db.insert("activityLog", {
+        domainId: "dom_act_1",
+        action: "dns:recheck",
+        details: "{}",
+        createdAt: t0 + i,
+      });
+    }
+
+    const rec1 = await recordActivationEventHandler(
+      ctx,
+      { domainId: "dom_act_1", event: "cta_send_test_email", surface: "wizard_step_5" },
+      t0 + 10_000
+    );
+    expect(rec1).toEqual({ recorded: true });
+
+    const logged = ctx.tables
+      .get("activityLog")
+      .filter((r) => r.action === "activation:wizard_step_5:cta_send_test_email");
+    expect(logged).toHaveLength(1);
+    expect(logged[0].userId).toBeUndefined();
+    expect(logged[0].details).not.toContain("launch.example.org");
+    expect(logged[0].details).not.toContain("alice@example.org");
+    expect(logged[0].details).not.toContain("clerk_alice");
+    expect(JSON.parse(logged[0].details)).toEqual({
+      surface: "wizard_step_5",
+      event: "cta_send_test_email",
+      sendReady: true,
+      resendStatus: "verified",
+      resendVerified: true,
+      hasTestEmail: true,
+      testEmailMode: "custom",
+    });
+
+    // Identical (surface, event) within 10s deduplicates even after 35 unrelated audit rows
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: "dom_act_1", event: "cta_send_test_email", surface: "wizard_step_5" },
+        t0 + 10_000 + ACTIVATION_EVENT_DEDUP_MS - 1
+      )
+    ).toEqual({ recorded: false, reason: "deduplicated" });
+
+    // Distinct (surface, event) within 10s IS recorded
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: "dom_act_1", event: "cta_resend_verify", surface: "dashboard_readiness_nudge" },
+        t0 + 10_000 + 2_000
+      )
+    ).toEqual({ recorded: true });
+
+    // Per-owner hourly cap (60/hr) blocks even when targeting another owned domain
+    const actLimitRow = ctx.tables.get("activationEventRateLimits")[0];
+    await ctx.db.patch(actLimitRow._id, {
+      hourlyCount: MAX_ACTIVATION_EVENTS_PER_OWNER_HOUR,
+    });
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: "dom_empty", event: "cta_verify_dns", surface: "dashboard_onboarding_checklist" },
+        t0 + 30_000
+      )
+    ).toEqual({ recorded: false, reason: "rate_limited" });
+
+    // Next UTC hour resets hourlyCount, but daily cap (200/day) still enforces across domains
+    await ctx.db.patch(actLimitRow._id, {
+      hourlyCount: 1,
+      dailyCount: MAX_ACTIVATION_EVENTS_PER_OWNER_DAY,
+    });
+    expect(
+      await recordActivationEventHandler(
+        ctx,
+        { domainId: "dom_empty", event: "cta_verify_dns", surface: "dashboard_onboarding_checklist" },
+        t0 + 3_700_000
+      )
+    ).toEqual({ recorded: false, reason: "rate_limited" });
+
+    // 5. pruneOldActivityLogBatch removes >90d rows via by_created_at while preserving fresh rows
+    const oldLogId = await ctx.db.insert("activityLog", {
+      domainId: "dom_empty",
+      action: "activation:wizard_step_5:cta_send_test_email",
+      details: "{}",
+      createdAt: t0 - ACTIVITY_LOG_TTL_MS - 1_000,
+    });
+    const freshLogId = await ctx.db.insert("activityLog", {
+      domainId: "dom_empty",
+      action: "activation:wizard_step_5:cta_send_test_email",
+      details: "{}",
+      createdAt: t0,
+    });
+    const pruneRes = await pruneOldActivityLogBatch(
+      ctx,
+      { depth: 0 },
+      "internal.cleanup.pruneOldActivityLog",
+      t0 + 10_000
+    );
+    expect(pruneRes).toEqual({ done: true, deleted: 1 });
+    expect(await ctx.db.get(oldLogId)).toBeNull();
+    expect(await ctx.db.get(freshLogId)).toBeTruthy();
   });
 });

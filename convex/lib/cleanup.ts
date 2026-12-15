@@ -1115,6 +1115,44 @@ export async function pruneStaleDraftsAndQueueBatch(
 }
 
 
+export const ACTIVITY_LOG_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * Bounded hourly cleanup pruning `activityLog` rows older than 90 days via `by_created_at`.
+ * Self-schedules up to `MAX_CRON_CHAIN_DEPTH` to avoid runaway write spikes.
+ */
+export async function pruneOldActivityLogBatch(
+  ctx: MutationCtx,
+  args: { depth?: number },
+  nextRef: FunctionReference<"mutation", "internal", { depth?: number }>,
+  nowMs: number = Date.now()
+): Promise<{ done: boolean; deleted: number }> {
+  const depth = Math.max(0, Math.floor(args.depth ?? 0));
+  const cutoff = nowMs - ACTIVITY_LOG_TTL_MS;
+
+  const staleLogs = await ctx.db
+    .query("activityLog")
+    .withIndex("by_created_at", (q) => q.lt("createdAt", cutoff))
+    .order("asc")
+    .take(DELETE_BATCH_SIZE);
+
+  if (staleLogs.length === 0) {
+    return { done: true, deleted: 0 };
+  }
+
+  for (const row of staleLogs) {
+    await ctx.db.delete(row._id);
+  }
+
+  const hasMore = staleLogs.length === DELETE_BATCH_SIZE;
+  if (hasMore && depth + 1 < MAX_CRON_CHAIN_DEPTH) {
+    await ctx.scheduler.runAfter(0, nextRef, { depth: depth + 1 });
+    return { done: false, deleted: staleLogs.length };
+  }
+
+  return { done: !hasMore, deleted: staleLogs.length };
+}
+
 /**
  * Bounded batch cleanup for a deleted custom label:
  * - Guards against accidental invocation on a still-live label.

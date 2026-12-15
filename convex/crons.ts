@@ -47,4 +47,11 @@ crons.hourly(
   { depth: 0 }
 );
 
+crons.hourly(
+  "prune old activity logs",
+  { minuteUTC: 50 },
+  internal.cleanup.pruneOldActivityLog,
+  { depth: 0 }
+);
+
 export default crons;

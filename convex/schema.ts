@@ -110,6 +110,11 @@ export default defineSchema({
     resendVerifyLeaseUntil: v.optional(v.number()),
     resendLastSyncAttemptAt: v.optional(v.number()),
     resendLastError: v.optional(v.string()),
+    // Confirmed in-app test-email delivery tracking (stamped strictly after provider 2xx)
+    lastTestEmailSentAt: v.optional(v.number()),
+    lastTestEmailMode: v.optional(
+      v.union(v.literal("custom"), v.literal("fallback"))
+    ),
     config: v.object({
       spamThreshold: v.number(),
       largeFileStrategy: v.union(
@@ -200,6 +205,19 @@ export default defineSchema({
     lastSentAt: v.number(),
     dayKey: v.string(),
     dailyCount: v.number(),
+  }).index("by_owner_clerk_id", ["ownerClerkId"]),
+
+  /**
+   * Internal-only per-owner activation CTA event rate-limit & hourly/daily cap state.
+   * Stored outside `users` and `domains` so domain fanout or delete/recreate cannot reset caps.
+   */
+  activationEventRateLimits: defineTable({
+    ownerClerkId: v.string(),
+    hourKey: v.string(),
+    hourlyCount: v.number(),
+    dayKey: v.string(),
+    dailyCount: v.number(),
+    lastEventAt: v.number(),
   }).index("by_owner_clerk_id", ["ownerClerkId"]),
 
   /** User access permissions to mailboxes. */
@@ -586,7 +604,7 @@ export default defineSchema({
     .index("by_status_lock_expires", ["status", "lockExpiresAt"])
     .index("by_status_updated", ["status", "updatedAt"]),
 
-  /** Activity log for audit trails. */
+  /** Activity log for audit trails & bounded activation CTA events. */
   activityLog: defineTable({
     domainId: v.id("domains"),
     userId: v.optional(v.id("users")),
@@ -597,7 +615,9 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_domain", ["domainId", "createdAt"])
-    .index("by_user", ["userId", "createdAt"]),
+    .index("by_domain_action", ["domainId", "action", "createdAt"])
+    .index("by_user", ["userId", "createdAt"])
+    .index("by_created_at", ["createdAt"]),
 
   /** Idempotent log & early-arrival buffer for Resend outbound delivery webhooks. */
   deliveryEvents: defineTable({

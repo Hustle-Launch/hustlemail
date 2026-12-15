@@ -21,6 +21,7 @@ import {
   Settings,
   Trash,
   Mail,
+  Send,
   Shield,
   Plus,
   RefreshCw,
@@ -42,17 +43,34 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useConvexEnabled } from "@/components/convex-provider";
+import { ProEntitlementBridge } from "@/components/billing/pro-entitlement";
+import { ActivationTrackerBridge } from "@/components/dashboard/activation-tracker-bridge";
+import { DashboardOnboardingChecklist } from "@/components/dashboard/dashboard-onboarding-checklist";
+import { DashboardFallbackReadinessNudges } from "@/components/dashboard/dashboard-readiness-nudges";
 import {
   DashboardDomainItem,
   domainsListRef,
   domainsRemoveRef,
 } from "@/lib/convex-api";
 import {
+  buildActivationEventAttributes,
+  type ActivationEventRecorder,
+} from "@/lib/analytics";
+import {
+  DEFAULT_FALLBACK_SENDER_EMAIL,
+  buildDnsSettingsHref,
+  buildDomainMailboxesHref,
+  buildDomainSetupHref,
+  buildSendTestEmailHref,
+  deriveDashboardFallbackReadinessNudges,
+  deriveDashboardOnboardingChecklist,
   formatConvexError,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
+  getFallbackSendingReason,
   getResendStatusMeta,
   getWeeklySinceDayUtc,
+  isDomainOnFallbackSending,
   isDomainResendVerified,
   isDomainSendReady,
 } from "@/lib/domains";
@@ -200,7 +218,17 @@ class DomainsErrorBoundary extends React.Component<
   }
 }
 
-function DashboardDomainsLive() {
+function DashboardDomainsLive({
+  isPro,
+  hasManagedOutbound,
+  isProLoading,
+  onTrackEvent,
+}: {
+  isPro: boolean;
+  hasManagedOutbound: boolean;
+  isProLoading: boolean;
+  onTrackEvent: ActivationEventRecorder;
+}) {
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
   const sinceDay = useMemo(() => getWeeklySinceDayUtc(), []);
   const domains = useQuery(
@@ -215,6 +243,28 @@ function DashboardDomainsLive() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const deletingRef = useRef(false);
+
+  const domainList = useMemo(() => domains ?? [], [domains]);
+  const fallbackReadinessModel = useMemo(
+    () =>
+      deriveDashboardFallbackReadinessNudges({
+        domains: domainList,
+        isPro,
+        hasManagedOutbound,
+        isProLoading,
+      }),
+    [domainList, isPro, hasManagedOutbound, isProLoading]
+  );
+  const onboardingChecklistModel = useMemo(
+    () =>
+      deriveDashboardOnboardingChecklist({
+        domains: domainList,
+        isPro,
+        hasManagedOutbound,
+        isProLoading,
+      }),
+    [domainList, isPro, hasManagedOutbound, isProLoading]
+  );
 
   const handleConfirmDelete = async () => {
     if (!domainToDelete || deletingRef.current) return;
@@ -284,8 +334,6 @@ function DashboardDomainsLive() {
     );
   }
 
-  const domainList = domains ?? [];
-
   return (
     <div className="space-y-6">
       <div role="status" aria-live="polite" className="sr-only">
@@ -312,20 +360,39 @@ function DashboardDomainsLive() {
           </Link>
         </div>
       ) : (
-        <div className="grid gap-4" data-testid="domains-list">
+        <div className="space-y-6">
+          <DashboardFallbackReadinessNudges
+            model={fallbackReadinessModel}
+            onTrackEvent={onTrackEvent}
+          />
+          <DashboardOnboardingChecklist
+            model={onboardingChecklistModel}
+            onTrackEvent={onTrackEvent}
+          />
+          <div className="grid gap-4" data-testid="domains-list">
           {domainList.map((domain) => {
             const encodedId = encodeURIComponent(domain._id);
-            const setupHref = `/dashboard/domains/new?domainId=${encodedId}`;
-            const mailboxesHref = `/dashboard/mailboxes?domainId=${encodedId}`;
+            const setupHref = buildDomainSetupHref(domain._id);
+            const mailboxesHref = buildDomainMailboxesHref(domain._id);
             const usersHref = `/dashboard/users?domainId=${encodedId}`;
             const settingsHref = `/dashboard/settings?domainId=${encodedId}`;
-            const dnsSettingsHref = `/dashboard/settings?domainId=${encodedId}#dns-dkim`;
+            const dnsSettingsHref = buildDnsSettingsHref(domain._id);
+            const sendTestEmailHref = buildSendTestEmailHref(domain._id);
             const sendReady = isDomainSendReady(domain);
             const displayStatus = getEffectiveDomainStatus(domain);
             const hasResendSync = Boolean(
               domain.resendDomainId || domain.resendStatus
             );
             const resendVerified = isDomainResendVerified(domain);
+            const isProFallback =
+              !isProLoading && isPro && isDomainOnFallbackSending(domain);
+            const showFallbackCardBanner = isProFallback;
+            const fallbackReason = getFallbackSendingReason(domain);
+            const showCardSendTestMenuItem =
+              !isProLoading &&
+              hasManagedOutbound &&
+              sendReady &&
+              domain.status !== "suspended";
             const resendMeta =
               hasResendSync && domain.status !== "suspended"
                 ? getResendStatusMeta(domain.resendStatus, domain.resendRawStatus)
@@ -414,6 +481,30 @@ function DashboardDomainsLive() {
                           Open Web Mail
                         </Link>
                       </DropdownMenuItem>
+                      {showCardSendTestMenuItem && (
+                        <DropdownMenuItem asChild>
+                          <Link
+                            href={sendTestEmailHref}
+                            {...buildActivationEventAttributes({
+                              event: "cta_send_test_email",
+                              surface: "dashboard_domain_card",
+                            })}
+                            onClick={() =>
+                              onTrackEvent({
+                                domainId: domain._id,
+                                event: "cta_send_test_email",
+                                surface: "dashboard_domain_card",
+                              })
+                            }
+                          >
+                            <Send
+                              className="mr-2 h-4 w-4"
+                              aria-hidden="true"
+                            />
+                            Send Test Email
+                          </Link>
+                        </DropdownMenuItem>
+                      )}
                       <DropdownMenuItem asChild>
                         <Link href={settingsHref}>
                           <Settings
@@ -480,9 +571,10 @@ function DashboardDomainsLive() {
                             : "Checking MX, SPF & DKIM records…"}
                         </span>
                       ) : sendReady ? (
-                        hasResendSync && !resendVerified ? (
-                          <span className="text-sm text-amber-200">
-                            Core DNS verified · Sending via noreply@mail.hustlelaunch.com until Resend verifies
+                        showFallbackCardBanner ? (
+                          <span className="text-sm text-amber-200 break-words">
+                            Core DNS verified · Sending via{" "}
+                            {DEFAULT_FALLBACK_SENDER_EMAIL} until Resend verifies
                           </span>
                         ) : (
                           <span className="text-sm text-emerald-300">
@@ -516,13 +608,36 @@ function DashboardDomainsLive() {
                               ? dnsSettingsHref
                               : setupHref
                           }
-                          className="text-sm font-medium text-indigo-300 hover:text-indigo-200 hover:underline"
+                          {...(sendReady && showFallbackCardBanner
+                            ? buildActivationEventAttributes({
+                                event:
+                                  fallbackReason === "unsynced"
+                                    ? "cta_resend_sync"
+                                    : "cta_resend_verify",
+                                surface: "dashboard_domain_card",
+                              })
+                            : {})}
+                          onClick={() => {
+                            if (sendReady && showFallbackCardBanner) {
+                              onTrackEvent({
+                                domainId: domain._id,
+                                event:
+                                  fallbackReason === "unsynced"
+                                    ? "cta_resend_sync"
+                                    : "cta_resend_verify",
+                                surface: "dashboard_domain_card",
+                              });
+                            }
+                          }}
+                          className="text-sm font-medium text-indigo-300 hover:text-indigo-200 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 rounded"
                         >
                           {sendReady
-                            ? hasResendSync && !resendVerified
-                              ? domain.resendStatus === "failed"
+                            ? showFallbackCardBanner
+                              ? fallbackReason === "failed"
                                 ? "Fix Resend DNS →"
-                                : "Manage DNS & Resend →"
+                                : fallbackReason === "unsynced"
+                                  ? "Sync with Resend →"
+                                  : "Manage DNS & Resend →"
                               : "Manage DNS & DKIM →"
                             : displayStatus === "failed" ||
                                 displayStatus === "dkim_unverified" ||
@@ -537,6 +652,7 @@ function DashboardDomainsLive() {
               </div>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -665,7 +781,20 @@ export default function DomainsPage() {
 
       {convexEnabled ? (
         <DomainsErrorBoundary>
-          <DashboardDomainsLive />
+          <ProEntitlementBridge>
+            {({ isPro, hasManagedOutbound, isProLoading }) => (
+              <ActivationTrackerBridge>
+                {(trackEvent) => (
+                  <DashboardDomainsLive
+                    isPro={isPro}
+                    hasManagedOutbound={hasManagedOutbound}
+                    isProLoading={isProLoading}
+                    onTrackEvent={trackEvent}
+                  />
+                )}
+              </ActivationTrackerBridge>
+            )}
+          </ProEntitlementBridge>
         </DomainsErrorBoundary>
       ) : (
         <DomainsUnavailableState />

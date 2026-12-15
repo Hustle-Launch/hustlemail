@@ -182,9 +182,10 @@ export function DomainTestEmailCardContent({
   return (
     <section
       id="send-test-email"
+      tabIndex={-1}
       aria-labelledby="domain-test-email-heading"
       data-testid="domain-test-email-card"
-      className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
+      className="scroll-mt-20 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950"
     >
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">

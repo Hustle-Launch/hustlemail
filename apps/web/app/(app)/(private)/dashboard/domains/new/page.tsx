@@ -29,12 +29,15 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useConvexEnabled } from "@/components/convex-provider";
 import { ProEntitlementBridge } from "@/components/billing/pro-entitlement";
+import { ActivationTrackerBridge } from "@/components/dashboard/activation-tracker-bridge";
 import { DomainDnsPanel } from "@/components/dashboard/domain-dns-panel";
+import { WizardStepCompleteContent } from "@/components/dashboard/wizard-step-complete";
 import {
   domainsCreateRef,
   domainsGetSetupStateRef,
   mailboxesCreateRef,
 } from "@/lib/convex-api";
+import type { ActivationEventRecorder } from "@/lib/analytics";
 import {
   DesiredMailbox,
   formatConvexError,
@@ -161,11 +164,15 @@ function WizardSkeleton() {
 function NewDomainWizardLive({
   domainIdParam,
   isPro,
+  hasManagedOutbound,
   isProLoading,
+  onTrackEvent,
 }: {
   domainIdParam: string | null;
   isPro: boolean;
+  hasManagedOutbound: boolean;
   isProLoading: boolean;
+  onTrackEvent: ActivationEventRecorder;
 }) {
   const router = useRouter();
   const { isLoading: isAuthLoading, isAuthenticated } = useConvexAuth();
@@ -1128,89 +1135,18 @@ function NewDomainWizardLive({
 
         {/* Step 5: Complete */}
         {currentStep === "complete" && (
-          <div className="space-y-6 text-center">
-            <div className="flex justify-center">
-              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/10">
-                <Check
-                  className="h-8 w-8 text-emerald-400"
-                  aria-hidden="true"
-                />
-              </div>
-            </div>
-
-            <div>
-              <h1 className="text-2xl font-semibold text-white">
-                You&apos;re all set!
-              </h1>
-              <p className="mt-2 text-zinc-300">
-                <strong className="text-white">{effectiveDomainName}</strong> is
-                verified and active.
-              </p>
-              {setupState?.domain.resendDomainId &&
-                !isDomainResendVerified(setupState.domain) && (
-                  <p className="mt-2 text-xs text-amber-200">
-                    Resend custom-domain verification is still{" "}
-                    {setupState.domain.resendStatus === "failed"
-                      ? "failed"
-                      : "pending"}
-                    . Outbound mail will send via{" "}
-                    <code className="font-mono">
-                      noreply@mail.hustlelaunch.com
-                    </code>{" "}
-                    (with your custom Reply-To) until Resend verifies in{" "}
-                    <Link
-                      href={`/dashboard/settings?domainId=${encodeURIComponent(setupState.domain._id)}#dns-dkim`}
-                      className="font-medium text-indigo-300 underline hover:text-indigo-200"
-                    >
-                      Domain Settings
-                    </Link>
-                    .
-                  </p>
-                )}
-            </div>
-
-            {displayMailboxes.length > 0 && (
-              <div className="rounded-lg bg-zinc-800 p-4">
-                <p className="text-sm text-zinc-400">Your mailboxes:</p>
-                <div className="mt-2 space-y-1">
-                  {displayMailboxes.map((mb) => (
-                    <p key={mb.name} className="text-white">
-                      {mb.name}@{effectiveDomainName}
-                    </p>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-wrap justify-center gap-4">
-              <Button
-                asChild
-                className="bg-indigo-600 hover:bg-indigo-500 text-white"
-              >
-                <Link href="/mail/inbox">
-                  <Mail className="mr-2 h-4 w-4" aria-hidden="true" />
-                  Open Web Mail
-                </Link>
-              </Button>
-              <Button
-                asChild
-                variant="outline"
-                className="border-zinc-600 text-zinc-100 hover:bg-zinc-800"
-              >
-                <Link href="/dashboard">Go to Dashboard</Link>
-              </Button>
-              {setupState && (
-                <Button
-                  type="button"
-                  onClick={() => setCurrentStep("dns")}
-                  variant="ghost"
-                  className="text-zinc-300 hover:text-white"
-                >
-                  View DNS Records
-                </Button>
-              )}
-            </div>
-          </div>
+          <WizardStepCompleteContent
+            domain={setupState?.domain ?? null}
+            effectiveDomainName={effectiveDomainName}
+            mailboxes={displayMailboxes}
+            isPro={isPro}
+            hasManagedOutbound={hasManagedOutbound}
+            isProLoading={isProLoading}
+            onViewDnsRecords={
+              setupState ? () => setCurrentStep("dns") : undefined
+            }
+            onTrackEvent={onTrackEvent}
+          />
         )}
       </div>
     </div>
@@ -1230,12 +1166,18 @@ function NewDomainLiveShell() {
       }
     >
       <ProEntitlementBridge>
-        {({ isPro, isProLoading }) => (
-          <NewDomainWizardLive
-            domainIdParam={rawDomainId}
-            isPro={isPro}
-            isProLoading={isProLoading}
-          />
+        {({ isPro, hasManagedOutbound, isProLoading }) => (
+          <ActivationTrackerBridge>
+            {(trackEvent) => (
+              <NewDomainWizardLive
+                domainIdParam={rawDomainId}
+                isPro={isPro}
+                hasManagedOutbound={hasManagedOutbound}
+                isProLoading={isProLoading}
+                onTrackEvent={trackEvent}
+              />
+            )}
+          </ActivationTrackerBridge>
         )}
       </ProEntitlementBridge>
     </WizardErrorBoundary>

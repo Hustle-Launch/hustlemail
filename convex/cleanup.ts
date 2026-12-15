@@ -8,6 +8,7 @@ import { internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
   backfillStatsStep,
+  pruneOldActivityLogBatch,
   pruneOldDeliveryEventsBatch,
   pruneStaleDraftsAndQueueBatch,
   purgeDomainDataBatch,
@@ -119,6 +120,20 @@ export const pruneStaleDraftsAndQueue = internalMutation({
       ctx,
       args,
       internal.cleanup.pruneStaleDraftsAndQueue
+    );
+  },
+});
+
+export const pruneOldActivityLog = internalMutation({
+  args: { depth: v.optional(v.number()) },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ done: boolean; deleted: number }> => {
+    return await pruneOldActivityLogBatch(
+      ctx,
+      args,
+      internal.cleanup.pruneOldActivityLog
     );
   },
 });

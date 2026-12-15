@@ -373,6 +373,532 @@ export function resolveTestEmailDeliveryState(
   };
 }
 
+export type TestEmailMode = "custom" | "fallback";
+export type FallbackSendingReason = "failed" | "unsynced" | "pending";
+
+export function buildSendTestEmailHref(domainId: string): string {
+  return `/dashboard/settings?domainId=${encodeURIComponent(domainId)}#send-test-email`;
+}
+
+export function buildDnsSettingsHref(domainId: string): string {
+  return `/dashboard/settings?domainId=${encodeURIComponent(domainId)}#dns-dkim`;
+}
+
+export function buildDomainMailboxesHref(domainId: string): string {
+  return `/dashboard/mailboxes?domainId=${encodeURIComponent(domainId)}`;
+}
+
+export function buildDomainSetupHref(domainId: string): string {
+  return `/dashboard/domains/new?domainId=${encodeURIComponent(domainId)}`;
+}
+
+/**
+ * Deploy-skew-safe writable mailbox counter: prefers explicit `writableMailboxCount`
+ * (so alias-only domains accurately return 0) and falls back to `mailboxCount` when
+ * omitted by older backends or fixtures.
+ */
+export function resolveWritableMailboxCount(domain: {
+  mailboxCount?: number | null;
+  writableMailboxCount?: number | null;
+}): number {
+  if (
+    typeof domain.writableMailboxCount === "number" &&
+    Number.isFinite(domain.writableMailboxCount)
+  ) {
+    return Math.max(0, Math.floor(domain.writableMailboxCount));
+  }
+  if (
+    typeof domain.mailboxCount === "number" &&
+    Number.isFinite(domain.mailboxCount)
+  ) {
+    return Math.max(0, Math.floor(domain.mailboxCount));
+  }
+  return 0;
+}
+
+/**
+ * Single client-safe predicate identifying a domain currently sending via platform fallback
+ * (`noreply@mail.hustlelaunch.com`): non-suspended, core MX/SPF/DKIM verified, and Resend
+ * custom-domain sending not yet verified.
+ */
+export function isDomainOnFallbackSending(domain: {
+  status?: string | null;
+  dkimStatus?: string | null;
+  dnsVerificationState?: string | null;
+  dnsVerifyPreviousState?: string | null;
+  dkimSelector?: string | null;
+  dkimPublicKey?: string | null;
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+  resendVerified?: boolean | null;
+}): boolean {
+  if (domain.status === "suspended") return false;
+  return isDomainSendReady(domain) && !isEffectiveResendVerified(domain);
+}
+
+/**
+ * Classifies why a fallback-sending domain is not yet sending directly from `@customdomain`.
+ * Precedence mirrors `getComposeSenderIndicatorState`:
+ * `failed` > `unsynced` (no valid `resendDomainId` or non-pending status) > `pending` (valid `resendDomainId` & `resendStatus === "pending"`).
+ */
+export function getFallbackSendingReason(domain: {
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+}): FallbackSendingReason {
+  if (domain.resendStatus === "failed") {
+    return "failed";
+  }
+  const hasValidResendId =
+    typeof domain.resendDomainId === "string" &&
+    RESEND_DOMAIN_ID_RE.test(domain.resendDomainId.trim());
+  if (hasValidResendId && domain.resendStatus === "pending") {
+    return "pending";
+  }
+  return "unsynced";
+}
+
+/**
+ * Strictly fail-closed predicate for confirmed test-email completion:
+ * - Requires finite `lastTestEmailSentAt > 0` AND `isDomainSendReady(domain)` (never shows
+ *   test email complete on a suspended or DNS-broken domain).
+ * - When Resend custom-domain sending is verified, requires `lastTestEmailMode === "custom"`
+ *   so domains only tested during fallback prompt a fresh custom-domain delivery check.
+ * - While on fallback, accepts `"custom"` or `"fallback"` (never bare `undefined`).
+ */
+export function hasVerifiedTestEmail(domain: {
+  status?: string | null;
+  dkimStatus?: string | null;
+  dnsVerificationState?: string | null;
+  dnsVerifyPreviousState?: string | null;
+  dkimSelector?: string | null;
+  dkimPublicKey?: string | null;
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+  resendVerified?: boolean | null;
+  lastTestEmailSentAt?: number | null;
+  lastTestEmailMode?: TestEmailMode | null;
+}): boolean {
+  if (domain.status === "suspended") return false;
+  if (!isDomainSendReady(domain)) return false;
+  if (
+    typeof domain.lastTestEmailSentAt !== "number" ||
+    !Number.isFinite(domain.lastTestEmailSentAt) ||
+    domain.lastTestEmailSentAt <= 0
+  ) {
+    return false;
+  }
+  if (isEffectiveResendVerified(domain)) {
+    return domain.lastTestEmailMode === "custom";
+  }
+  return (
+    domain.lastTestEmailMode === "custom" ||
+    domain.lastTestEmailMode === "fallback"
+  );
+}
+
+export interface ActivationDomainInput {
+  _id: string;
+  name: string;
+  status?: string | null;
+  dkimStatus?: string | null;
+  dnsVerificationState?: string | null;
+  dnsVerifyPreviousState?: string | null;
+  dkimSelector?: string | null;
+  dkimPublicKey?: string | null;
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+  resendRawStatus?: string | null;
+  resendVerified?: boolean | null;
+  lastTestEmailSentAt?: number | null;
+  lastTestEmailMode?: TestEmailMode | null;
+  mailboxCount: number;
+  writableMailboxCount?: number;
+}
+
+export type ActivationCtaEvent =
+  | "cta_send_test_email"
+  | "cta_resend_sync"
+  | "cta_resend_verify"
+  | "cta_verify_dns"
+  | "cta_create_mailbox";
+
+export interface DashboardReadinessNudgeItem {
+  kind: "resend_verification" | "test_email";
+  domainId: string;
+  domainName: string;
+  additionalCount: number;
+  tone: "amber" | "red" | "indigo";
+  title: string;
+  description: string;
+  ctaLabel: string;
+  ctaAriaLabel: string;
+  ctaHref: string;
+  ctaEvent: ActivationCtaEvent;
+}
+
+export interface DashboardFallbackReadinessNudgesModel {
+  resendNudge: DashboardReadinessNudgeItem;
+  testEmailNudge: DashboardReadinessNudgeItem | null;
+  fallbackDomainCount: number;
+}
+
+const FALLBACK_URGENCY_RANK: Record<FallbackSendingReason, number> = {
+  failed: 0,
+  unsynced: 1,
+  pending: 2,
+};
+
+/**
+ * Pure derivation of `/dashboard` fallback-sending readiness nudges for Pro users.
+ * - Suppressed while `isProLoading` is true, for Free users (`!isPro`), for suspended domains,
+ *   and once every send-ready domain is Resend-verified.
+ * - `resendNudge` targets the most urgent fallback domain (`failed` > `unsynced` > `pending`)
+ *   with exactly one clear next action linking to `#dns-dkim`.
+ * - `testEmailNudge` (strictly gated on `hasManagedOutbound`) targets the highest-priority
+ *   fallback domain with `!hasVerifiedTestEmail(d)` and clears once all fallback domains are tested.
+ */
+export function deriveDashboardFallbackReadinessNudges(params: {
+  domains: readonly ActivationDomainInput[];
+  isPro: boolean;
+  hasManagedOutbound: boolean;
+  isProLoading: boolean;
+}): DashboardFallbackReadinessNudgesModel | null {
+  const { domains, isPro, hasManagedOutbound, isProLoading } = params;
+  if (isProLoading || !isPro) return null;
+
+  const fallbackDomains = domains.filter((d) => isDomainOnFallbackSending(d));
+  if (fallbackDomains.length === 0) return null;
+
+  // Deterministic urgency sort (failed > unsynced > pending) preserving newest-first tie-breaker
+  const ordered = fallbackDomains
+    .map((domain, index) => ({
+      domain,
+      index,
+      reason: getFallbackSendingReason(domain),
+    }))
+    .sort((a, b) => {
+      const rankDiff =
+        FALLBACK_URGENCY_RANK[a.reason] - FALLBACK_URGENCY_RANK[b.reason];
+      return rankDiff !== 0 ? rankDiff : a.index - b.index;
+    });
+
+  const primary = ordered[0];
+  const resendDomain = primary.domain;
+  const additionalCount = Math.max(0, ordered.length - 1);
+  const resendHref = buildDnsSettingsHref(resendDomain._id);
+
+  const resendNudge: DashboardReadinessNudgeItem =
+    primary.reason === "failed"
+      ? {
+          kind: "resend_verification",
+          domainId: resendDomain._id,
+          domainName: resendDomain.name,
+          additionalCount,
+          tone: "red",
+          title: "Fix Resend custom-domain DNS",
+          description: `${resendDomain.name} failed Resend verification and is sending via fallback ${DEFAULT_FALLBACK_SENDER_EMAIL} (with your custom Reply-To).`,
+          ctaLabel: "Fix Resend DNS",
+          ctaAriaLabel: `Fix Resend DNS for ${resendDomain.name}`,
+          ctaHref: resendHref,
+          ctaEvent: "cta_resend_verify",
+        }
+      : primary.reason === "unsynced"
+        ? {
+            kind: "resend_verification",
+            domainId: resendDomain._id,
+            domainName: resendDomain.name,
+            additionalCount,
+            tone: "amber",
+            title: "Sync custom domain with Resend",
+            description: `${resendDomain.name} is not synced with Resend yet and sends via fallback ${DEFAULT_FALLBACK_SENDER_EMAIL} until verified.`,
+            ctaLabel: "Sync with Resend",
+            ctaAriaLabel: `Sync ${resendDomain.name} with Resend`,
+            ctaHref: resendHref,
+            ctaEvent: "cta_resend_sync",
+          }
+        : {
+            kind: "resend_verification",
+            domainId: resendDomain._id,
+            domainName: resendDomain.name,
+            additionalCount,
+            tone: "amber",
+            title: "Complete Resend verification",
+            description: `${resendDomain.name} is sending via fallback ${DEFAULT_FALLBACK_SENDER_EMAIL} while Resend custom-domain DNS verification is pending.`,
+            ctaLabel: "Complete Resend verification",
+            ctaAriaLabel: `Complete Resend verification for ${resendDomain.name}`,
+            ctaHref: resendHref,
+            ctaEvent: "cta_resend_verify",
+          };
+
+  let testEmailNudge: DashboardReadinessNudgeItem | null = null;
+  if (hasManagedOutbound) {
+    const untestedFallback = ordered.filter(
+      (entry) => !hasVerifiedTestEmail(entry.domain)
+    );
+    if (untestedFallback.length > 0) {
+      const target = untestedFallback[0].domain;
+      const untestedAdditional = Math.max(0, untestedFallback.length - 1);
+      const writableCount = resolveWritableMailboxCount(target);
+      const hasOnlyAliases = target.mailboxCount > 0 && writableCount === 0;
+
+      if (writableCount === 0) {
+        testEmailNudge = {
+          kind: "test_email",
+          domainId: target._id,
+          domainName: target.name,
+          additionalCount: untestedAdditional,
+          tone: "indigo",
+          title: "Create a mailbox to test sending",
+          description: hasOnlyAliases
+            ? `${target.name} only has forwarding aliases. Create a personal or shared mailbox before sending a self-only test email.`
+            : `Add a personal or shared mailbox on ${target.name} before sending a live self-only test email.`,
+          ctaLabel: "Create a mailbox",
+          ctaAriaLabel: `Create a mailbox for ${target.name}`,
+          ctaHref: buildDomainMailboxesHref(target._id),
+          ctaEvent: "cta_create_mailbox",
+        };
+      } else {
+        testEmailNudge = {
+          kind: "test_email",
+          domainId: target._id,
+          domainName: target.name,
+          additionalCount: untestedAdditional,
+          tone: "indigo",
+          title: "Confirm live outbound delivery",
+          description: `Send one test email for ${target.name} to your signed-in account email to verify outbound delivery (uses fallback ${DEFAULT_FALLBACK_SENDER_EMAIL} until Resend verifies).`,
+          ctaLabel: "Send test email",
+          ctaAriaLabel: `Send test email for ${target.name}`,
+          ctaHref: buildSendTestEmailHref(target._id),
+          ctaEvent: "cta_send_test_email",
+        };
+      }
+    }
+  }
+
+  return {
+    resendNudge,
+    testEmailNudge,
+    fallbackDomainCount: ordered.length,
+  };
+}
+
+export interface DashboardOnboardingStep {
+  id: "add_domain" | "create_mailbox" | "verify_dns" | "send_test_email";
+  title: string;
+  description: string;
+  completed: boolean;
+  ctaLabel?: string;
+  ctaAriaLabel?: string;
+  ctaHref?: string;
+  ctaEvent?: ActivationCtaEvent;
+  ctaStyle?: "primary" | "outline";
+}
+
+export interface DashboardOnboardingChecklistModel {
+  focusDomainId: string;
+  focusDomainName: string;
+  totalDomainCount: number;
+  completedCount: number;
+  totalCount: number;
+  steps: DashboardOnboardingStep[];
+}
+
+/**
+ * Pure derivation of the `/dashboard` onboarding checklist.
+ * - Returns `null` while `isProLoading` (zero Free/Pro hydration flash), when no non-suspended
+ *   domains exist, or once all non-suspended domains have completed setup.
+ * - Strictly aligns with `hasManagedOutbound`: Free users complete cleanly at 3/3 (never stuck
+ *   at an uncompletable 3/4), while Pro users with `managed_outbound` get Step 4 ("Send a test
+ *   email" -> `/dashboard/settings?domainId=...#send-test-email`) unlocked once DNS verifies.
+ * - Prioritizes incomplete non-suspended domains closest to completion and coordinates visual
+ *   weight when the fallback test-email nudge is already displayed for the same focus domain.
+ */
+export function deriveDashboardOnboardingChecklist(params: {
+  domains: readonly ActivationDomainInput[];
+  isPro: boolean;
+  hasManagedOutbound: boolean;
+  isProLoading: boolean;
+}): DashboardOnboardingChecklistModel | null {
+  const { domains, isPro, hasManagedOutbound, isProLoading } = params;
+  if (isProLoading) return null;
+
+  const activeDomains = domains.filter((d) => d.status !== "suspended");
+  if (activeDomains.length === 0) return null;
+
+  const includeTestEmailStep = hasManagedOutbound;
+
+  const evaluateDomain = (domain: ActivationDomainInput) => {
+    const writableCount = resolveWritableMailboxCount(domain);
+    const hasMailbox = writableCount > 0;
+    const dnsVerified = isDomainSendReady(domain);
+    const testEmailDone = includeTestEmailStep
+      ? hasVerifiedTestEmail(domain)
+      : true;
+    const complete = hasMailbox && dnsVerified && testEmailDone;
+
+    // Priority tier (lower is higher priority): closest-to-finish domains surface first
+    let tier = 4;
+    if (dnsVerified && hasMailbox && !testEmailDone) {
+      tier = 0;
+    } else if (dnsVerified && !hasMailbox) {
+      tier = 1;
+    } else if (!dnsVerified && hasMailbox) {
+      tier = 2;
+    } else if (!dnsVerified && !hasMailbox) {
+      tier = 3;
+    }
+
+    return {
+      domain,
+      writableCount,
+      hasMailbox,
+      dnsVerified,
+      testEmailDone,
+      complete,
+      tier,
+    };
+  };
+
+  const incomplete = activeDomains
+    .map((domain, index) => ({ ...evaluateDomain(domain), index }))
+    .filter((entry) => !entry.complete)
+    .sort((a, b) =>
+      a.tier !== b.tier ? a.tier - b.tier : a.index - b.index
+    );
+
+  if (incomplete.length === 0) return null;
+
+  const focus = incomplete[0];
+  const domain = focus.domain;
+  const effectiveStatus = getEffectiveDomainStatus(domain);
+  const hasOnlyAliases = domain.mailboxCount > 0 && focus.writableCount === 0;
+
+  // Coordinate visual weight: demote Checklist CTA to outline when Nudge Card 2 already renders
+  // the same primary action for the same focus domain.
+  const nudges = deriveDashboardFallbackReadinessNudges({
+    domains,
+    isPro,
+    hasManagedOutbound,
+    isProLoading,
+  });
+  const testNudgeTargetsFocus =
+    nudges?.testEmailNudge?.kind === "test_email" &&
+    nudges.testEmailNudge.domainId === domain._id &&
+    nudges.testEmailNudge.ctaEvent === "cta_send_test_email";
+  const createMailboxNudgeTargetsFocus =
+    nudges?.testEmailNudge?.kind === "test_email" &&
+    nudges.testEmailNudge.domainId === domain._id &&
+    nudges.testEmailNudge.ctaEvent === "cta_create_mailbox";
+
+  const dnsNeedsSettingsFix =
+    effectiveStatus === "failed" ||
+    effectiveStatus === "dkim_unverified" ||
+    domain.status === "active";
+
+  const steps: DashboardOnboardingStep[] = [
+    {
+      id: "add_domain",
+      title: "Add custom domain",
+      description: `${domain.name} is connected to your workspace.`,
+      completed: true,
+    },
+    {
+      id: "create_mailbox",
+      title: "Create a mailbox",
+      description: focus.hasMailbox
+        ? `${focus.writableCount} send-capable mailbox${focus.writableCount === 1 ? "" : "es"} ready.`
+        : hasOnlyAliases
+          ? "Create a personal or shared mailbox (aliases cannot send)."
+          : `Create a personal or shared mailbox on ${domain.name}.`,
+      completed: focus.hasMailbox,
+      ...(!focus.hasMailbox
+        ? {
+            ctaLabel: "Create mailbox",
+            ctaAriaLabel: `Create a mailbox for ${domain.name}`,
+            ctaHref: buildDomainMailboxesHref(domain._id),
+            ctaEvent: "cta_create_mailbox" as const,
+            ctaStyle: createMailboxNudgeTargetsFocus
+              ? ("outline" as const)
+              : ("primary" as const),
+          }
+        : {}),
+    },
+    {
+      id: "verify_dns",
+      title: "Verify DNS & DKIM",
+      description: focus.dnsVerified
+        ? "MX, SPF, and 2048-bit DKIM records verified."
+        : effectiveStatus === "verifying"
+          ? "Live MX, SPF, and DKIM check in progress."
+          : "Publish MX, SPF, and 2048-bit DKIM records to unlock sending.",
+      completed: focus.dnsVerified,
+      ...(!focus.dnsVerified
+        ? {
+            ctaLabel: dnsNeedsSettingsFix ? "Fix DNS & DKIM" : "Verify DNS",
+            ctaAriaLabel: dnsNeedsSettingsFix
+              ? `Fix DNS and DKIM records for ${domain.name}`
+              : `Verify DNS records for ${domain.name}`,
+            ctaHref: dnsNeedsSettingsFix
+              ? buildDnsSettingsHref(domain._id)
+              : buildDomainSetupHref(domain._id),
+            ctaEvent: "cta_verify_dns" as const,
+            ctaStyle: focus.hasMailbox
+              ? ("primary" as const)
+              : ("outline" as const),
+          }
+        : {}),
+    },
+  ];
+
+  if (includeTestEmailStep) {
+    const resendVerified = isEffectiveResendVerified(domain);
+    const hasPriorFallbackTest =
+      typeof domain.lastTestEmailSentAt === "number" &&
+      domain.lastTestEmailSentAt > 0 &&
+      domain.lastTestEmailMode === "fallback";
+    const testUnlocked = focus.dnsVerified && focus.hasMailbox;
+
+    steps.push({
+      id: "send_test_email",
+      title: "Send a test email",
+      description: focus.testEmailDone
+        ? resendVerified
+          ? `Verified direct @${domain.name} delivery.`
+          : "Fallback test delivery verified."
+        : !focus.dnsVerified
+          ? "Unlocks after MX, SPF, and DKIM verify."
+          : !focus.hasMailbox
+            ? "Create a personal or shared mailbox first."
+            : resendVerified && hasPriorFallbackTest
+              ? `Resend is verified — send a test email to confirm direct @${domain.name} delivery.`
+              : `Send one test email from ${domain.name} to your signed-in account email.`,
+      completed: focus.testEmailDone,
+      ...(testUnlocked && !focus.testEmailDone
+        ? {
+            ctaLabel: "Send test email",
+            ctaAriaLabel: `Send test email for ${domain.name}`,
+            ctaHref: buildSendTestEmailHref(domain._id),
+            ctaEvent: "cta_send_test_email" as const,
+            ctaStyle: testNudgeTargetsFocus
+              ? ("outline" as const)
+              : ("primary" as const),
+          }
+        : {}),
+    });
+  }
+
+  const completedCount = steps.filter((s) => s.completed).length;
+
+  return {
+    focusDomainId: domain._id,
+    focusDomainName: domain.name,
+    totalDomainCount: activeDomains.length,
+    completedCount,
+    totalCount: steps.length,
+    steps,
+  };
+}
+
 /**
  * Gates automatic advancement from Setup Wizard Step 4 ("Verify") to Step 5 ("Complete"):
  * requires core DNS/DKIM (`isDomainSendReady`) AND, when synced with Resend, Resend

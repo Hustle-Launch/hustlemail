@@ -318,9 +318,14 @@ export async function enrichOwnedDomains(
         readDomainWeeklyTotal(ctx, domain._id, startDay, endDay),
       ]);
 
+      const writableMailboxCount = mailboxes.filter(
+        (mb) => mb.type !== "alias"
+      ).length;
+
       return {
         ...toSafeDomain(domain),
         mailboxCount: mailboxes.length,
+        writableMailboxCount,
         messagesThisWeek,
       };
     })
@@ -3181,4 +3186,187 @@ export async function claimDomainTestEmailHandler(
     dailyUsed: nextDailyCount,
     dailyLimit: MAX_DAILY_TEST_EMAILS_PER_OWNER,
   };
+}
+
+export const ACTIVATION_EVENT_NAMES = [
+  "cta_send_test_email",
+  "cta_resend_sync",
+  "cta_resend_verify",
+  "cta_verify_dns",
+  "cta_create_mailbox",
+] as const;
+
+export type ActivationEventName = (typeof ACTIVATION_EVENT_NAMES)[number];
+
+export const ACTIVATION_EVENT_SURFACES = [
+  "wizard_step_5",
+  "dashboard_onboarding_checklist",
+  "dashboard_readiness_nudge",
+  "dashboard_domain_card",
+] as const;
+
+export type ActivationEventSurface = (typeof ACTIVATION_EVENT_SURFACES)[number];
+
+const ACTIVATION_EVENT_NAME_SET = new Set<string>(ACTIVATION_EVENT_NAMES);
+const ACTIVATION_EVENT_SURFACE_SET = new Set<string>(ACTIVATION_EVENT_SURFACES);
+
+export const ACTIVATION_EVENT_DEDUP_MS = 10_000;
+export const MAX_ACTIVATION_EVENTS_PER_OWNER_HOUR = 60;
+export const MAX_ACTIVATION_EVENTS_PER_OWNER_DAY = 200;
+
+export interface RecordActivationEventResult {
+  recorded: boolean;
+  reason?:
+    | "unauthenticated"
+    | "invalid_event"
+    | "not_found"
+    | "not_eligible"
+    | "deduplicated"
+    | "rate_limited";
+}
+
+function toUtcHourKey(timestampMs: number): string {
+  const safeTs = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+  return new Date(safeTs).toISOString().slice(0, 13);
+}
+
+/**
+ * Bounded, owner-scoped activation CTA click recorder backed by `activityLog` +
+ * internal `activationEventRateLimits` (immune to multi-domain fanout, delete/recreate,
+ * action alternation, and mixed audit-row eviction).
+ * Never writes PII, user IDs, domain names, or client-supplied free text into `details`.
+ */
+export async function recordActivationEventHandler(
+  ctx: MutationCtx,
+  args: {
+    domainId: string;
+    event: ActivationEventName;
+    surface: ActivationEventSurface;
+  },
+  nowMs: number = Date.now()
+): Promise<RecordActivationEventResult> {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) {
+    return { recorded: false, reason: "unauthenticated" };
+  }
+
+  if (
+    typeof args.event !== "string" ||
+    !ACTIVATION_EVENT_NAME_SET.has(args.event) ||
+    typeof args.surface !== "string" ||
+    !ACTIVATION_EVENT_SURFACE_SET.has(args.surface)
+  ) {
+    return { recorded: false, reason: "invalid_event" };
+  }
+
+  const trimmedDomainId =
+    typeof args.domainId === "string" ? args.domainId.trim() : "";
+  if (!trimmedDomainId || trimmedDomainId.length > 128) {
+    return { recorded: false, reason: "not_found" };
+  }
+
+  const normalizedDomainId = ctx.db.normalizeId("domains", trimmedDomainId);
+  if (!normalizedDomainId) {
+    return { recorded: false, reason: "not_found" };
+  }
+
+  const domain = await ctx.db.get(normalizedDomainId);
+  if (!domain || domain.ownerId !== identity.subject) {
+    return { recorded: false, reason: "not_found" };
+  }
+
+  if (domain.status === "suspended") {
+    return { recorded: false, reason: "not_eligible" };
+  }
+
+  const action = `activation:${args.surface}:${args.event}`;
+
+  // O(1) per-action dedup via composite index (immune to unrelated activityLog entries)
+  const latestSameAction = await ctx.db
+    .query("activityLog")
+    .withIndex("by_domain_action", (q) =>
+      q.eq("domainId", domain._id).eq("action", action)
+    )
+    .order("desc")
+    .take(1);
+
+  if (
+    latestSameAction.length > 0 &&
+    nowMs - latestSameAction[0].createdAt < ACTIVATION_EVENT_DEDUP_MS
+  ) {
+    return { recorded: false, reason: "deduplicated" };
+  }
+
+  // Per-owner rolling hourly & daily budgets anchored outside domains/users
+  const hourKey = toUtcHourKey(nowMs);
+  const dayKey = toUtcDayKey(nowMs);
+  const existingLimit = await ctx.db
+    .query("activationEventRateLimits")
+    .withIndex("by_owner_clerk_id", (q) =>
+      q.eq("ownerClerkId", identity.subject)
+    )
+    .first();
+
+  const currentHourly =
+    existingLimit && existingLimit.hourKey === hourKey
+      ? existingLimit.hourlyCount
+      : 0;
+  const currentDaily =
+    existingLimit && existingLimit.dayKey === dayKey
+      ? existingLimit.dailyCount
+      : 0;
+
+  if (
+    currentHourly >= MAX_ACTIVATION_EVENTS_PER_OWNER_HOUR ||
+    currentDaily >= MAX_ACTIVATION_EVENTS_PER_OWNER_DAY
+  ) {
+    return { recorded: false, reason: "rate_limited" };
+  }
+
+  if (existingLimit) {
+    await ctx.db.patch(existingLimit._id, {
+      hourKey,
+      hourlyCount: currentHourly + 1,
+      dayKey,
+      dailyCount: currentDaily + 1,
+      lastEventAt: nowMs,
+    });
+  } else {
+    await ctx.db.insert("activationEventRateLimits", {
+      ownerClerkId: identity.subject,
+      hourKey,
+      hourlyCount: 1,
+      dayKey,
+      dailyCount: 1,
+      lastEventAt: nowMs,
+    });
+  }
+
+  const sendReady = isDomainSendReady(domain);
+  const resendVerified = isDomainResendVerified(domain);
+  const resendStatus =
+    domain.resendStatus === "verified" ||
+    domain.resendStatus === "pending" ||
+    domain.resendStatus === "failed"
+      ? domain.resendStatus
+      : "unsynced";
+
+  const details = JSON.stringify({
+    surface: args.surface,
+    event: args.event,
+    sendReady,
+    resendStatus,
+    resendVerified,
+    hasTestEmail: typeof domain.lastTestEmailSentAt === "number" && domain.lastTestEmailSentAt > 0,
+    testEmailMode: domain.lastTestEmailMode ?? "none",
+  });
+
+  await ctx.db.insert("activityLog", {
+    domainId: domain._id,
+    action,
+    details,
+    createdAt: nowMs,
+  });
+
+  return { recorded: true };
 }

@@ -108,6 +108,8 @@ export async function listMailboxesHandler(
       | "resendNextCheckAt"
       | "resendLastSyncAttemptAt"
       | "resendLastError"
+      | "lastTestEmailSentAt"
+      | "lastTestEmailMode"
     > & {
       resendVerified: boolean;
     };
@@ -136,6 +138,8 @@ export async function listMailboxesHandler(
         resendNextCheckAt: _resendNextCheckAt,
         resendLastSyncAttemptAt: _resendLastSyncAttemptAt,
         resendLastError: _resendLastError,
+        lastTestEmailSentAt: _lastTestEmailSentAt,
+        lastTestEmailMode: _lastTestEmailMode,
         ...memberSafe
       } = toSafeDomain(doc);
       return {

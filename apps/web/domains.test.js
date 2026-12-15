@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextRequest } from "next/server";
 import {
   DEFAULT_FALLBACK_SENDER_EMAIL,
+  buildDnsSettingsHref,
+  buildDomainMailboxesHref,
+  buildDomainSetupHref,
+  buildSendTestEmailHref,
+  deriveDashboardFallbackReadinessNudges,
+  deriveDashboardOnboardingChecklist,
   formatConvexError,
   formatFullDnsHost,
   formatResendRecordLabel,
@@ -12,10 +20,13 @@ import {
   getComposeSenderIndicatorState,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
+  getFallbackSendingReason,
   getPendingMailboxesToCreate,
   getResendStatusMeta,
   getWeeklySinceDayUtc,
+  hasVerifiedTestEmail,
   isAlreadyExistsError,
+  isDomainOnFallbackSending,
   isDomainResendVerified,
   isDomainSendReady,
   isEffectiveResendVerified,
@@ -23,6 +34,7 @@ import {
   parseForwardToInput,
   resolveSelectedDomainId,
   resolveTestEmailDeliveryState,
+  resolveWritableMailboxCount,
   shouldAutoAdvanceVerifiedStep,
   splitDnsTxtChunks,
   validateDisplayName,
@@ -32,10 +44,20 @@ import {
   validateEmailAddress,
   validateMailboxName,
 } from "./lib/domains";
+import {
+  ACTIVATION_ANALYTICS_CUSTOM_EVENT,
+  buildActivationEventAttributes,
+  emitClientAnalyticsEvent,
+  isValidActivationEventPayload,
+  trackActivationEventFireAndForget,
+} from "./lib/analytics";
 import { handleDnsGet } from "./lib/api/dns";
 import { buildDomainSecurityChecks } from "./app/(app)/(private)/dashboard/security/page";
 import { DomainDnsPanelContent } from "./components/dashboard/domain-dns-panel";
 import { DomainTestEmailCardContent } from "./components/dashboard/domain-test-email-card";
+import { DashboardOnboardingChecklist } from "./components/dashboard/dashboard-onboarding-checklist";
+import { DashboardFallbackReadinessNudges } from "./components/dashboard/dashboard-readiness-nudges";
+import { WizardStepCompleteContent } from "./components/dashboard/wizard-step-complete";
 import { ConvexEnabledContext } from "./components/convex-provider";
 import { ClerkEnabledContext } from "./components/clerk-provider";
 import { BillingPanel } from "./components/billing/billing-panel";
@@ -1241,6 +1263,8 @@ describe("Dashboard fallback render safety (SSR)", () => {
     // 5a. Pro + verified custom domain: locked self recipient, verified sender badge, enabled CTA
     const verifiedCardHtml = renderCard();
     expect(verifiedCardHtml).toContain('data-testid="domain-test-email-card"');
+    expect(verifiedCardHtml).toContain("scroll-mt-20");
+    expect(verifiedCardHtml).toContain('tabindex="-1"');
     expect(verifiedCardHtml).toContain('data-testid="test-email-recipient-display"');
     expect(verifiedCardHtml).toContain("owner@example.org");
     expect(verifiedCardHtml).toContain("locked to your account");
@@ -1317,5 +1341,439 @@ describe("Dashboard fallback render safety (SSR)", () => {
     expect(rateLimitedHtml).toContain('data-delivery-state="sent"');
     expect(rateLimitedHtml).toContain("Test email sent to owner@example.org.");
     expect(rateLimitedHtml).toContain("View in Sent");
+  });
+
+  test("Activation CTAs, fallback readiness nudges, onboarding checklist, analytics helpers, and SSR views cover all entitlement & multi-domain states", async () => {
+    const samplePub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+
+    // 1. URL builders encode domainId safely
+    expect(buildSendTestEmailHref("dom/1?x=2")).toBe(
+      "/dashboard/settings?domainId=dom%2F1%3Fx%3D2#send-test-email"
+    );
+    expect(buildDnsSettingsHref("dom_1")).toBe("/dashboard/settings?domainId=dom_1#dns-dkim");
+    expect(buildDomainMailboxesHref("dom_1")).toBe("/dashboard/mailboxes?domainId=dom_1");
+    expect(buildDomainSetupHref("dom_1")).toBe("/dashboard/domains/new?domainId=dom_1");
+
+    // 2. resolveWritableMailboxCount handles deploy skew (undefined -> mailboxCount) vs explicit 0 (alias-only)
+    expect(resolveWritableMailboxCount({ mailboxCount: 3 })).toBe(3);
+    expect(resolveWritableMailboxCount({ mailboxCount: 3, writableMailboxCount: 0 })).toBe(0);
+    expect(resolveWritableMailboxCount({ mailboxCount: 3, writableMailboxCount: 2 })).toBe(2);
+    expect(resolveWritableMailboxCount({ mailboxCount: 0 })).toBe(0);
+
+    const makeDom = (overrides = {}) => ({
+      _id: "dom_1",
+      name: "acme.com",
+      ownerId: "clerk_1",
+      status: "active",
+      dkimSelector: "hm20261215aabbcc",
+      dkimPublicKey: samplePub,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=none",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10_000_000 },
+      createdAt: 1700000000000,
+      mailboxCount: 2,
+      writableMailboxCount: 1,
+      ...overrides,
+    });
+
+    // 3. Fallback sending predicates & strict fail-closed hasVerifiedTestEmail matrix
+    expect(isDomainOnFallbackSending(makeDom())).toBe(true); // unsynced
+    expect(isDomainOnFallbackSending(makeDom({ resendDomainId: "re_1", resendStatus: "pending" }))).toBe(true);
+    expect(isDomainOnFallbackSending(makeDom({ resendDomainId: "re_1", resendStatus: "failed" }))).toBe(true);
+    expect(isDomainOnFallbackSending(makeDom({ resendDomainId: "re_1", resendStatus: "verified" }))).toBe(false);
+    expect(isDomainOnFallbackSending(makeDom({ status: "suspended" }))).toBe(false);
+    expect(isDomainOnFallbackSending(makeDom({ dnsVerificationState: "pending" }))).toBe(false);
+
+    expect(getFallbackSendingReason(makeDom({ resendStatus: "failed" }))).toBe("failed");
+    expect(getFallbackSendingReason(makeDom({ resendDomainId: "re_1", resendStatus: "pending" }))).toBe("pending");
+    expect(getFallbackSendingReason(makeDom({ resendStatus: "pending" }))).toBe("unsynced"); // missing resendDomainId
+    expect(getFallbackSendingReason(makeDom())).toBe("unsynced");
+
+    // hasVerifiedTestEmail matrix: mode undefined | fallback | custom x resendVerified false | true + DNS broken / suspended
+    expect(hasVerifiedTestEmail(makeDom({ lastTestEmailSentAt: 1700000100000 }))).toBe(false); // undefined mode fails closed
+    expect(hasVerifiedTestEmail(makeDom({ lastTestEmailSentAt: 1700000100000, lastTestEmailMode: "fallback" }))).toBe(true);
+    expect(hasVerifiedTestEmail(makeDom({ lastTestEmailSentAt: 1700000100000, lastTestEmailMode: "custom" }))).toBe(true);
+    expect(
+      hasVerifiedTestEmail(
+        makeDom({
+          resendDomainId: "re_1",
+          resendStatus: "verified",
+          lastTestEmailSentAt: 1700000100000,
+          lastTestEmailMode: "fallback",
+        })
+      )
+    ).toBe(false); // Resend verified requires fresh custom-domain test email!
+    expect(
+      hasVerifiedTestEmail(
+        makeDom({
+          resendDomainId: "re_1",
+          resendStatus: "verified",
+          lastTestEmailSentAt: 1700000100000,
+          lastTestEmailMode: "custom",
+        })
+      )
+    ).toBe(true);
+    expect(
+      hasVerifiedTestEmail(
+        makeDom({
+          status: "suspended",
+          lastTestEmailSentAt: 1700000100000,
+          lastTestEmailMode: "custom",
+        })
+      )
+    ).toBe(false);
+    expect(
+      hasVerifiedTestEmail(
+        makeDom({
+          dnsVerificationState: "failed",
+          lastTestEmailSentAt: 1700000100000,
+          lastTestEmailMode: "custom",
+        })
+      )
+    ).toBe(false);
+
+    // 4. deriveDashboardFallbackReadinessNudges: entitlement gates, urgency ordering, independent test-email clearing
+    const pendingFallback = makeDom({ _id: "dom_pending", name: "pending.example.com", resendDomainId: "re_p", resendStatus: "pending" });
+    const unsyncedFallback = makeDom({ _id: "dom_unsynced", name: "unsynced.example.com" });
+    const failedTestedFallback = makeDom({
+      _id: "dom_failed",
+      name: "failed.example.com",
+      resendDomainId: "re_f",
+      resendStatus: "failed",
+      lastTestEmailSentAt: 1700000200000,
+      lastTestEmailMode: "fallback",
+    });
+
+    // Suppressed during loading, for Free, for suspended/unverified/Resend-verified domains
+    expect(
+      deriveDashboardFallbackReadinessNudges({
+        domains: [pendingFallback],
+        isPro: true,
+        hasManagedOutbound: true,
+        isProLoading: true,
+      })
+    ).toBeNull();
+    expect(
+      deriveDashboardFallbackReadinessNudges({
+        domains: [pendingFallback],
+        isPro: false,
+        hasManagedOutbound: false,
+        isProLoading: false,
+      })
+    ).toBeNull();
+    expect(
+      deriveDashboardFallbackReadinessNudges({
+        domains: [
+          makeDom({ status: "suspended" }),
+          makeDom({ resendDomainId: "re_ok", resendStatus: "verified" }),
+          makeDom({ dnsVerificationState: "pending" }),
+        ],
+        isPro: true,
+        hasManagedOutbound: true,
+        isProLoading: false,
+      })
+    ).toBeNull();
+
+    // isPro without managed_outbound renders Resend nudge only (no blocked test-email CTA)
+    const proNoOutbound = deriveDashboardFallbackReadinessNudges({
+      domains: [unsyncedFallback],
+      isPro: true,
+      hasManagedOutbound: false,
+      isProLoading: false,
+    });
+    expect(proNoOutbound?.resendNudge.ctaEvent).toBe("cta_resend_sync");
+    expect(proNoOutbound?.resendNudge.ctaHref).toBe("/dashboard/settings?domainId=dom_unsynced#dns-dkim");
+    expect(proNoOutbound?.testEmailNudge).toBeNull();
+
+    // Multi-domain urgency: failed (tested) wins Resend nudge, while untested unsynced wins Test-Email nudge!
+    const multiNudges = deriveDashboardFallbackReadinessNudges({
+      domains: [pendingFallback, unsyncedFallback, failedTestedFallback],
+      isPro: true,
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(multiNudges?.resendNudge.domainId).toBe("dom_failed");
+    expect(multiNudges?.resendNudge.tone).toBe("red");
+    expect(multiNudges?.resendNudge.additionalCount).toBe(2);
+    expect(multiNudges?.testEmailNudge?.domainId).toBe("dom_unsynced");
+    expect(multiNudges?.testEmailNudge?.ctaHref).toBe("/dashboard/settings?domainId=dom_unsynced#send-test-email");
+    expect(multiNudges?.testEmailNudge?.additionalCount).toBe(1);
+
+    // Once all fallback domains have a verified fallback test email, testEmailNudge clears while resendNudge stays!
+    const testedOnlyNudges = deriveDashboardFallbackReadinessNudges({
+      domains: [failedTestedFallback],
+      isPro: true,
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(testedOnlyNudges?.resendNudge.domainId).toBe("dom_failed");
+    expect(testedOnlyNudges?.testEmailNudge).toBeNull();
+
+    // Alias-only fallback domain redirects testEmailNudge to Create a mailbox
+    const aliasFallbackNudges = deriveDashboardFallbackReadinessNudges({
+      domains: [makeDom({ _id: "dom_alias", name: "alias.example.com", mailboxCount: 2, writableMailboxCount: 0 })],
+      isPro: true,
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(aliasFallbackNudges?.testEmailNudge?.ctaEvent).toBe("cta_create_mailbox");
+    expect(aliasFallbackNudges?.testEmailNudge?.ctaHref).toBe("/dashboard/mailboxes?domainId=dom_alias");
+    expect(aliasFallbackNudges?.testEmailNudge?.description).toContain("forwarding aliases");
+
+    // Step 2 ("Create a mailbox") demotes to "outline" when Nudge Card 2 already renders primary Create a mailbox for same domain
+    const aliasFallbackChecklist = deriveDashboardOnboardingChecklist({
+      domains: [makeDom({ _id: "dom_alias", name: "alias.example.com", mailboxCount: 2, writableMailboxCount: 0 })],
+      isPro: true,
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(
+      aliasFallbackChecklist?.steps.find((s) => s.id === "create_mailbox")?.ctaStyle
+    ).toBe("outline");
+
+    // 5. deriveDashboardOnboardingChecklist: Free 3/3 completion, Pro 4/4 with Send test email, focus priority, CTA weight coordination
+    expect(
+      deriveDashboardOnboardingChecklist({
+        domains: [pendingFallback],
+        isPro: true,
+        hasManagedOutbound: true,
+        isProLoading: true,
+      })
+    ).toBeNull();
+
+    // Free user with verified DNS + writable mailbox completes cleanly at 3/3 -> returns null (never stuck at 3/4)
+    expect(
+      deriveDashboardOnboardingChecklist({
+        domains: [makeDom()],
+        isPro: false,
+        hasManagedOutbound: false,
+        isProLoading: false,
+      })
+    ).toBeNull();
+
+    // Free user with pending DNS sees 3-step checklist (no Pro test-email dead-end)
+    const freePendingChecklist = deriveDashboardOnboardingChecklist({
+      domains: [makeDom({ status: "pending", dkimStatus: "pending", dnsVerificationState: "pending" })],
+      isPro: false,
+      hasManagedOutbound: false,
+      isProLoading: false,
+    });
+    expect(freePendingChecklist?.totalCount).toBe(3);
+    expect(freePendingChecklist?.completedCount).toBe(2);
+    expect(freePendingChecklist?.steps.some((s) => s.id === "send_test_email")).toBe(false);
+
+    // Pro user with fallback domain gets Step 4 demoted to "outline" because Nudge Card 2 targets the same domain
+    const proFallbackChecklist = deriveDashboardOnboardingChecklist({
+      domains: [pendingFallback],
+      isPro: true,
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(proFallbackChecklist?.totalCount).toBe(4);
+    expect(proFallbackChecklist?.completedCount).toBe(3);
+    const step4Fallback = proFallbackChecklist?.steps.find((s) => s.id === "send_test_email");
+    expect(step4Fallback?.ctaHref).toBe("/dashboard/settings?domainId=dom_pending#send-test-email");
+    expect(step4Fallback?.ctaStyle).toBe("outline");
+
+    // Pro user with Resend-verified domain (no fallback nudge!) gets Step 4 promoted to "primary"
+    const resendVerifiedUntested = makeDom({
+      _id: "dom_ready",
+      name: "ready.example.com",
+      resendDomainId: "re_r",
+      resendStatus: "verified",
+    });
+    const newPendingDomain = makeDom({
+      _id: "dom_new_pending",
+      name: "new.example.com",
+      status: "pending",
+      dkimStatus: "pending",
+      dnsVerificationState: "pending",
+    });
+    const fullyCompleteDomain = makeDom({
+      _id: "dom_done",
+      name: "done.example.com",
+      resendDomainId: "re_d",
+      resendStatus: "verified",
+      lastTestEmailSentAt: 1700000300000,
+      lastTestEmailMode: "custom",
+    });
+    // Multi-domain focus: newest domain is complete, second is pending, third is ready for test email -> picks third!
+    const multiChecklist = deriveDashboardOnboardingChecklist({
+      domains: [fullyCompleteDomain, newPendingDomain, resendVerifiedUntested],
+      isPro: true,
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(multiChecklist?.focusDomainId).toBe("dom_ready");
+    const step4Primary = multiChecklist?.steps.find((s) => s.id === "send_test_email");
+    expect(step4Primary?.ctaStyle).toBe("primary");
+    expect(step4Primary?.ctaHref).toBe("/dashboard/settings?domainId=dom_ready#send-test-email");
+
+    // All non-suspended domains complete -> returns null
+    expect(
+      deriveDashboardOnboardingChecklist({
+        domains: [fullyCompleteDomain, makeDom({ _id: "dom_susp", status: "suspended" })],
+        isPro: true,
+        hasManagedOutbound: true,
+        isProLoading: false,
+      })
+    ).toBeNull();
+
+    // 6. Analytics helpers: SSR safety, CustomEvent zero-PII dispatch, swallowed rejected promise
+    expect(isValidActivationEventPayload({ domainId: "dom_1", event: "cta_send_test_email", surface: "wizard_step_5" })).toBe(true);
+    expect(isValidActivationEventPayload({ domainId: "", event: "cta_send_test_email", surface: "wizard_step_5" })).toBe(false);
+    expect(isValidActivationEventPayload({ domainId: "dom_1", event: "cta_bogus", surface: "wizard_step_5" })).toBe(false);
+    expect(buildActivationEventAttributes({ event: "cta_send_test_email", surface: "wizard_step_5" })).toEqual({
+      "data-analytics-event": "cta_send_test_email",
+      "data-analytics-surface": "wizard_step_5",
+    });
+    expect(emitClientAnalyticsEvent({ event: "cta_send_test_email", surface: "wizard_step_5" })).toBe(false); // window undefined in Bun SSR
+
+    const dispatched = [];
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      dispatchEvent: (ev) => {
+        dispatched.push(ev);
+        return true;
+      },
+    };
+    try {
+      let calledArgs = null;
+      trackActivationEventFireAndForget(
+        { domainId: "  dom_1  ", event: "cta_resend_sync", surface: "dashboard_readiness_nudge" },
+        async (args) => {
+          calledArgs = args;
+          throw new Error("Simulated offline rejection");
+        }
+      );
+      await Promise.resolve();
+      expect(calledArgs).toEqual({
+        domainId: "dom_1",
+        event: "cta_resend_sync",
+        surface: "dashboard_readiness_nudge",
+      });
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0].type).toBe(ACTIVATION_ANALYTICS_CUSTOM_EVENT);
+      expect(dispatched[0].detail).toEqual({
+        category: "activation",
+        event: "cta_resend_sync",
+        surface: "dashboard_readiness_nudge",
+      });
+    } finally {
+      globalThis.window = prevWindow;
+    }
+
+    // 7. SSR Markup checks for WizardStepCompleteContent, DashboardFallbackReadinessNudges, DashboardOnboardingChecklist
+    const wizardVerifiedHtml = renderToStaticMarkup(
+      React.createElement(WizardStepCompleteContent, {
+        domain: makeDom({ _id: "dom/abc", name: "acme.com", resendDomainId: "re_1", resendStatus: "verified" }),
+        effectiveDomainName: "acme.com",
+        mailboxes: [{ name: "support", type: "shared" }],
+        isPro: true,
+        hasManagedOutbound: true,
+        isProLoading: false,
+        onViewDnsRecords: () => {},
+      })
+    );
+    expect(wizardVerifiedHtml).toContain("You&#x27;re all set!");
+    expect(wizardVerifiedHtml).toContain('data-testid="wizard-send-test-email-cta"');
+    expect(wizardVerifiedHtml).toContain('href="/dashboard/settings?domainId=dom%2Fabc#send-test-email"');
+    expect(wizardVerifiedHtml).toContain('data-analytics-event="cta_send_test_email"');
+    expect(wizardVerifiedHtml).toContain('data-analytics-surface="wizard_step_5"');
+    expect(wizardVerifiedHtml).not.toContain('data-testid="wizard-step-complete-fallback-notice"');
+
+    const wizardFallbackHtml = renderToStaticMarkup(
+      React.createElement(WizardStepCompleteContent, {
+        domain: makeDom({ _id: "dom_fb", name: "acme.com" }),
+        effectiveDomainName: "acme.com",
+        mailboxes: [{ name: "support", type: "shared" }],
+        isPro: true,
+        hasManagedOutbound: true,
+        isProLoading: false,
+      })
+    );
+    expect(wizardFallbackHtml).toContain("Core DNS verified");
+    expect(wizardFallbackHtml).toContain('data-testid="wizard-step-complete-fallback-notice"');
+    expect(wizardFallbackHtml).toContain("not synced with Resend yet");
+    expect(wizardFallbackHtml).toContain('href="/dashboard/settings?domainId=dom_fb#dns-dkim"');
+    expect(wizardFallbackHtml).toContain('data-analytics-event="cta_resend_sync"');
+    expect(wizardFallbackHtml).toContain('href="/dashboard/settings?domainId=dom_fb#send-test-email"');
+
+    const wizardAliasOnlyHtml = renderToStaticMarkup(
+      React.createElement(WizardStepCompleteContent, {
+        domain: makeDom({ _id: "dom_a", name: "acme.com", resendDomainId: "re_1", resendStatus: "verified" }),
+        effectiveDomainName: "acme.com",
+        mailboxes: [{ name: "sales", type: "alias" }],
+        isPro: true,
+        hasManagedOutbound: true,
+        isProLoading: false,
+      })
+    );
+    expect(wizardAliasOnlyHtml).toContain('data-testid="wizard-create-mailbox-cta"');
+    expect(wizardAliasOnlyHtml).toContain('href="/dashboard/mailboxes?domainId=dom_a"');
+    expect(wizardAliasOnlyHtml).not.toContain('data-testid="wizard-send-test-email-cta"');
+
+    const wizardFreeHtml = renderToStaticMarkup(
+      React.createElement(WizardStepCompleteContent, {
+        domain: makeDom({ _id: "dom_free", name: "acme.com" }),
+        effectiveDomainName: "acme.com",
+        mailboxes: [{ name: "support", type: "shared" }],
+        isPro: false,
+        hasManagedOutbound: false,
+        isProLoading: false,
+      })
+    );
+    expect(wizardFreeHtml).not.toContain('data-testid="wizard-send-test-email-cta"');
+    expect(wizardFreeHtml).not.toContain('data-testid="wizard-step-complete-fallback-notice"');
+    expect(wizardFreeHtml).toContain("Open Web Mail");
+
+    const nudgesHtml = renderToStaticMarkup(
+      React.createElement(DashboardFallbackReadinessNudges, { model: multiNudges })
+    );
+    expect(nudgesHtml).toContain('aria-label="Sending readiness actions"');
+    expect(nudgesHtml).not.toContain('role="alert"');
+    expect(nudgesHtml).toContain('data-testid="nudge-resend-verification"');
+    expect(nudgesHtml).toContain('data-testid="nudge-test-email-readiness"');
+    expect(nudgesHtml).toContain("+2 more on fallback");
+    expect(nudgesHtml).toContain('href="/dashboard/settings?domainId=dom_failed#dns-dkim"');
+    expect(nudgesHtml).toContain('href="/dashboard/settings?domainId=dom_unsynced#send-test-email"');
+    expect(nudgesHtml).toContain('data-analytics-surface="dashboard_readiness_nudge"');
+
+    const checklistHtml = renderToStaticMarkup(
+      React.createElement(DashboardOnboardingChecklist, { model: multiChecklist })
+    );
+    expect(checklistHtml).toContain('data-testid="dashboard-onboarding-checklist"');
+    expect(checklistHtml).toContain('role="progressbar"');
+    expect(checklistHtml).toContain("ready.example.com");
+    expect(checklistHtml).toContain("3 of 4 steps complete");
+    expect(checklistHtml).toContain("Completed: ");
+    expect(checklistHtml).toContain("Pending: ");
+    expect(checklistHtml).toContain('href="/dashboard/settings?domainId=dom_ready#send-test-email"');
+    expect(checklistHtml).toContain('data-analytics-event="cta_send_test_email"');
+    expect(checklistHtml).toContain('data-analytics-surface="dashboard_onboarding_checklist"');
+    expect(checklistHtml).toContain("min-h-10");
+
+    // 8. Static Rules-of-Hooks guard: DashboardDomainsLive MUST declare all hooks before its first conditional return
+    const dashboardSrc = fs.readFileSync(
+      path.join(import.meta.dir, "app/(app)/(private)/dashboard/page.tsx"),
+      "utf8"
+    );
+    const liveFnMatch = dashboardSrc.match(
+      /function DashboardDomainsLive[\s\S]*?(?=\nfunction DomainsUnavailableState)/
+    );
+    expect(liveFnMatch).toBeTruthy();
+    const liveFnBody = liveFnMatch[0];
+    const firstEarlyReturnIdx = liveFnBody.indexOf("if (isAuthLoading");
+    expect(firstEarlyReturnIdx).toBeGreaterThan(0);
+    const afterEarlyReturn = liveFnBody.slice(firstEarlyReturnIdx);
+    expect(afterEarlyReturn).not.toMatch(/\buse(?:Memo|Effect|State|Ref|Callback|Query|Mutation|ConvexAuth)\s*\(/);
   });
 });

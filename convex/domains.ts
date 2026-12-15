@@ -35,6 +35,7 @@ import {
   markDomainVerifiedHandler,
   markKeyGenerationFailedHandler,
   promoteStagedDkimKeyHandler,
+  recordActivationEventHandler,
   recoverStaleVerifyingDomainHandler,
   releaseResendLockHandler,
   releaseVerificationLockHandler,
@@ -463,5 +464,34 @@ export const applyResendVerificationResult = internalMutation({
   },
   handler: async (ctx, args) => {
     return await applyResendVerificationResultHandler(ctx, args);
+  },
+});
+
+const activationEventValidator = v.union(
+  v.literal("cta_send_test_email"),
+  v.literal("cta_resend_sync"),
+  v.literal("cta_resend_verify"),
+  v.literal("cta_verify_dns"),
+  v.literal("cta_create_mailbox")
+);
+
+const activationSurfaceValidator = v.union(
+  v.literal("wizard_step_5"),
+  v.literal("dashboard_onboarding_checklist"),
+  v.literal("dashboard_readiness_nudge"),
+  v.literal("dashboard_domain_card")
+);
+
+/**
+ * Bounded, owner-authorized activation CTA event recorder persisted into `activityLog`.
+ */
+export const recordActivationEvent = mutation({
+  args: {
+    domainId: v.string(),
+    event: activationEventValidator,
+    surface: activationSurfaceValidator,
+  },
+  handler: async (ctx, args) => {
+    return await recordActivationEventHandler(ctx, args);
   },
 });
