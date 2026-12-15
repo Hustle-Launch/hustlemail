@@ -7,7 +7,12 @@
 import { QueryCtx, MutationCtx } from "../_generated/server";
 import { Doc, Id } from "../_generated/dataModel";
 import type { FunctionReference } from "convex/server";
-import { requireDomainOwnership, requireIdentity } from "./auth";
+import {
+  getVerifiedIdentityEmail,
+  requireDomainOwnership,
+  requireIdentity,
+} from "./auth";
+import { findSuppressedRecipientsForDomain } from "./delivery";
 import {
   DNS_VERIFY_LEASE_MS,
   FIRST_AUTO_CHECK_DELAY_MS,
@@ -33,6 +38,7 @@ import {
   formatZoneFileTxtValue,
   getNextDnsRetryDelayMs,
   isDomainDkimVerified,
+  isDomainResendVerified,
   isDomainSendReady,
   isValidDkimFqdn,
   isValidDkimPublicKey,
@@ -48,12 +54,19 @@ import {
   type ResendDomainStatus,
 } from "./dkim_shared";
 import {
+  MAX_ACTIVE_OUTBOUND_PER_MAILBOX,
   MAX_DOMAINS,
   MAX_MAILBOXES_PER_DOMAIN,
   getRecentUtcDayRange,
   toSafeDomain,
   toUtcDayKey,
 } from "./limits";
+import { isValidEmailAddress } from "./mailboxes";
+import {
+  buildDomainTestEmailTargetId,
+  resolveProGateSecret,
+  verifyProGateToken,
+} from "./pro_gate";
 import {
   RESEND_RETRY_AFTER_MAX_MS,
   RESEND_RETRY_AFTER_MIN_MS,
@@ -2933,5 +2946,239 @@ export async function applyResendVerificationResultHandler(
     ...(computed.resendNextCheckAt !== undefined
       ? { resendNextCheckAt: computed.resendNextCheckAt }
       : {}),
+  };
+}
+
+export const TEST_EMAIL_COOLDOWN_MS = 60_000;
+export const MAX_DAILY_TEST_EMAILS_PER_OWNER = 5;
+
+export interface ClaimDomainTestEmailResult {
+  domainId: Id<"domains">;
+  domainName: string;
+  mailboxId: Id<"mailboxes">;
+  mailboxAddress: string;
+  resendVerified: boolean;
+  dailyUsed: number;
+  dailyLimit: number;
+}
+
+/**
+ * Atomically authorizes and rate-limits a Pro-gated domain test email sent strictly to the
+ * signed-in owner's verified account email.
+ *
+ * Security & Reliability invariants:
+ * - Verifies `requireIdentity` and HMAC `proGateToken` (bound to userId, mailboxId, domainId,
+ *   and normalized recipientEmail) BEFORE touching any DB rows (blocks direct browser abuse).
+ * - Cross-checks JWT email claim when present and rejects explicitly unverified claims.
+ * - Accepts string IDs and validates via `normalizeId` + ownership so missing/malformed/foreign
+ *   domain or mailbox IDs throw uniform Unauthorized errors (no existence oracle).
+ * - Pre-checks non-alias, `!suspended`, `isDomainSendReady`, workspace `suppressions`, and
+ *   active outbound queue cap BEFORE stamping `testEmailRateLimits` so failed preconditions
+ *   never burn user quota.
+ * - Checks rolling UTC daily cap (5/day) BEFORE 60s cooldown and anchors state in internal-only
+ *   `testEmailRateLimits` (immune to `users.remove` and domain delete/recreate).
+ */
+export async function claimDomainTestEmailHandler(
+  ctx: MutationCtx,
+  args: {
+    domainId: string;
+    mailboxId: string;
+    recipientEmail: string;
+    proGateToken: string;
+  },
+  deps?: {
+    secret?: string | null;
+    nowMs?: number;
+  }
+): Promise<ClaimDomainTestEmailResult> {
+  const nowMs = deps?.nowMs ?? Date.now();
+  const identity = await requireIdentity(ctx);
+
+  const trimmedDomainId =
+    typeof args.domainId === "string" ? args.domainId.trim() : "";
+  const trimmedMailboxId =
+    typeof args.mailboxId === "string" ? args.mailboxId.trim() : "";
+  const normalizedRecipient =
+    typeof args.recipientEmail === "string"
+      ? args.recipientEmail.trim().toLowerCase()
+      : "";
+
+  if (!isValidEmailAddress(normalizedRecipient)) {
+    throw new Error("Valid email address required");
+  }
+
+  // Verify server-to-server HMAC Pro-gate token BEFORE any database reads or writes
+  const secret =
+    deps?.secret !== undefined ? deps.secret : resolveProGateSecret(process.env);
+  const gateCheck = await verifyProGateToken({
+    secret,
+    token: args.proGateToken,
+    payload: {
+      userId: identity.subject,
+      mailboxId: trimmedMailboxId,
+      action: "domains:testEmail",
+      targetId: buildDomainTestEmailTargetId(
+        trimmedDomainId,
+        normalizedRecipient
+      ),
+    },
+    nowMs,
+  });
+  if (!gateCheck.ok) {
+    throw new Error(`Unauthorized: ${gateCheck.reason}`);
+  }
+
+  // Defense-in-depth cross-check against Convex JWT email claims when present
+  if (identity.emailVerified === false) {
+    throw new Error("Account email mismatch: verified account email required");
+  }
+  const jwtEmail = getVerifiedIdentityEmail(identity);
+  if (jwtEmail && jwtEmail !== normalizedRecipient) {
+    throw new Error(
+      "Account email mismatch: refresh your session and try again"
+    );
+  }
+
+  const normalizedDomainId = trimmedDomainId
+    ? ctx.db.normalizeId("domains", trimmedDomainId)
+    : null;
+  if (!normalizedDomainId) {
+    throw new Error("Unauthorized: Domain not found or access denied");
+  }
+  const domain = await ctx.db.get(normalizedDomainId);
+  if (!domain || domain.ownerId !== identity.subject) {
+    throw new Error("Unauthorized: Domain not found or access denied");
+  }
+
+  const normalizedMailboxId = trimmedMailboxId
+    ? ctx.db.normalizeId("mailboxes", trimmedMailboxId)
+    : null;
+  if (!normalizedMailboxId) {
+    throw new Error("Unauthorized: Mailbox not found or access denied");
+  }
+  const mailbox = await ctx.db.get(normalizedMailboxId);
+  if (!mailbox || mailbox.domainId !== domain._id) {
+    throw new Error("Unauthorized: Mailbox not found or access denied");
+  }
+
+  if (mailbox.type === "alias") {
+    throw new Error("Alias mailboxes cannot send email");
+  }
+  if (domain.status === "suspended") {
+    throw new Error("Domain is suspended and cannot send email");
+  }
+  if (!isDomainSendReady(domain)) {
+    throw new Error(
+      "Domain must be active and DKIM-verified before sending a test email"
+    );
+  }
+
+  // Re-check workspace suppressions BEFORE burning rate-limit quota
+  const suppressed = await findSuppressedRecipientsForDomain(
+    ctx,
+    domain._id,
+    [normalizedRecipient]
+  );
+  if (suppressed.length > 0) {
+    throw new Error(
+      `Cannot send to suppressed recipient(s): ${suppressed.join(", ")}`
+    );
+  }
+
+  // Pre-check active outbound queue cap BEFORE burning rate-limit quota
+  const counterRow = await ctx.db
+    .query("mailboxCounters")
+    .withIndex("by_mailbox", (q) => q.eq("mailboxId", mailbox._id))
+    .first();
+  if (
+    counterRow &&
+    typeof counterRow.outboundPending === "number" &&
+    counterRow.outboundPending >= MAX_ACTIVE_OUTBOUND_PER_MAILBOX
+  ) {
+    throw new Error(
+      `Outbound queue is full (maximum ${MAX_ACTIVE_OUTBOUND_PER_MAILBOX} queued messages per mailbox). Wait for pending sends to complete.`
+    );
+  } else if (!counterRow || counterRow.outboundPending === undefined) {
+    let activeCount = 0;
+    for (const activeStatus of ["queued", "sending", "retrying"] as const) {
+      const remaining = MAX_ACTIVE_OUTBOUND_PER_MAILBOX - activeCount;
+      if (remaining <= 0) break;
+      const rows = await ctx.db
+        .query("outboundQueue")
+        .withIndex("by_mailbox_status", (q) =>
+          q.eq("mailboxId", mailbox._id).eq("status", activeStatus)
+        )
+        .take(remaining);
+      activeCount += rows.length;
+    }
+    if (activeCount >= MAX_ACTIVE_OUTBOUND_PER_MAILBOX) {
+      throw new Error(
+        `Outbound queue is full (maximum ${MAX_ACTIVE_OUTBOUND_PER_MAILBOX} queued messages per mailbox). Wait for pending sends to complete.`
+      );
+    }
+  }
+
+  // Atomic per-owner rolling UTC daily cap (checked FIRST) + 60s cooldown
+  const dayKey = toUtcDayKey(nowMs);
+  const existingLimit = await ctx.db
+    .query("testEmailRateLimits")
+    .withIndex("by_owner_clerk_id", (q) =>
+      q.eq("ownerClerkId", identity.subject)
+    )
+    .first();
+
+  const todayCount =
+    existingLimit && existingLimit.dayKey === dayKey
+      ? existingLimit.dailyCount
+      : 0;
+
+  if (todayCount >= MAX_DAILY_TEST_EMAILS_PER_OWNER) {
+    const d = new Date(nowMs);
+    const nextUtcMidnightMs = Date.UTC(
+      d.getUTCFullYear(),
+      d.getUTCMonth(),
+      d.getUTCDate() + 1
+    );
+    const remainingDayMs = Math.max(1000, nextUtcMidnightMs - nowMs);
+    throw new Error(
+      `Daily test email limit reached (max ${MAX_DAILY_TEST_EMAILS_PER_OWNER} per day) (retry_after_ms:${remainingDayMs})`
+    );
+  }
+
+  const lastSentAt = existingLimit?.lastSentAt ?? 0;
+  if (lastSentAt > 0 && nowMs - lastSentAt < TEST_EMAIL_COOLDOWN_MS) {
+    const remainingMs = Math.max(
+      1000,
+      TEST_EMAIL_COOLDOWN_MS - (nowMs - lastSentAt)
+    );
+    throw new Error(
+      `Please wait before sending another test email (retry_after_ms:${remainingMs})`
+    );
+  }
+
+  const nextDailyCount = todayCount + 1;
+  if (existingLimit) {
+    await ctx.db.patch(existingLimit._id, {
+      lastSentAt: nowMs,
+      dayKey,
+      dailyCount: nextDailyCount,
+    });
+  } else {
+    await ctx.db.insert("testEmailRateLimits", {
+      ownerClerkId: identity.subject,
+      lastSentAt: nowMs,
+      dayKey,
+      dailyCount: nextDailyCount,
+    });
+  }
+
+  return {
+    domainId: domain._id,
+    domainName: domain.name,
+    mailboxId: mailbox._id,
+    mailboxAddress: `${mailbox.name}@${domain.name}`,
+    resendVerified: isDomainResendVerified(domain),
+    dailyUsed: nextDailyCount,
+    dailyLimit: MAX_DAILY_TEST_EMAILS_PER_OWNER,
   };
 }

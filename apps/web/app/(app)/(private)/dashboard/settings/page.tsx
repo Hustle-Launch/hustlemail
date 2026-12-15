@@ -38,6 +38,7 @@ import {
   DomainSelectorBar,
 } from "@/components/dashboard/dashboard-convex-states";
 import { DomainDnsPanel } from "@/components/dashboard/domain-dns-panel";
+import { DomainTestEmailCard } from "@/components/dashboard/domain-test-email-card";
 import {
   MailboxSummary,
   SafeDomainRecord,
@@ -476,6 +477,7 @@ function DomainSettingsLiveSection({
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
   const [isFormBusy, setIsFormBusy] = useState(false);
   const [isDnsBusy, setIsDnsBusy] = useState(false);
+  const [isTestEmailBusy, setIsTestEmailBusy] = useState(false);
 
   useEffect(() => {
     if (!domains || !wasInvalidRequest) return;
@@ -539,7 +541,7 @@ function DomainSettingsLiveSection({
         domains={domainList}
         selectedDomainId={selectedDomain._id}
         onSelectDomain={handleSelectDomain}
-        disabled={isFormBusy || isDnsBusy}
+        disabled={isFormBusy || isDnsBusy || isTestEmailBusy}
       />
 
       {fallbackNotice && (
@@ -562,54 +564,67 @@ function DomainSettingsLiveSection({
         </div>
       )}
 
-      {/* Card 1: DNS & DKIM Verification */}
-      <section
-        id="dns-dkim"
-        aria-labelledby="domain-dns-dkim-heading"
-        className="scroll-mt-20 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
-      >
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
-            <Terminal className="h-5 w-5 text-indigo-400" aria-hidden="true" />
-          </div>
-          <div>
-            <h2
-              id="domain-dns-dkim-heading"
-              className="text-lg font-medium text-white"
+      <ProEntitlementBridge>
+        {({ isPro, hasManagedOutbound, isProLoading }) => (
+          <>
+            {/* Card 1: DNS & DKIM Verification */}
+            <section
+              id="dns-dkim"
+              aria-labelledby="domain-dns-dkim-heading"
+              className="scroll-mt-20 rounded-xl border border-zinc-800 bg-zinc-900/50 p-6 space-y-5"
             >
-              DNS &amp; DKIM Verification
-            </h2>
-            <p className="text-sm text-zinc-400">
-              Exact Resend custom-sending records, per-domain 2048-bit RSA DKIM,
-              MX, SPF, and DMARC records, live verification status, and key
-              rotation
-            </p>
-          </div>
-        </div>
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10">
+                  <Terminal className="h-5 w-5 text-indigo-400" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2
+                    id="domain-dns-dkim-heading"
+                    className="text-lg font-medium text-white"
+                  >
+                    DNS &amp; DKIM Verification
+                  </h2>
+                  <p className="text-sm text-zinc-400">
+                    Exact Resend custom-sending records, per-domain 2048-bit RSA DKIM,
+                    MX, SPF, and DMARC records, live verification status, and key
+                    rotation
+                  </p>
+                </div>
+              </div>
 
-        {dnsRecords === undefined ? (
-          <div
-            aria-busy="true"
-            className="h-48 rounded-lg bg-zinc-800/50 animate-pulse"
-          />
-        ) : (
-          <ProEntitlementBridge>
-            {({ isPro, isProLoading }) => (
-              <DomainDnsPanel
-                key={selectedDomain._id}
-                domain={selectedDomain}
-                dnsRecords={dnsRecords}
-                view="full"
-                showDkimRotation
-                isPro={isPro}
-                isProLoading={isProLoading}
-                onStatusAnnounce={setStatusAnnouncement}
-                onBusyChange={setIsDnsBusy}
-              />
-            )}
-          </ProEntitlementBridge>
+              {dnsRecords === undefined ? (
+                <div
+                  aria-busy="true"
+                  className="h-48 rounded-lg bg-zinc-800/50 animate-pulse"
+                />
+              ) : (
+                <DomainDnsPanel
+                  key={selectedDomain._id}
+                  domain={selectedDomain}
+                  dnsRecords={dnsRecords}
+                  view="full"
+                  showDkimRotation
+                  isPro={isPro}
+                  isProLoading={isProLoading}
+                  onStatusAnnounce={setStatusAnnouncement}
+                  onBusyChange={setIsDnsBusy}
+                />
+              )}
+            </section>
+
+            {/* Card 2: In-App Send Test Email */}
+            <DomainTestEmailCard
+              key={selectedDomain._id}
+              domain={selectedDomain}
+              mailboxes={mailboxes}
+              hasManagedOutbound={hasManagedOutbound}
+              isProLoading={isProLoading}
+              onStatusAnnounce={setStatusAnnouncement}
+              onBusyChange={setIsTestEmailBusy}
+            />
+          </>
         )}
-      </section>
+      </ProEntitlementBridge>
 
       {/* Card 2: Domain Email Settings */}
       <section

@@ -38,6 +38,7 @@ import {
   CheckCircle2,
   CloudOff,
   AlertTriangle,
+  Shield,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,9 +75,11 @@ import {
 } from "@/lib/attachments";
 import {
   formatConvexError,
+  getComposeSenderIndicatorState,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
   isDomainSendReady,
+  type ComposeSenderIndicatorState,
 } from "@/lib/domains";
 import {
   DRAFT_AUTOSAVE_DEBOUNCE_MS,
@@ -190,6 +193,8 @@ export interface ComposeEditorProps {
   initialAutoFlush?: boolean;
   initialConflictDraft?: SanitizedRestoredDraft | null;
   currentUserId?: string | null;
+  hasManagedOutbound?: boolean;
+  isProLoading?: boolean;
   submitError?: ComposeErrorBanner | null;
   deliveredRecovery?: DeliveredRecoveryState | null;
   isRetryingSave?: boolean;
@@ -370,6 +375,148 @@ export function DraftConflictBanner({
   );
 }
 
+/**
+ * Pure, SSR-testable Webmail Compose sender indicator rendered directly beneath the From selector.
+ * Reads `getComposeSenderIndicatorState` (zero duplicated domain verification predicates) and
+ * uses `font-mono` spans (avoiding global `code` box backgrounds) with WCAG AA dark-surface tokens.
+ */
+export function ComposeSenderIndicator({
+  id = "compose-sender-indicator",
+  state,
+}: {
+  id?: string;
+  state: ComposeSenderIndicatorState;
+}) {
+  if (state.kind === "loading") {
+    return (
+      <div
+        id={id}
+        data-testid="compose-sender-indicator"
+        data-sender-mode="loading"
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground min-w-0"
+      >
+        <span>
+          Reply-To:{" "}
+          <span className="font-mono break-all">{state.mailboxAddress}</span>
+        </span>
+      </div>
+    );
+  }
+
+  if (state.kind === "pro_required") {
+    return (
+      <div
+        id={id}
+        data-testid="compose-sender-indicator"
+        data-sender-mode="pro_required"
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0"
+      >
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-950/25 px-2.5 py-0.5 font-medium text-indigo-200">
+          <Shield className="h-3 w-3 shrink-0 text-indigo-300" aria-hidden="true" />
+          <span>Pro required</span>
+        </span>
+        <span className="text-muted-foreground break-words">
+          Managed outbound email requires HustleMail Pro.
+        </span>
+        <Link
+          href={state.upgradeHref}
+          className="font-medium text-indigo-300 underline hover:text-indigo-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded"
+        >
+          View Pro plan
+        </Link>
+      </div>
+    );
+  }
+
+  if (state.kind === "blocked") {
+    const pillClass =
+      state.reason === "suspended" || state.reason === "failed"
+        ? "border-red-500/40 bg-red-500/15 text-red-200"
+        : state.reason === "verifying"
+          ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-200"
+          : "border-amber-500/40 bg-amber-500/15 text-amber-200";
+    return (
+      <div
+        id={id}
+        data-testid="compose-sender-indicator"
+        data-sender-mode="blocked"
+        data-blocked-reason={state.reason}
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0"
+      >
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium ${pillClass}`}
+        >
+          {state.reason === "verifying" ? (
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+          ) : (
+            <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+          )}
+          <span>{state.label}</span>
+        </span>
+        <span className="text-muted-foreground break-words">{state.detail}</span>
+      </div>
+    );
+  }
+
+  if (state.kind === "custom") {
+    return (
+      <div
+        id={id}
+        data-testid="compose-sender-indicator"
+        data-sender-mode="custom"
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0"
+      >
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-300">
+          <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>Custom domain</span>
+        </span>
+        <span className="text-muted-foreground break-words">
+          Sends from{" "}
+          <span className="font-mono text-foreground break-all">
+            {state.fromAddress}
+          </span>
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      id={id}
+      data-testid="compose-sender-indicator"
+      data-sender-mode="fallback"
+      data-fallback-reason={state.reason}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0"
+    >
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-medium text-amber-200">
+        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>Fallback sender</span>
+      </span>
+      <span className="text-muted-foreground break-words">
+        Sends from{" "}
+        <span className="font-mono text-foreground break-all">
+          {state.fromAddress}
+        </span>{" "}
+        · Reply-To:{" "}
+        <span className="font-mono break-all">{state.replyTo}</span> ·{" "}
+        {state.detail}
+      </span>
+      {state.actionHref && state.actionLabel ? (
+        <Link
+          href={state.actionHref}
+          className="font-medium text-indigo-300 underline hover:text-indigo-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded shrink-0"
+        >
+          {state.actionLabel}
+        </Link>
+      ) : (
+        <span className="text-muted-foreground">
+          Ask the domain owner to verify Resend DNS in Domain Settings.
+        </span>
+      )}
+    </div>
+  );
+}
+
 function isLikelyNetworkError(err: unknown): boolean {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     return true;
@@ -400,6 +547,8 @@ export function ComposeEditor({
   initialAutoFlush = false,
   initialConflictDraft = null,
   currentUserId = null,
+  hasManagedOutbound = false,
+  isProLoading = false,
   submitError = null,
   deliveredRecovery = null,
   isRetryingSave = false,
@@ -557,6 +706,21 @@ export function ComposeEditor({
   const isDomainInactive = Boolean(
     selectedMailbox && !isDomainSendReady(selectedMailbox.domain)
   );
+  const senderIndicatorState = selectedMailbox
+    ? getComposeSenderIndicatorState({
+        mailbox: selectedMailbox,
+        hasManagedOutbound,
+        isProLoading,
+      })
+    : null;
+  const fromDescribedBy = [
+    senderIndicatorState ? "compose-sender-indicator" : null,
+    (hasAnyAttachments || Boolean(activeDraftId)) && mailboxes.length > 1
+      ? "compose-from-locked-hint"
+      : null,
+  ]
+    .filter((token): token is string => Boolean(token))
+    .join(" ");
   const effectiveSingleMaxBytes = clampEffectiveSingleAttachmentMax(
     selectedMailbox?.domain.config?.maxAttachmentSize
   );
@@ -1948,59 +2112,80 @@ export function ComposeEditor({
       {/* Envelope fields */}
       <div className="border-b shrink-0">
         {/* From / Reply-To Mailbox */}
-        <div className="flex flex-wrap items-center px-4 py-2 gap-2">
-          <label
-            htmlFor="compose-from"
-            className="text-sm text-muted-foreground w-14 shrink-0"
-          >
-            From
-          </label>
-          <select
-            id="compose-from"
-            value={effectiveMailboxId}
-            disabled={isFromLocked}
-            aria-describedby={
-              (hasAnyAttachments || Boolean(activeDraftId)) &&
-              mailboxes.length > 1
-                ? "compose-from-locked-hint"
-                : undefined
-            }
-            onChange={(e) => {
-              setMailboxId(e.target.value);
-              if (validationError) setValidationError(null);
-            }}
-            className="flex h-8 min-w-[12rem] flex-1 sm:flex-none rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-75"
-          >
-            {mailboxes.map((mb) => {
-              const ready = isDomainSendReady(mb.domain);
-              const suffix = ready
-                ? ""
-                : ` (${getDomainStatusMeta(getEffectiveDomainStatus(mb.domain)).label})`;
-              return (
-                <option key={mb._id} value={mb._id}>
-                  {getMailboxEmailAddress(mb)}
-                  {suffix}
-                </option>
-              );
-            })}
-          </select>
-          {selectedMailbox && (
-            <span className="text-xs text-muted-foreground">
-              Delivered via HustleMail managed relay · Reply-To:{" "}
-              {getMailboxEmailAddress(selectedMailbox)}
-            </span>
+        <div className="px-4 py-2 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="compose-from"
+              className="text-sm text-muted-foreground w-14 shrink-0"
+            >
+              From
+            </label>
+            <select
+              id="compose-from"
+              value={effectiveMailboxId}
+              disabled={isFromLocked}
+              aria-describedby={fromDescribedBy || undefined}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setMailboxId(nextId);
+                if (validationError) setValidationError(null);
+                const nextMb = mailboxes.find((mb) => mb._id === nextId);
+                if (nextMb) {
+                  const nextState = getComposeSenderIndicatorState({
+                    mailbox: nextMb,
+                    hasManagedOutbound,
+                    isProLoading,
+                  });
+                  if (nextState.kind === "custom") {
+                    setStatusAnnouncement(
+                      `Sender updated: sends from verified custom domain ${nextState.fromAddress}.`
+                    );
+                  } else if (nextState.kind === "fallback") {
+                    setStatusAnnouncement(
+                      `Sender updated: sends from fallback ${nextState.fromAddress} with Reply-To ${nextState.replyTo}.`
+                    );
+                  } else if (nextState.kind === "blocked") {
+                    setStatusAnnouncement(
+                      `Sender updated: ${nextState.label}. ${nextState.detail}`
+                    );
+                  }
+                }
+              }}
+              className="flex h-8 min-w-[12rem] flex-1 sm:flex-none rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-75"
+            >
+              {mailboxes.map((mb) => {
+                const ready = isDomainSendReady(mb.domain);
+                const suffix = ready
+                  ? ""
+                  : ` (${getDomainStatusMeta(getEffectiveDomainStatus(mb.domain)).label})`;
+                return (
+                  <option key={mb._id} value={mb._id}>
+                    {getMailboxEmailAddress(mb)}
+                    {suffix}
+                  </option>
+                );
+              })}
+            </select>
+            {(hasAnyAttachments || Boolean(activeDraftId)) &&
+              mailboxes.length > 1 && (
+                <span
+                  id="compose-from-locked-hint"
+                  className="text-xs text-muted-foreground"
+                >
+                  {activeDraftId
+                    ? "(Sender mailbox is locked once draft is saved)"
+                    : "(Remove attachments to switch sender mailbox)"}
+                </span>
+              )}
+          </div>
+          {senderIndicatorState && (
+            <div className="sm:pl-16 min-w-0">
+              <ComposeSenderIndicator
+                id="compose-sender-indicator"
+                state={senderIndicatorState}
+              />
+            </div>
           )}
-          {(hasAnyAttachments || Boolean(activeDraftId)) &&
-            mailboxes.length > 1 && (
-              <span
-                id="compose-from-locked-hint"
-                className="text-xs text-muted-foreground"
-              >
-                {activeDraftId
-                  ? "(Sender mailbox is locked once draft is saved)"
-                  : "(Remove attachments to switch sender mailbox)"}
-              </span>
-            )}
         </div>
 
         {/* To */}

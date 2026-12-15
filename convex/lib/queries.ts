@@ -108,7 +108,9 @@ export async function listMailboxesHandler(
       | "resendNextCheckAt"
       | "resendLastSyncAttemptAt"
       | "resendLastError"
-    >;
+    > & {
+      resendVerified: boolean;
+    };
     const toMemberSafeDomain = (doc: Doc<"domains">): MemberSafeDomain => {
       const {
         ownerId: _ownerId,
@@ -136,7 +138,10 @@ export async function listMailboxesHandler(
         resendLastError: _resendLastError,
         ...memberSafe
       } = toSafeDomain(doc);
-      return memberSafe;
+      return {
+        ...memberSafe,
+        resendVerified: isDomainResendVerified(doc),
+      };
     };
 
     const byMailboxId = new Map<

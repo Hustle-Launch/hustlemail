@@ -4,10 +4,12 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextRequest } from "next/server";
 import {
+  DEFAULT_FALLBACK_SENDER_EMAIL,
   formatConvexError,
   formatFullDnsHost,
   formatResendRecordLabel,
   formatZoneFileTxtValue,
+  getComposeSenderIndicatorState,
   getDomainStatusMeta,
   getEffectiveDomainStatus,
   getPendingMailboxesToCreate,
@@ -16,9 +18,11 @@ import {
   isAlreadyExistsError,
   isDomainResendVerified,
   isDomainSendReady,
+  isEffectiveResendVerified,
   isValidPublicDomain,
   parseForwardToInput,
   resolveSelectedDomainId,
+  resolveTestEmailDeliveryState,
   shouldAutoAdvanceVerifiedStep,
   splitDnsTxtChunks,
   validateDisplayName,
@@ -31,6 +35,7 @@ import {
 import { handleDnsGet } from "./lib/api/dns";
 import { buildDomainSecurityChecks } from "./app/(app)/(private)/dashboard/security/page";
 import { DomainDnsPanelContent } from "./components/dashboard/domain-dns-panel";
+import { DomainTestEmailCardContent } from "./components/dashboard/domain-test-email-card";
 import { ConvexEnabledContext } from "./components/convex-provider";
 import { ClerkEnabledContext } from "./components/clerk-provider";
 import { BillingPanel } from "./components/billing/billing-panel";
@@ -1031,5 +1036,286 @@ describe("Dashboard fallback render safety (SSR)", () => {
     expect(verifyFallbackHtml).toContain("Continue (use fallback until Resend verifies)");
     expect(verifyFallbackHtml).toContain('data-testid="resend-verify-checks"');
     expect(verifyFallbackHtml).toContain("Copy priority (10)");
+  });
+
+  test("Compose sender indicator helpers, test-email delivery status resolver, and DomainTestEmailCardContent SSR cover all states", () => {
+    const samplePub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+
+    // 1. isEffectiveResendVerified fails closed on suspended or missing both resendVerified & resendDomainId
+    expect(isEffectiveResendVerified({ status: "active", resendVerified: true })).toBe(true);
+    expect(isEffectiveResendVerified({ status: "suspended", resendVerified: true })).toBe(false);
+    expect(isEffectiveResendVerified({ status: "active", resendVerified: false, resendDomainId: "re_1", resendStatus: "verified" })).toBe(false);
+    expect(isEffectiveResendVerified({ status: "active", resendStatus: "verified" })).toBe(false); // member payload without resendVerified or resendDomainId
+    expect(isEffectiveResendVerified({ status: "active", resendDomainId: "re_1", resendStatus: "verified" })).toBe(true);
+
+    // 2. getComposeSenderIndicatorState covers every precedence branch
+    const readyDomain = {
+      _id: "dom_1",
+      name: "acme.com",
+      status: "active",
+      dkimSelector: "hm20261214aabbcc",
+      dkimPublicKey: samplePub,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      resendStatus: "verified",
+      resendVerified: true,
+    };
+    const makeMb = (domainOverrides = {}, role = "owner") => ({
+      name: "support",
+      role,
+      domain: { ...readyDomain, ...domainOverrides },
+    });
+
+    // Suspended takes precedence over BOTH Free and Pro
+    const suspendedFree = getComposeSenderIndicatorState({
+      mailbox: makeMb({ status: "suspended" }),
+      hasManagedOutbound: false,
+      isProLoading: false,
+    });
+    expect(suspendedFree.kind).toBe("blocked");
+    expect(suspendedFree.reason).toBe("suspended");
+    expect(suspendedFree.detail).toContain("suspended");
+
+    // Pro loading suppresses Free upsell flash
+    expect(
+      getComposeSenderIndicatorState({
+        mailbox: makeMb(),
+        hasManagedOutbound: false,
+        isProLoading: true,
+      }).kind
+    ).toBe("loading");
+
+    // Free user sees pro_required with /dashboard/billing CTA
+    const freeState = getComposeSenderIndicatorState({
+      mailbox: makeMb({}, "member"),
+      hasManagedOutbound: false,
+      isProLoading: false,
+    });
+    expect(freeState.kind).toBe("pro_required");
+    expect(freeState.upgradeHref).toBe("/dashboard/billing");
+
+    // Pro + core DNS blocked (pending / verifying / failed / generating)
+    expect(
+      getComposeSenderIndicatorState({
+        mailbox: makeMb({ status: "pending", dkimStatus: "generating" }),
+        hasManagedOutbound: true,
+        isProLoading: false,
+      })
+    ).toMatchObject({ kind: "blocked", reason: "generating" });
+
+    // Pro + Resend verified -> custom
+    const customState = getComposeSenderIndicatorState({
+      mailbox: makeMb({}, "member"),
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(customState).toEqual({
+      kind: "custom",
+      mailboxAddress: "support@acme.com",
+      fromAddress: "support@acme.com",
+    });
+
+    // Pro + fallback (pending / failed / unsynced) -> owner gets settings link, member does NOT
+    const fallbackOwnerPending = getComposeSenderIndicatorState({
+      mailbox: makeMb({ resendStatus: "pending", resendVerified: false }, "owner"),
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(fallbackOwnerPending.kind).toBe("fallback");
+    expect(fallbackOwnerPending.fromAddress).toBe(DEFAULT_FALLBACK_SENDER_EMAIL);
+    expect(fallbackOwnerPending.actionHref).toBe("/dashboard/settings?domainId=dom_1#dns-dkim");
+    expect(fallbackOwnerPending.detail).toContain("pending");
+
+    const fallbackMemberFailed = getComposeSenderIndicatorState({
+      mailbox: makeMb({ resendStatus: "failed", resendVerified: false }, "member"),
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(fallbackMemberFailed.kind).toBe("fallback");
+    expect(fallbackMemberFailed.actionHref).toBeUndefined();
+    expect(fallbackMemberFailed.detail).toContain("failed");
+
+    const fallbackUnsynced = getComposeSenderIndicatorState({
+      mailbox: makeMb({ resendStatus: undefined, resendVerified: false }, "owner"),
+      hasManagedOutbound: true,
+      isProLoading: false,
+    });
+    expect(fallbackUnsynced.kind).toBe("fallback");
+    expect(fallbackUnsynced.reason).toBe("unsynced");
+
+    // 3. resolveTestEmailDeliveryState handles live queue rows + fast-completed `already_sent` + unknown fallback
+    const activeSendRef = {
+      queueId: "oq_1",
+      mailboxId: "mb_1",
+      to: "owner@example.org",
+      from: "support@acme.com",
+      replyTo: "support@acme.com",
+      usingCustomDomain: true,
+    };
+    expect(
+      resolveTestEmailDeliveryState(activeSendRef, undefined, undefined).kind
+    ).toBe("queued");
+    expect(
+      resolveTestEmailDeliveryState(activeSendRef, [{ _id: "oq_1", status: "queued" }], undefined).kind
+    ).toBe("sending");
+    expect(
+      resolveTestEmailDeliveryState(
+        activeSendRef,
+        [{ _id: "oq_1", status: "retrying", error: "Temporary 421" }],
+        undefined
+      ).kind
+    ).toBe("retrying");
+    expect(
+      resolveTestEmailDeliveryState(
+        activeSendRef,
+        [{ _id: "oq_1", status: "failed", error: "Hard bounce" }],
+        undefined
+      )
+    ).toEqual({ kind: "failed", message: "Hard bounce" });
+    expect(
+      resolveTestEmailDeliveryState(activeSendRef, [], { allowed: false, reason: "already_sent" }).kind
+    ).toBe("sent");
+    expect(
+      resolveTestEmailDeliveryState(activeSendRef, [], { allowed: false, reason: "not_retryable" }).kind
+    ).toBe("submitted");
+
+    // 4. formatConvexError allowlists new test-email messages
+    expect(formatConvexError(new Error("Daily test email limit reached (max 5 per day)"))).toContain("5 per day");
+    expect(formatConvexError(new Error("Please wait before sending another test email"))).toContain("wait a minute");
+    expect(formatConvexError(new Error("Account email mismatch: verified account email required"))).toContain("Refresh the page");
+
+    // 5. DomainTestEmailCardContent SSR across all states
+    const ownerDomain = {
+      _id: "dom_1",
+      name: "acme.com",
+      ownerId: "clerk_1",
+      status: "active",
+      dkimSelector: "hm20261214aabbcc",
+      dkimPublicKey: samplePub,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      resendDomainId: "re_1",
+      resendStatus: "verified",
+      spfRecord: "v=spf1 include:_spf.resend.com ~all",
+      dmarcRecord: "v=DMARC1; p=quarantine",
+      config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10_000_000 },
+      createdAt: 1700000000000,
+    };
+    const sendableMailboxes = [
+      { _id: "mb_1", domainId: "dom_1", name: "support", type: "shared", createdAt: 1700000000000 },
+      { _id: "mb_2", domainId: "dom_1", name: "hello", type: "user", createdAt: 1700000000000 },
+    ];
+    const noop = () => {};
+    const renderCard = (overrides = {}) =>
+      renderToStaticMarkup(
+        React.createElement(DomainTestEmailCardContent, {
+          domain: ownerDomain,
+          mailboxes: sendableMailboxes,
+          selectedMailboxId: "mb_1",
+          hasManagedOutbound: true,
+          isProLoading: false,
+          accountEmail: "owner@example.org",
+          accountEmailVerified: true,
+          isAccountLoading: false,
+          canOpenProfile: true,
+          isSending: false,
+          cooldownSecondsLeft: 0,
+          sendError: null,
+          sendErrorUpgradeUrl: null,
+          activeTestSend: null,
+          deliveryState: null,
+          dailyUsage: null,
+          onSelectMailbox: noop,
+          onSendTestEmail: noop,
+          onOpenProfile: noop,
+          ...overrides,
+        })
+      );
+
+    // 5a. Pro + verified custom domain: locked self recipient, verified sender badge, enabled CTA
+    const verifiedCardHtml = renderCard();
+    expect(verifiedCardHtml).toContain('data-testid="domain-test-email-card"');
+    expect(verifiedCardHtml).toContain('data-testid="test-email-recipient-display"');
+    expect(verifiedCardHtml).toContain("owner@example.org");
+    expect(verifiedCardHtml).toContain("locked to your account");
+    expect(verifiedCardHtml).toContain('data-sender-mode="custom"');
+    expect(verifiedCardHtml).toContain("Sends directly from");
+    expect(verifiedCardHtml).toContain("support@acme.com");
+    expect(verifiedCardHtml).toContain("Send test email");
+    expect(verifiedCardHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Send test email/);
+
+    // 5b. Pro + fallback sender shows noreply fallback + #dns-dkim link
+    const fallbackCardHtml = renderCard({
+      domain: { ...ownerDomain, resendStatus: "pending" },
+    });
+    expect(fallbackCardHtml).toContain('data-sender-mode="fallback"');
+    expect(fallbackCardHtml).toContain("noreply@mail.hustlelaunch.com");
+    expect(fallbackCardHtml).toContain('href="#dns-dkim"');
+
+    // 5c. Suspended domain takes precedence over Free upsell
+    const suspendedCardHtml = renderCard({
+      domain: { ...ownerDomain, status: "suspended" },
+      hasManagedOutbound: false,
+    });
+    expect(suspendedCardHtml).toContain('data-testid="test-email-suspended-notice"');
+    expect(suspendedCardHtml).not.toContain('data-testid="test-email-pro-callout"');
+
+    // 5d. Free user sees Pro callout with /dashboard/billing; isProLoading suppresses flash
+    const freeCardHtml = renderCard({ hasManagedOutbound: false, isProLoading: false });
+    expect(freeCardHtml).toContain('data-testid="test-email-pro-callout"');
+    expect(freeCardHtml).toContain('href="/dashboard/billing"');
+    expect(freeCardHtml).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Send test email/);
+
+    const proLoadingHtml = renderCard({ hasManagedOutbound: false, isProLoading: true });
+    expect(proLoadingHtml).not.toContain('data-testid="test-email-pro-callout"');
+
+    // 5e. DNS not ready, mailboxes loading, zero mailboxes, alias-only mailboxes, and unverified account email
+    const dnsNotReadyHtml = renderCard({
+      domain: { ...ownerDomain, status: "pending", dkimStatus: "pending" },
+    });
+    expect(dnsNotReadyHtml).toContain('data-testid="test-email-dns-not-ready"');
+
+    const mbLoadingHtml = renderCard({ mailboxes: undefined });
+    expect(mbLoadingHtml).toContain('data-testid="test-email-mailboxes-loading"');
+
+    const noMailboxesHtml = renderCard({ mailboxes: [] });
+    expect(noMailboxesHtml).toContain('data-testid="test-email-no-mailboxes"');
+    expect(noMailboxesHtml).toContain("/dashboard/mailboxes?domainId=dom_1");
+
+    const aliasOnlyHtml = renderCard({
+      mailboxes: [{ _id: "mb_a", domainId: "dom_1", name: "alias", type: "alias", createdAt: 1700000000000 }],
+    });
+    expect(aliasOnlyHtml).toContain("Only forwarding aliases exist");
+
+    const unverifiedEmailHtml = renderCard({ accountEmail: null, accountEmailVerified: false });
+    expect(unverifiedEmailHtml).toContain('data-testid="test-email-unverified-account"');
+    expect(unverifiedEmailHtml).toContain("Manage Profile");
+
+    // 5f. Rate-limit error alert (role="alert") + visual cooldown countdown (aria-live="off") + sent delivery banner
+    const rateLimitedHtml = renderCard({
+      sendError: "Please wait 45 seconds before sending another test email.",
+      cooldownSecondsLeft: 45,
+      dailyUsage: { used: 2, limit: 5 },
+      activeTestSend: activeSendRef,
+      deliveryState: {
+        kind: "sent",
+        message: "Test email sent to owner@example.org.",
+      },
+    });
+    expect(rateLimitedHtml).toContain('data-testid="test-email-error-banner"');
+    expect(rateLimitedHtml).toContain('role="alert"');
+    expect(rateLimitedHtml).toContain('aria-live="off"');
+    expect(rateLimitedHtml).toContain("Next test available in 45s.");
+    expect(rateLimitedHtml).toContain("(2 of 5 used today)");
+    expect(rateLimitedHtml).toContain('data-testid="test-email-status-banner"');
+    expect(rateLimitedHtml).toContain('data-delivery-state="sent"');
+    expect(rateLimitedHtml).toContain("Test email sent to owner@example.org.");
+    expect(rateLimitedHtml).toContain("View in Sent");
   });
 });

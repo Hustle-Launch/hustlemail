@@ -113,6 +113,8 @@ function ComposeLiveInner() {
     isAuthLoading,
     isAuthenticated,
     currentUserId,
+    hasManagedOutbound,
+    isProLoading,
     mailboxesLoading,
     webmailMailboxes,
     writableMailboxes,
@@ -911,6 +913,8 @@ function ComposeLiveInner() {
           initialAutoFlush={reconciledCompose.autoFlush}
           initialConflictDraft={reconciledCompose.conflictDraft}
           currentUserId={currentUserId}
+          hasManagedOutbound={Boolean(hasManagedOutbound)}
+          isProLoading={isProLoading}
           submitError={submitError}
           deliveredRecovery={deliveredRecovery}
           isRetryingSave={isRetryingSave}

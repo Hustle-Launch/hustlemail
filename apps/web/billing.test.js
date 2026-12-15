@@ -30,7 +30,11 @@ import { handleEntitlementGet } from "./lib/api/entitlement";
 import { handleSendPost } from "./lib/api/send";
 import { handleSendRetryPost } from "./lib/api/send-retry";
 import { handleDomainsResendPost } from "./lib/api/domains-resend";
-import { verifyProGateToken } from "./lib/pro-gate";
+import {
+  extractVerifiedPrimaryEmailFromClerkUser,
+  handleDomainsTestEmailPost,
+} from "./lib/api/domains-test-email";
+import { buildDomainTestEmailTargetId, verifyProGateToken } from "./lib/pro-gate";
 import {
   computeOutboundPayloadHash,
   verifyOutboundEnqueueToken,
@@ -3014,5 +3018,366 @@ describe("billing_not_enabled, Preview origins, Convex URL & sync state helpers"
     );
     expect(retryToctouRes.status).toBe(403);
     expect((await retryToctouRes.json()).error).toContain("Resend");
+  });
+
+  test("POST /api/domains/test-email enforces auth, managed_outbound gate, strict body allowlist, verified primary self-email, rate limits, and end-to-end delivery via unmodified handleSendPost", async () => {
+    const nowMs = Date.UTC(2026, 11, 14, 18, 0, 0);
+    const liveEnv = () => ({
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_abc",
+      CLERK_SECRET_KEY: "sk_live_abc",
+      NEXT_PUBLIC_CONVEX_URL: "https://rare-swan-648.convex.cloud",
+      RESEND_API_KEY: "hm_test_send_secret_value",
+      HUSTLEMAIL_DOMAIN: "mail.hustlelaunch.com",
+    });
+    const managedOutboundAuth = async () => ({
+      userId: "user_pro_owner",
+      has: ({ feature }) => feature === "managed_outbound",
+      getToken: async () => "convex_jwt_tok",
+    });
+    const makeTestEmailReq = (body, rawBody) =>
+      new NextRequest("https://mail.hustlelaunch.com/api/domains/test-email", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: rawBody !== undefined ? rawBody : JSON.stringify(body),
+      });
+
+    // 0. Unit tests for extractVerifiedPrimaryEmailFromClerkUser (guards missing/unverified/secondary-only)
+    expect(extractVerifiedPrimaryEmailFromClerkUser(null)).toBeNull();
+    expect(
+      extractVerifiedPrimaryEmailFromClerkUser({
+        primaryEmailAddressId: null,
+        emailAddresses: [{ id: "em_1", emailAddress: "a@example.com", verification: { status: "verified" } }],
+      })
+    ).toBeNull();
+    expect(
+      extractVerifiedPrimaryEmailFromClerkUser({
+        primaryEmailAddressId: "em_1",
+        emailAddresses: [
+          { id: "em_1", emailAddress: "unverified@example.com", verification: { status: "unverified" } },
+          { id: "em_2", emailAddress: "secondary@example.com", verification: { status: "verified" } },
+        ],
+      })
+    ).toBeNull();
+    expect(
+      extractVerifiedPrimaryEmailFromClerkUser({
+        primaryEmailAddressId: "em_1",
+        emailAddresses: [
+          { id: "em_1", emailAddress: "  Owner+Test@Example.ORG ", verification: { status: "verified" } },
+        ],
+      })
+    ).toBe("owner+test@example.org");
+
+    let claimCalled = 0;
+    const neverClaim = async () => {
+      claimCalled += 1;
+      throw new Error("claimTestEmail must not be called");
+    };
+    let clerkLookupCalled = 0;
+    const neverLookupClerk = async () => {
+      clerkLookupCalled += 1;
+      throw new Error("getVerifiedUserEmail must not be called");
+    };
+
+    // 1. 401 unauthenticated with hardened private headers
+    const r401 = await handleDomainsTestEmailPost(
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+      {
+        getAuth: async () => ({ userId: null, has: () => false, getToken: async () => null }),
+        getEnv: liveEnv,
+        getVerifiedUserEmail: neverLookupClerk,
+        claimTestEmail: neverClaim,
+      }
+    );
+    expect(r401.status).toBe(401);
+    expect(r401.headers.get("cache-control")).toBe("no-store, private");
+    expect(r401.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(r401.headers.get("vary")).toBe("Cookie, Authorization");
+
+    // 2. 403 Free user AND 403 `plan: "pro"` WITHOUT `managed_outbound` feature (matches /api/send 1:1)
+    for (const authFn of [
+      async () => ({ userId: "user_free", has: () => false, getToken: async () => "jwt" }),
+      async () => ({ userId: "user_plan_only", has: ({ plan }) => plan === "pro", getToken: async () => "jwt" }),
+    ]) {
+      const r403 = await handleDomainsTestEmailPost(
+        makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+        {
+          getAuth: authFn,
+          getEnv: liveEnv,
+          getVerifiedUserEmail: neverLookupClerk,
+          claimTestEmail: neverClaim,
+        }
+      );
+      expect(r403.status).toBe(403);
+      expect((await r403.json()).upgradeUrl).toBe("/dashboard/billing");
+    }
+
+    // 3. 400 malformed JSON, invalid IDs, AND strict body key allowlist rejecting ANY recipient/sender/content field
+    for (const req of [
+      makeTestEmailReq(null, "{bad"),
+      makeTestEmailReq([]),
+      makeTestEmailReq({ domainId: "bad/id", mailboxId: "mb_1" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", to: "victim@evil.test" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", cc: ["victim@evil.test"] }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", bcc: ["victim@evil.test"] }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", recipient: "victim@evil.test" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", email: "victim@evil.test" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", from: "ceo@bank.test" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", replyTo: "evil@evil.test" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", subject: "Phish" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", text: "Click here" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", html: "<a href=x>Click</a>" }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", attachments: [] }),
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1", idempotencyKey: "fixed" }),
+    ]) {
+      const r400 = await handleDomainsTestEmailPost(req, {
+        getAuth: managedOutboundAuth,
+        getEnv: liveEnv,
+        getVerifiedUserEmail: neverLookupClerk,
+        claimTestEmail: neverClaim,
+      });
+      expect(r400.status).toBe(400);
+    }
+
+    // 4. 503 billing test-mode guard (incl. whitespace-padded pk_test_) and missing RESEND_API_KEY BEFORE claim/Clerk lookup
+    const rTestMode = await handleDomainsTestEmailPost(
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+      {
+        getAuth: managedOutboundAuth,
+        getEnv: () => ({ ...liveEnv(), NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "  pk_test_padded  " }),
+        getVerifiedUserEmail: neverLookupClerk,
+        claimTestEmail: neverClaim,
+      }
+    );
+    expect(rTestMode.status).toBe(503);
+
+    const rNoKey = await handleDomainsTestEmailPost(
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+      {
+        getAuth: managedOutboundAuth,
+        getEnv: () => ({ ...liveEnv(), RESEND_API_KEY: "" }),
+        getVerifiedUserEmail: neverLookupClerk,
+        claimTestEmail: neverClaim,
+      }
+    );
+    expect(rNoKey.status).toBe(503);
+
+    // 5. 401 when Clerk Convex JWT unavailable (before Clerk Users lookup)
+    const rNoJwt = await handleDomainsTestEmailPost(
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+      {
+        getAuth: async () => ({
+          userId: "user_pro_owner",
+          has: ({ feature }) => feature === "managed_outbound",
+          getToken: async () => null,
+        }),
+        getEnv: liveEnv,
+        getVerifiedUserEmail: neverLookupClerk,
+        claimTestEmail: neverClaim,
+      }
+    );
+    expect(rNoJwt.status).toBe(401);
+    expect(clerkLookupCalled).toBe(0);
+
+    // 6. 422 when primary email is missing/unverified, 503 when Clerk Users API fails (before claim)
+    const rUnverifiedEmail = await handleDomainsTestEmailPost(
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+      {
+        getAuth: managedOutboundAuth,
+        getEnv: liveEnv,
+        getVerifiedUserEmail: async () => ({ ok: false, reason: "missing_or_unverified" }),
+        claimTestEmail: neverClaim,
+      }
+    );
+    expect(rUnverifiedEmail.status).toBe(422);
+    expect((await rUnverifiedEmail.json()).error).toContain("verified primary email");
+
+    const rClerkDown = await handleDomainsTestEmailPost(
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+      {
+        getAuth: managedOutboundAuth,
+        getEnv: liveEnv,
+        getVerifiedUserEmail: async () => ({ ok: false, reason: "lookup_failed" }),
+        claimTestEmail: neverClaim,
+      }
+    );
+    expect(rClerkDown.status).toBe(503);
+    expect(claimCalled).toBe(0);
+
+    // 7. Claim error mappings: uniform 403 on Unauthorized/ArgumentValidationError, 409 stale email, 422 suppression, 429 cooldown & daily cap
+    for (const [msg, expectedStatus, expectedRetryAfter] of [
+      ["Unauthorized: Domain not found or access denied", 403, null],
+      ["ArgumentValidationError: Expected ID for table domains", 403, null],
+      ["Account email mismatch: refresh your session and try again", 409, null],
+      ["Domain must be active and DKIM-verified before sending a test email", 403, null],
+      ["Domain is suspended and cannot send email", 403, null],
+      ["Alias mailboxes cannot send email", 400, null],
+      ["Cannot send to suppressed recipient(s): owner@example.org", 422, null],
+      ["Please wait before sending another test email (retry_after_ms:42000)", 429, "42"],
+      ["Daily test email limit reached (max 5 per day) (retry_after_ms:7200000)", 429, "7200"],
+      ["Outbound queue is full (maximum 30 queued messages per mailbox).", 429, null],
+      ["Unauthorized: Pro feature verification unavailable", 503, null],
+    ]) {
+      const res = await handleDomainsTestEmailPost(
+        makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+        {
+          getAuth: managedOutboundAuth,
+          getEnv: liveEnv,
+          nowMs: () => nowMs,
+          getVerifiedUserEmail: async () => ({ ok: true, email: "owner@example.org" }),
+          claimTestEmail: async () => {
+            throw new Error(msg);
+          },
+        }
+      );
+      expect(res.status).toBe(expectedStatus);
+      expect(res.headers.get("retry-after")).toBe(expectedRetryAfter);
+      if (expectedRetryAfter) {
+        expect((await res.json()).retryAfterSeconds).toBe(Number(expectedRetryAfter));
+      }
+    }
+
+    // 8. End-to-end execution through REAL unmodified `handleSendPost`!
+    //    (a) Verified custom domain + special-char self-email proves HTML escaping, self-only `to`,
+    //        verifiable `proGateToken`, exact `from`/`usingCustomDomain`, and zero token/receipt leaks.
+    let capturedClaim = null;
+    let capturedEnqueued = null;
+    const okCustomRes = await handleDomainsTestEmailPost(
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+      {
+        getAuth: managedOutboundAuth,
+        getEnv: liveEnv,
+        nowMs: () => nowMs,
+        getVerifiedUserEmail: async () => ({ ok: true, email: "o'brien+test@example.org" }),
+        claimTestEmail: async (args) => {
+          capturedClaim = args;
+          return {
+            domainId: "dom_1",
+            domainName: "acme.com",
+            mailboxId: "mb_1",
+            mailboxAddress: "support@acme.com",
+            resendVerified: true,
+            dailyUsed: 1,
+            dailyLimit: 5,
+          };
+        },
+        sendDeps: {
+          resolveAuthorizedMailbox: async ({ recipients }) => {
+            expect(recipients).toEqual(["o'brien+test@example.org"]);
+            return {
+              allowed: true,
+              role: "owner",
+              address: "support@acme.com",
+              type: "shared",
+              domainId: "dom_1",
+              dkimVerified: true,
+              resendVerified: true,
+              suppressedRecipients: [],
+            };
+          },
+          enqueueOutbound: async ({ payload }) => {
+            capturedEnqueued = payload;
+            return {
+              queueId: "oq_test_custom_1",
+              status: "queued",
+              idempotencyKey: payload.idempotencyKey,
+              deduplicated: false,
+            };
+          },
+        },
+      }
+    );
+    expect(okCustomRes.status).toBe(202);
+    expect(okCustomRes.headers.get("cache-control")).toBe("no-store, private");
+    expect(okCustomRes.headers.get("x-content-type-options")).toBe("nosniff");
+    const okCustomJson = await okCustomRes.json();
+    expect(okCustomJson).toEqual({
+      success: true,
+      queued: true,
+      queueId: "oq_test_custom_1",
+      status: "queued",
+      to: "o'brien+test@example.org",
+      from: "support@acme.com",
+      replyTo: "support@acme.com",
+      usingCustomDomain: true,
+      dailyUsed: 1,
+      dailyLimit: 5,
+    });
+    expect("deliveryReceipt" in okCustomJson).toBe(false);
+    expect(JSON.stringify(okCustomJson)).not.toContain(capturedClaim.proGateToken);
+    expect(JSON.stringify(okCustomJson)).not.toContain("hm_test_send_secret_value");
+
+    // Verify minted proGateToken binds exact userId, mailboxId, domainId, and self email
+    expect(
+      await verifyProGateToken({
+        secret: "hm_test_send_secret_value",
+        token: capturedClaim.proGateToken,
+        payload: {
+          userId: "user_pro_owner",
+          mailboxId: "mb_1",
+          action: "domains:testEmail",
+          targetId: buildDomainTestEmailTargetId("dom_1", "o'brien+test@example.org"),
+        },
+        nowMs: nowMs + 1000,
+      })
+    ).toEqual({ ok: true });
+
+    // Verify real handleSendPost queued strictly to self with escaped HTML & fresh test: idempotency key
+    expect(capturedEnqueued.to).toEqual(["o'brien+test@example.org"]);
+    expect(capturedEnqueued.cc).toBeUndefined();
+    expect(capturedEnqueued.bcc).toBeUndefined();
+    expect(capturedEnqueued.fromAddress).toBe("support@acme.com");
+    expect(capturedEnqueued.idempotencyKey).toMatch(/^test:[0-9a-f-]+$/);
+    expect(capturedEnqueued.subject).toBe("HustleMail test email for acme.com");
+    expect(capturedEnqueued.bodyHtml).toContain("o&#39;brien+test@example.org");
+    expect(capturedEnqueued.bodyHtml).not.toContain("o'brien+test@example.org");
+
+    //    (b) TOCTOU flip between claim (resendVerified: true) and live send (resendVerified: false):
+    //        202 DTO MUST reflect handleSendPost's actual live fallback sender, NOT stale claim value!
+    let capturedFallbackEnq = null;
+    const toctouRes = await handleDomainsTestEmailPost(
+      makeTestEmailReq({ domainId: "dom_1", mailboxId: "mb_1" }),
+      {
+        getAuth: managedOutboundAuth,
+        getEnv: liveEnv,
+        nowMs: () => nowMs + 70_000,
+        getVerifiedUserEmail: async () => ({ ok: true, email: "owner@example.org" }),
+        claimTestEmail: async () => ({
+          domainId: "dom_1",
+          domainName: "acme.com",
+          mailboxId: "mb_1",
+          mailboxAddress: "support@acme.com",
+          resendVerified: true,
+          dailyUsed: 2,
+          dailyLimit: 5,
+        }),
+        sendDeps: {
+          resolveAuthorizedMailbox: async () => ({
+            allowed: true,
+            role: "owner",
+            address: "support@acme.com",
+            type: "shared",
+            domainId: "dom_1",
+            dkimVerified: true,
+            resendVerified: false,
+            suppressedRecipients: [],
+          }),
+          enqueueOutbound: async ({ payload }) => {
+            capturedFallbackEnq = payload;
+            return {
+              queueId: "oq_test_fallback_2",
+              status: "queued",
+              idempotencyKey: payload.idempotencyKey,
+              deduplicated: false,
+            };
+          },
+        },
+      }
+    );
+    expect(toctouRes.status).toBe(202);
+    const toctouJson = await toctouRes.json();
+    expect(toctouJson.usingCustomDomain).toBe(false);
+    expect(toctouJson.from).toBe("HustleMail <noreply@mail.hustlelaunch.com>");
+    expect(capturedFallbackEnq.fromAddress).toBe("HustleMail <noreply@mail.hustlelaunch.com>");
   });
 });

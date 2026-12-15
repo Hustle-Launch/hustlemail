@@ -14,6 +14,7 @@ import { useClerkEnabled } from "@/components/clerk-provider";
 
 export interface ProEntitlementState {
   isPro: boolean;
+  hasManagedOutbound: boolean;
   isProLoading: boolean;
 }
 
@@ -23,12 +24,13 @@ function ClerkProEntitlementReader({
   children: (state: ProEntitlementState) => React.ReactNode;
 }) {
   const { isLoaded, has } = useAuth();
-  const isPro = Boolean(
-    isLoaded &&
-      (has?.({ plan: PRO_PLAN_SLUG }) ||
-        has?.({ feature: "managed_outbound" }))
+  const hasManagedOutbound = Boolean(
+    isLoaded && has?.({ feature: "managed_outbound" })
   );
-  return <>{children({ isPro, isProLoading: !isLoaded })}</>;
+  const isPro = Boolean(
+    isLoaded && (has?.({ plan: PRO_PLAN_SLUG }) || hasManagedOutbound)
+  );
+  return <>{children({ isPro, hasManagedOutbound, isProLoading: !isLoaded })}</>;
 }
 
 export function ProEntitlementBridge({
@@ -38,7 +40,15 @@ export function ProEntitlementBridge({
 }) {
   const clerkEnabled = useClerkEnabled();
   if (!clerkEnabled) {
-    return <>{children({ isPro: false, isProLoading: false })}</>;
+    return (
+      <>
+        {children({
+          isPro: false,
+          hasManagedOutbound: false,
+          isProLoading: false,
+        })}
+      </>
+    );
   }
   return <ClerkProEntitlementReader>{children}</ClerkProEntitlementReader>;
 }

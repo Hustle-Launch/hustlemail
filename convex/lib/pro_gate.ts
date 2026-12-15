@@ -26,7 +26,8 @@ export type ProGateAction =
   | "rules:create"
   | "rules:update"
   | "rules:reorder"
-  | "domains:resendSync";
+  | "domains:resendSync"
+  | "domains:testEmail";
 
 /**
  * Collision-proof structured JSON canonical target identifier for bulk label application.
@@ -41,6 +42,17 @@ export function buildBulkLabelTargetId(
     new Set(messageIds.map((id) => String(id).trim()))
   ).sort();
   return JSON.stringify([cleanLabelId, uniqueSortedIds]);
+}
+
+/**
+ * Collision-proof structured JSON canonical target identifier for domain test emails.
+ * Strictly binds both `domainId` and normalized `recipientEmail` inside `proGateToken`.
+ */
+export function buildDomainTestEmailTargetId(
+  domainId: string,
+  recipientEmail: string
+): string {
+  return JSON.stringify([domainId.trim(), recipientEmail.trim().toLowerCase()]);
 }
 
 export interface ProGatePayloadInput {

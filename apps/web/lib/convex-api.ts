@@ -91,7 +91,9 @@ export type MemberSafeDomainRecord = Omit<
   | "resendNextCheckAt"
   | "resendLastSyncAttemptAt"
   | "resendLastError"
->;
+> & {
+  resendVerified?: boolean;
+};
 
 export interface AccessibleMailboxItem extends MailboxSummary {
   domain: MemberSafeDomainRecord;
@@ -576,6 +578,16 @@ export interface SyncResendDomainResponse {
   source: "get" | "created" | "lookup";
 }
 
+export interface ClaimDomainTestEmailResponse {
+  domainId: string;
+  domainName: string;
+  mailboxId: string;
+  mailboxAddress: string;
+  resendVerified: boolean;
+  dailyUsed: number;
+  dailyLimit: number;
+}
+
 export interface PrepareDkimRotationResponse {
   selector: string;
   host: string;
@@ -648,6 +660,17 @@ export const domainsRemoveRef = makeFunctionReference<
   { id: string },
   void
 >("domains:remove");
+
+export const domainsClaimTestEmailRef = makeFunctionReference<
+  "mutation",
+  {
+    domainId: string;
+    mailboxId: string;
+    recipientEmail: string;
+    proGateToken: string;
+  },
+  ClaimDomainTestEmailResponse
+>("domains:claimTestEmail");
 
 export const domainActionsVerifyRef = makeFunctionReference<
   "action",

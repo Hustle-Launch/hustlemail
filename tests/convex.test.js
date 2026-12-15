@@ -98,12 +98,14 @@ import {
 import {
   PRO_GATE_TOKEN_TTL_MS,
   buildBulkLabelTargetId,
+  buildDomainTestEmailTargetId,
   resolveProGateSecret,
   signProGateToken,
   verifyProGateToken,
 } from "../convex/lib/pro_gate";
 import {
   buildBulkLabelTargetId as webBuildBulkLabelTargetId,
+  buildDomainTestEmailTargetId as webBuildDomainTestEmailTargetId,
   resolveProGateSecret as webResolveProGateSecret,
   signProGateToken as webSignProGateToken,
   verifyProGateToken as webVerifyProGateToken,
@@ -200,11 +202,14 @@ import {
   resolveClerkIssuerDomain,
 } from "../convex/lib/auth_config";
 import {
+  MAX_DAILY_TEST_EMAILS_PER_OWNER,
+  TEST_EMAIL_COOLDOWN_MS,
   applyDomainVerificationResultHandler,
   applyResendSyncResultHandler,
   applyResendVerificationResultHandler,
   buildDomainDnsRecords,
   cancelDkimRotationHandler,
+  claimDomainTestEmailHandler,
   claimDomainVerificationHandler,
   claimKeyGenerationHandler,
   claimResendSyncHandler,
@@ -9566,9 +9571,31 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     );
     expect(bobMailboxes).toHaveLength(1);
     expect(bobMailboxes[0].domain.resendStatus).toBe("pending");
+    expect(bobMailboxes[0].domain.resendVerified).toBe(false);
     expect("resendDomainId" in bobMailboxes[0].domain).toBe(false);
     expect("resendRecords" in bobMailboxes[0].domain).toBe(false);
     expect("resendLastError" in bobMailboxes[0].domain).toBe(false);
+
+    // Member-safe projection computes `resendVerified` strictly via `isDomainResendVerified`
+    // (true only when active + valid resendDomainId + resendStatus === "verified"; false on suspended or missing resendDomainId)
+    const snapshotDomA = { ...(await ctx.db.get("dom_a")) };
+    for (const [patch, expectedVerified] of [
+      [{ status: "active", resendDomainId: "re_dom_alpha", resendStatus: "verified" }, true],
+      [{ status: "suspended", resendDomainId: "re_dom_alpha", resendStatus: "verified" }, false],
+      [{ status: "active", resendDomainId: undefined, resendStatus: "verified" }, false],
+      [{ status: "active", resendDomainId: "re_dom_alpha", resendStatus: "failed" }, false],
+    ]) {
+      await ctx.db.patch("dom_a", patch);
+      const bobChecked = await listMailboxesHandler(
+        createFakeCtx(Object.fromEntries(ctx.tables), { subject: "clerk_bob" }),
+        {}
+      );
+      expect(bobChecked[0].domain.resendVerified).toBe(expectedVerified);
+      expect("resendDomainId" in bobChecked[0].domain).toBe(false);
+      expect("resendRecords" in bobChecked[0].domain).toBe(false);
+      expect("resendLastError" in bobChecked[0].domain).toBe(false);
+    }
+    await ctx.db.patch("dom_a", snapshotDomA);
 
     // buildDomainDnsRecords includes exact Resend section
     const dnsView = buildDomainDnsRecords(await ctx.db.get("dom_a"));
@@ -10038,5 +10065,387 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
         { receiptSecret: secret, nowMs: t0 }
       )
     ).rejects.toThrow(/Domain must be verified in Resend/i);
+  });
+
+  test("claimDomainTestEmailHandler & domains:testEmail pro-gate parity: pre-DB gate, JWT cross-check, self-recipient binding, queue/suppression pre-checks, cooldown, UTC daily cap, and delete immunity", async () => {
+    const t0 = Date.UTC(2026, 11, 14, 22, 0, 0); // 2h before UTC midnight
+    const gateSecret = "hm-test-email-pro-gate-secret-v1";
+
+    // 1. Cross-runtime `buildDomainTestEmailTargetId` & HMAC token parity
+    const targetConvex = buildDomainTestEmailTargetId(" dom_1 ", " Alice@Example.ORG ");
+    const targetWeb = webBuildDomainTestEmailTargetId("dom_1", "alice@example.org");
+    expect(targetConvex).toBe(targetWeb);
+
+    const tokenPayload = {
+      userId: "clerk_alice",
+      mailboxId: "mb_main",
+      action: "domains:testEmail",
+      targetId: targetWeb,
+    };
+    const webToken = await webSignProGateToken({
+      secret: gateSecret,
+      payload: tokenPayload,
+      nowMs: t0,
+    });
+    expect(
+      await verifyProGateToken({
+        secret: gateSecret,
+        token: webToken,
+        payload: tokenPayload,
+        nowMs: t0 + 1_000,
+      })
+    ).toEqual({ ok: true });
+    // Tampering domainId, mailboxId, recipientEmail, or action fails closed
+    for (const badPayload of [
+      { ...tokenPayload, action: "domains:resendSync" },
+      { ...tokenPayload, mailboxId: "mb_other" },
+      { ...tokenPayload, targetId: buildDomainTestEmailTargetId("dom_2", "alice@example.org") },
+      { ...tokenPayload, targetId: buildDomainTestEmailTargetId("dom_1", "victim@example.org") },
+    ]) {
+      expect(
+        (
+          await verifyProGateToken({
+            secret: gateSecret,
+            token: webToken,
+            payload: badPayload,
+            nowMs: t0 + 1_000,
+          })
+        ).ok
+      ).toBe(false);
+    }
+
+    const makeSeed = () => ({
+      domains: [
+        {
+          _id: "dom_1",
+          name: "alpha.example.org",
+          ownerId: "clerk_alice",
+          status: "active",
+          ...VERIFIED_DKIM_FIELDS,
+          resendDomainId: "re_dom_alpha",
+          resendStatus: "pending",
+          spfRecord: "v=spf1 include:_spf.resend.com ~all",
+          dmarcRecord: "v=DMARC1; p=quarantine",
+          config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10_000_000 },
+          createdAt: t0 - 10_000,
+        },
+        {
+          _id: "dom_bob",
+          name: "beta.example.org",
+          ownerId: "clerk_bob",
+          status: "active",
+          ...VERIFIED_DKIM_FIELDS,
+          spfRecord: "v=spf1 include:_spf.resend.com ~all",
+          dmarcRecord: "v=DMARC1; p=quarantine",
+          config: { spamThreshold: 0.7, largeFileStrategy: "bounce", maxAttachmentSize: 10_000_000 },
+          createdAt: t0 - 10_000,
+        },
+      ],
+      mailboxes: [
+        {
+          _id: "mb_main",
+          domainId: "dom_1",
+          name: "support",
+          type: "shared",
+          createdAt: t0 - 10_000,
+        },
+        {
+          _id: "mb_alias",
+          domainId: "dom_1",
+          name: "sales",
+          type: "alias",
+          forwardTo: ["alice@example.org"],
+          createdAt: t0 - 10_000,
+        },
+        {
+          _id: "mb_bob",
+          domainId: "dom_bob",
+          name: "hello",
+          type: "user",
+          createdAt: t0 - 10_000,
+        },
+      ],
+      users: [
+        {
+          _id: "usr_alice",
+          clerkId: "clerk_alice",
+          email: "alice@example.org",
+          name: "Alice",
+          createdAt: t0 - 10_000,
+        },
+      ],
+      suppressions: [],
+      mailboxCounters: [],
+      outboundQueue: [],
+      testEmailRateLimits: [],
+    });
+
+    const signFor = (domainId, mailboxId, recipientEmail, nowMs = t0, userId = "clerk_alice") =>
+      webSignProGateToken({
+        secret: gateSecret,
+        payload: {
+          userId,
+          mailboxId,
+          action: "domains:testEmail",
+          targetId: buildDomainTestEmailTargetId(domainId, recipientEmail),
+        },
+        nowMs,
+      });
+
+    // 2. Unauthenticated rejected before any DB reads
+    const unauthCtx = createFakeCtx(makeSeed(), null);
+    await expect(
+      claimDomainTestEmailHandler(
+        unauthCtx,
+        {
+          domainId: "dom_1",
+          mailboxId: "mb_main",
+          recipientEmail: "alice@example.org",
+          proGateToken: webToken,
+        },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Unauthorized/i);
+    expect(unauthCtx.readsByTable.size).toBe(0);
+
+    // 3. Invalid email & invalid/expired/missing-secret Pro-gate token rejected BEFORE any DB reads
+    const gateCtx = createFakeCtx(makeSeed(), {
+      subject: "clerk_alice",
+      email: "alice@example.org",
+      emailVerified: true,
+    });
+    await expect(
+      claimDomainTestEmailHandler(
+        gateCtx,
+        {
+          domainId: "dom_1",
+          mailboxId: "mb_main",
+          recipientEmail: "not-an-email",
+          proGateToken: webToken,
+        },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Valid email address required/i);
+    await expect(
+      claimDomainTestEmailHandler(
+        gateCtx,
+        {
+          domainId: "dom_1",
+          mailboxId: "mb_main",
+          recipientEmail: "alice@example.org",
+          proGateToken: "v1.tampered.token",
+        },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Unauthorized/i);
+    await expect(
+      claimDomainTestEmailHandler(
+        gateCtx,
+        {
+          domainId: "dom_1",
+          mailboxId: "mb_main",
+          recipientEmail: "alice@example.org",
+          proGateToken: webToken,
+        },
+        { secret: null, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Pro feature verification unavailable/i);
+    expect(gateCtx.readsByTable.size).toBe(0);
+
+    // 4. JWT email verification & cross-check
+    const unverifiedJwtCtx = createFakeCtx(makeSeed(), {
+      subject: "clerk_alice",
+      email: "alice@example.org",
+      emailVerified: false,
+    });
+    await expect(
+      claimDomainTestEmailHandler(
+        unverifiedJwtCtx,
+        {
+          domainId: "dom_1",
+          mailboxId: "mb_main",
+          recipientEmail: "alice@example.org",
+          proGateToken: webToken,
+        },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Account email mismatch: verified account email required/i);
+
+    const mismatchedJwtCtx = createFakeCtx(makeSeed(), {
+      subject: "clerk_alice",
+      email: "old-alice@example.org",
+      emailVerified: true,
+    });
+    await expect(
+      claimDomainTestEmailHandler(
+        mismatchedJwtCtx,
+        {
+          domainId: "dom_1",
+          mailboxId: "mb_main",
+          recipientEmail: "alice@example.org",
+          proGateToken: webToken,
+        },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Account email mismatch/i);
+
+    // 5. Uniform Unauthorized on malformed/foreign domainId or mailboxId / cross-domain mailbox
+    const ctx = createFakeCtx(makeSeed(), {
+      subject: "clerk_alice",
+      email: "alice@example.org",
+      emailVerified: true,
+    });
+    for (const [dId, mId, pat] of [
+      ["malformed_dom_id", "mb_main", /Unauthorized: Domain not found or access denied/],
+      ["dom_bob", "mb_bob", /Unauthorized: Domain not found or access denied/],
+      ["dom_1", "malformed_mb_id", /Unauthorized: Mailbox not found or access denied/],
+      ["dom_1", "mb_bob", /Unauthorized: Mailbox not found or access denied/],
+    ]) {
+      const tok = await signFor(dId, mId, "alice@example.org", t0);
+      await expect(
+        claimDomainTestEmailHandler(
+          ctx,
+          { domainId: dId, mailboxId: mId, recipientEmail: "alice@example.org", proGateToken: tok },
+          { secret: gateSecret, nowMs: t0 }
+        )
+      ).rejects.toThrow(pat);
+    }
+
+    // 6. Alias mailbox, suspended domain, unverified DNS, suppressed self-email, and full queue
+    //    MUST fail BEFORE stamping `testEmailRateLimits` (never burn user quota!)
+    const aliasTok = await signFor("dom_1", "mb_alias", "alice@example.org", t0);
+    await expect(
+      claimDomainTestEmailHandler(
+        ctx,
+        { domainId: "dom_1", mailboxId: "mb_alias", recipientEmail: "alice@example.org", proGateToken: aliasTok },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Alias mailboxes cannot send email/i);
+
+    await ctx.db.patch("dom_1", { status: "suspended" });
+    await expect(
+      claimDomainTestEmailHandler(
+        ctx,
+        { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "alice@example.org", proGateToken: webToken },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Domain is suspended/i);
+
+    await ctx.db.patch("dom_1", { status: "pending", dkimStatus: "pending" });
+    await expect(
+      claimDomainTestEmailHandler(
+        ctx,
+        { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "alice@example.org", proGateToken: webToken },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Domain must be active and DKIM-verified/i);
+    await ctx.db.patch("dom_1", { status: "active", dkimStatus: "verified" });
+
+    // Suppressed self-email rejected without burning quota
+    const supId = await ctx.db.insert("suppressions", {
+      domainId: "dom_1",
+      email: "alice@example.org",
+      reason: "hard_bounce",
+      createdAt: t0 - 1000,
+      updatedAt: t0 - 1000,
+    });
+    await expect(
+      claimDomainTestEmailHandler(
+        ctx,
+        { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "alice@example.org", proGateToken: webToken },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Cannot send to suppressed recipient\(s\): alice@example\.org/i);
+    await ctx.db.delete(supId);
+
+    // Full active queue (>= 30) rejected without burning quota
+    const ctrId = await ctx.db.insert("mailboxCounters", {
+      mailboxId: "mb_main",
+      outboundPending: 30,
+    });
+    await expect(
+      claimDomainTestEmailHandler(
+        ctx,
+        { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "alice@example.org", proGateToken: webToken },
+        { secret: gateSecret, nowMs: t0 }
+      )
+    ).rejects.toThrow(/Outbound queue is full/i);
+    await ctx.db.patch(ctrId, { outboundPending: 2 });
+
+    // Confirm ZERO quota consumed across all rejected precondition checks
+    expect(ctx.tables.get("testEmailRateLimits")).toHaveLength(0);
+
+    // 7. Happy path #1 (Resend pending -> resendVerified: false)
+    const claim1 = await claimDomainTestEmailHandler(
+      ctx,
+      { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "Alice@Example.ORG", proGateToken: webToken },
+      { secret: gateSecret, nowMs: t0 }
+    );
+    expect(claim1).toEqual({
+      domainId: "dom_1",
+      domainName: "alpha.example.org",
+      mailboxId: "mb_main",
+      mailboxAddress: "support@alpha.example.org",
+      resendVerified: false,
+      dailyUsed: 1,
+      dailyLimit: MAX_DAILY_TEST_EMAILS_PER_OWNER,
+    });
+
+    // 8. 60-second cooldown enforced with exact remaining retry_after_ms and does not increment dailyCount
+    const tokCooldown = await signFor("dom_1", "mb_main", "alice@example.org", t0 + 15_000);
+    await expect(
+      claimDomainTestEmailHandler(
+        ctx,
+        { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "alice@example.org", proGateToken: tokCooldown },
+        { secret: gateSecret, nowMs: t0 + 15_000 }
+      )
+    ).rejects.toThrow(/retry_after_ms:45000/);
+    expect(ctx.tables.get("testEmailRateLimits")[0].dailyCount).toBe(1);
+
+    // 9. Happy path #2 after cooldown with Resend verified -> resendVerified: true,
+    //    and rate-limit persists even if `users` row is deleted!
+    await ctx.db.delete("usr_alice");
+    await ctx.db.patch("dom_1", { resendStatus: "verified" });
+    const t2 = t0 + TEST_EMAIL_COOLDOWN_MS;
+    const tok2 = await signFor("dom_1", "mb_main", "alice@example.org", t2);
+    const claim2 = await claimDomainTestEmailHandler(
+      ctx,
+      { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "alice@example.org", proGateToken: tok2 },
+      { secret: gateSecret, nowMs: t2 }
+    );
+    expect(claim2.resendVerified).toBe(true);
+    expect(claim2.dailyUsed).toBe(2);
+
+    // 10. Daily cap (5/UTC-day) checked BEFORE 60s cooldown (even 5s after 5th send!)
+    const limitRow = ctx.tables.get("testEmailRateLimits")[0];
+    await ctx.db.patch(limitRow._id, {
+      dailyCount: MAX_DAILY_TEST_EMAILS_PER_OWNER,
+      lastSentAt: t2,
+    });
+    const tDailyBlocked = t2 + 5_000;
+    const tokDaily = await signFor("dom_1", "mb_main", "alice@example.org", tDailyBlocked);
+    const expectedNextMidnight = Date.UTC(2026, 11, 15, 0, 0, 0);
+    await expect(
+      claimDomainTestEmailHandler(
+        ctx,
+        { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "alice@example.org", proGateToken: tokDaily },
+        { secret: gateSecret, nowMs: tDailyBlocked }
+      )
+    ).rejects.toThrow(
+      new RegExp(
+        `Daily test email limit reached \\(max ${MAX_DAILY_TEST_EMAILS_PER_OWNER} per day\\) \\(retry_after_ms:${expectedNextMidnight - tDailyBlocked}\\)`
+      )
+    );
+
+    // 11. UTC day rollover resets dailyCount cleanly to 1
+    const tNextUtcDay = expectedNextMidnight + 60_000;
+    const tokNextDay = await signFor("dom_1", "mb_main", "alice@example.org", tNextUtcDay);
+    const claimNextDay = await claimDomainTestEmailHandler(
+      ctx,
+      { domainId: "dom_1", mailboxId: "mb_main", recipientEmail: "alice@example.org", proGateToken: tokNextDay },
+      { secret: gateSecret, nowMs: tNextUtcDay }
+    );
+    expect(claimNextDay.dailyUsed).toBe(1);
+    expect(claimNextDay.dailyLimit).toBe(MAX_DAILY_TEST_EMAILS_PER_OWNER);
   });
 });

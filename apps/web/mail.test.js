@@ -51,7 +51,10 @@ import {
   scrubLocalDraftBackups,
 } from "./lib/draft-autosave";
 import { toSafeAttachmentDownloadPath } from "./lib/attachments";
-import { formatConvexError } from "./lib/domains";
+import {
+  formatConvexError,
+  getComposeSenderIndicatorState,
+} from "./lib/domains";
 import { ConvexEnabledContext } from "./components/convex-provider";
 import { ClerkEnabledContext } from "./components/clerk-provider";
 import { TooltipProvider } from "./components/ui/tooltip";
@@ -62,6 +65,7 @@ import {
 } from "./components/mail/mail-workspace-provider";
 import {
   ComposeEditor,
+  ComposeSenderIndicator,
   DraftConflictBanner,
   DraftStatusIndicator,
 } from "./components/mail/compose-editor";
@@ -1682,7 +1686,7 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
     expect(composeHtml).toContain('data-testid="compose-attachment-missing"');
     expect(composeHtml).toContain("Missing — re-attach");
     expect(composeHtml).not.toContain('aria-label="Retry upload expired.pdf"');
-    expect(composeHtml).toContain('aria-describedby="compose-from-locked-hint"');
+    expect(composeHtml).toContain('aria-describedby="compose-sender-indicator compose-from-locked-hint"');
     expect(composeHtml).toContain("Sender mailbox is locked once draft is saved");
     expect(composeHtml).toContain("Close and keep draft");
     expect(composeHtml).toContain("Discard");
@@ -2948,5 +2952,140 @@ describe("Custom Labels, Inbox Rules APIs, Keyboard-First Triage & SSR UI", () =
       )
     );
     expect(layoutWithChordHtml).toContain('data-testid="shortcut-chord-status"');
+  });
+
+  test("ComposeSenderIndicator & ComposeEditor SSR render custom-domain verified, fallback, domain blocked, Free pro_required, and isProLoading states accurately", () => {
+    const rsaPub = crypto
+      .generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "der" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      })
+      .publicKey.toString("base64");
+
+    const baseDomain = {
+      _id: "dom_cmp_1",
+      name: "acme.test",
+      status: "active",
+      dkimSelector: "hm202612abcd1234",
+      dkimPublicKey: rsaPub,
+      dkimStatus: "verified",
+      dnsVerificationState: "verified",
+      resendStatus: "verified",
+      resendVerified: true,
+    };
+    const makeMailbox = (domainOverrides = {}, role = "owner") => ({
+      _id: "mb_cmp_1",
+      domainId: "dom_cmp_1",
+      name: "support",
+      type: "shared",
+      createdAt: 1000,
+      role,
+      domain: { ...baseDomain, ...domainOverrides },
+    });
+
+    // 1. Pro + Resend verified -> green verified indicator showing direct custom address
+    const verifiedHtml = renderToStaticMarkup(
+      React.createElement(ComposeSenderIndicator, {
+        state: getComposeSenderIndicatorState({
+          mailbox: makeMailbox(),
+          hasManagedOutbound: true,
+          isProLoading: false,
+        }),
+      })
+    );
+    expect(verifiedHtml).toContain('data-testid="compose-sender-indicator"');
+    expect(verifiedHtml).toContain('data-sender-mode="custom"');
+    expect(verifiedHtml).toContain("Custom domain");
+    expect(verifiedHtml).toContain("Sends from");
+    expect(verifiedHtml).toContain("support@acme.test");
+    expect(verifiedHtml).not.toContain("noreply@mail.hustlelaunch.com");
+
+    // 2. Pro + fallback (Resend pending) -> owner gets Settings link, member does not
+    const ownerFallbackHtml = renderToStaticMarkup(
+      React.createElement(ComposeSenderIndicator, {
+        state: getComposeSenderIndicatorState({
+          mailbox: makeMailbox({ resendStatus: "pending", resendVerified: false }, "owner"),
+          hasManagedOutbound: true,
+          isProLoading: false,
+        }),
+      })
+    );
+    expect(ownerFallbackHtml).toContain('data-sender-mode="fallback"');
+    expect(ownerFallbackHtml).toContain("noreply@mail.hustlelaunch.com");
+    expect(ownerFallbackHtml).toContain("Reply-To:");
+    expect(ownerFallbackHtml).toContain("support@acme.test");
+    expect(ownerFallbackHtml).toContain("/dashboard/settings?domainId=dom_cmp_1#dns-dkim");
+
+    const memberFallbackHtml = renderToStaticMarkup(
+      React.createElement(ComposeSenderIndicator, {
+        state: getComposeSenderIndicatorState({
+          mailbox: makeMailbox({ resendStatus: "failed", resendVerified: false }, "member"),
+          hasManagedOutbound: true,
+          isProLoading: false,
+        }),
+      })
+    );
+    expect(memberFallbackHtml).toContain('data-sender-mode="fallback"');
+    expect(memberFallbackHtml).not.toContain("/dashboard/settings");
+    expect(memberFallbackHtml).toContain("Resend verification failed.");
+
+    // 3. Free user -> pro_required with Upgrade CTA; isProLoading suppresses flash
+    const freeHtml = renderToStaticMarkup(
+      React.createElement(ComposeSenderIndicator, {
+        state: getComposeSenderIndicatorState({
+          mailbox: makeMailbox(),
+          hasManagedOutbound: false,
+          isProLoading: false,
+        }),
+      })
+    );
+    expect(freeHtml).toContain('data-sender-mode="pro_required"');
+    expect(freeHtml).toContain('href="/dashboard/billing"');
+
+    const loadingHtml = renderToStaticMarkup(
+      React.createElement(ComposeSenderIndicator, {
+        state: getComposeSenderIndicatorState({
+          mailbox: makeMailbox(),
+          hasManagedOutbound: false,
+          isProLoading: true,
+        }),
+      })
+    );
+    expect(loadingHtml).toContain('data-sender-mode="loading"');
+    expect(loadingHtml).not.toContain("/dashboard/billing");
+
+    // 4. Suspended domain -> blocked even for Pro users
+    const suspendedHtml = renderToStaticMarkup(
+      React.createElement(ComposeSenderIndicator, {
+        state: getComposeSenderIndicatorState({
+          mailbox: makeMailbox({ status: "suspended", resendVerified: true }),
+          hasManagedOutbound: true,
+          isProLoading: false,
+        }),
+      })
+    );
+    expect(suspendedHtml).toContain('data-sender-mode="blocked"');
+    expect(suspendedHtml).toContain("suspended");
+
+    // 5. Full ComposeEditor wires aria-describedby="compose-sender-indicator" onto #compose-from
+    const editorHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(ComposeEditor, {
+          mailboxes: [makeMailbox({ resendStatus: "pending", resendVerified: false })],
+          initialMailboxId: "mb_cmp_1",
+          hasManagedOutbound: true,
+          isProLoading: false,
+          onSend: async () => true,
+          onDiscard: () => {},
+        })
+      )
+    );
+    expect(editorHtml).toContain('id="compose-sender-indicator"');
+    expect(editorHtml).toContain('aria-describedby="compose-sender-indicator"');
+    expect(editorHtml).toContain("noreply@mail.hustlelaunch.com");
+    expect(editorHtml).not.toContain("Delivered via HustleMail managed relay");
   });
 });

@@ -106,6 +106,7 @@ export interface MailWorkspaceContextValue {
   isAuthenticated: boolean;
   currentUserId: string | null;
   isPro: boolean;
+  hasManagedOutbound?: boolean;
   isProLoading: boolean;
   mailboxesLoading: boolean;
   allMailboxes: AccessibleMailboxItem[];
@@ -155,6 +156,7 @@ const defaultMailWorkspaceValue: MailWorkspaceContextValue = {
   isAuthenticated: false,
   currentUserId: null,
   isPro: false,
+  hasManagedOutbound: false,
   isProLoading: false,
   mailboxesLoading: false,
   allMailboxes: [],
@@ -319,6 +321,7 @@ function ClerkMailBridge({
   children: (authState: {
     userId: string | null;
     isPro: boolean;
+    hasManagedOutbound: boolean;
     isProLoading: boolean;
   }) => React.ReactNode;
 }) {
@@ -327,17 +330,22 @@ function ClerkMailBridge({
   const userId = userLoaded ? (user?.id ?? null) : null;
   const isProLoading = !authLoaded;
   const isPro = authLoaded ? Boolean(has?.({ plan: PRO_PLAN_SLUG })) : false;
-  return <>{children({ userId, isPro, isProLoading })}</>;
+  const hasManagedOutbound = authLoaded
+    ? Boolean(has?.({ feature: "managed_outbound" }))
+    : false;
+  return <>{children({ userId, isPro, hasManagedOutbound, isProLoading })}</>;
 }
 
 function MailWorkspaceLiveInner({
   currentUserId,
   isPro,
+  hasManagedOutbound,
   isProLoading,
   children,
 }: {
   currentUserId: string | null;
   isPro: boolean;
+  hasManagedOutbound: boolean;
   isProLoading: boolean;
   children: React.ReactNode;
 }) {
@@ -539,6 +547,7 @@ function MailWorkspaceLiveInner({
       isAuthenticated,
       currentUserId,
       isPro,
+      hasManagedOutbound,
       isProLoading,
       mailboxesLoading:
         isAuthLoading || (isAuthenticated && rawMailboxes === undefined),
@@ -576,6 +585,7 @@ function MailWorkspaceLiveInner({
       isAuthenticated,
       currentUserId,
       isPro,
+      hasManagedOutbound,
       isProLoading,
       rawMailboxes,
       webmailMailboxes,
@@ -656,10 +666,11 @@ export function MailWorkspaceProvider({
       >
         {clerkEnabled ? (
           <ClerkMailBridge>
-            {({ userId, isPro, isProLoading }) => (
+            {({ userId, isPro, hasManagedOutbound, isProLoading }) => (
               <MailWorkspaceLiveInner
                 currentUserId={userId}
                 isPro={isPro}
+                hasManagedOutbound={hasManagedOutbound}
                 isProLoading={isProLoading}
               >
                 {children}
@@ -670,6 +681,7 @@ export function MailWorkspaceProvider({
           <MailWorkspaceLiveInner
             currentUserId={null}
             isPro={false}
+            hasManagedOutbound={false}
             isProLoading={false}
           >
             {children}

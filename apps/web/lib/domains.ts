@@ -73,6 +73,8 @@ export type EffectiveDomainStatus =
 
 export const MAX_SCHEDULED_DNS_RETRIES = 12;
 export const MAX_SCHEDULED_RESEND_RETRIES = 12;
+export const DEFAULT_FALLBACK_SENDER_DOMAIN = "mail.hustlelaunch.com";
+export const DEFAULT_FALLBACK_SENDER_EMAIL = `noreply@${DEFAULT_FALLBACK_SENDER_DOMAIN}`;
 
 const RESEND_DOMAIN_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -92,6 +94,283 @@ export function isDomainResendVerified(domain: {
     RESEND_DOMAIN_ID_RE.test(domain.resendDomainId.trim()) &&
     domain.resendStatus === "verified"
   );
+}
+
+/**
+ * Single client-safe reader for custom-domain Resend verification across both full
+ * `SafeDomainRecord` (Dashboard/Settings) and member-safe `MemberSafeDomainRecord`
+ * (Webmail Compose, where Convex strips `resendDomainId` and attaches server-evaluated
+ * `resendVerified: isDomainResendVerified(doc)`).
+ * Strictly fail-closed: returns `false` on suspended domains and never treats bare
+ * `resendStatus === "verified"` without `resendVerified === true` or a valid `resendDomainId`
+ * as verified.
+ */
+export function isEffectiveResendVerified(domain: {
+  status?: string | null;
+  resendDomainId?: string | null;
+  resendStatus?: string | null;
+  resendVerified?: boolean | null;
+}): boolean {
+  if (domain.status === "suspended") return false;
+  if (typeof domain.resendVerified === "boolean") {
+    return domain.resendVerified;
+  }
+  return isDomainResendVerified(domain);
+}
+
+export interface ComposeSenderMailboxInput {
+  name: string;
+  role: "owner" | "member" | "readonly";
+  domain: {
+    _id: string;
+    name: string;
+    status?: string | null;
+    dkimStatus?: string | null;
+    dnsVerificationState?: string | null;
+    dnsVerifyPreviousState?: string | null;
+    dkimSelector?: string | null;
+    dkimPublicKey?: string | null;
+    resendDomainId?: string | null;
+    resendStatus?: string | null;
+    resendVerified?: boolean | null;
+  };
+}
+
+export type ComposeSenderIndicatorState =
+  | {
+      kind: "loading";
+      mailboxAddress: string;
+    }
+  | {
+      kind: "pro_required";
+      mailboxAddress: string;
+      upgradeHref: "/dashboard/billing";
+    }
+  | {
+      kind: "blocked";
+      mailboxAddress: string;
+      reason: "suspended" | "generating" | "verifying" | "failed" | "pending";
+      label: string;
+      detail: string;
+    }
+  | {
+      kind: "custom";
+      mailboxAddress: string;
+      fromAddress: string;
+    }
+  | {
+      kind: "fallback";
+      mailboxAddress: string;
+      fromAddress: string;
+      replyTo: string;
+      reason: "pending" | "failed" | "unsynced";
+      detail: string;
+      actionHref?: string;
+      actionLabel?: string;
+    };
+
+/**
+ * Canonical Webmail Compose sender indicator state derivation.
+ * Strictly delegates to `isDomainSendReady`, `getEffectiveDomainStatus`, and
+ * `isEffectiveResendVerified` (zero duplicated verification predicates).
+ * Precedence: suspended -> loading -> pro_required -> core DNS blocked -> custom -> fallback.
+ */
+export function getComposeSenderIndicatorState(params: {
+  mailbox: ComposeSenderMailboxInput;
+  hasManagedOutbound: boolean;
+  isProLoading: boolean;
+  fallbackSenderEmail?: string;
+}): ComposeSenderIndicatorState {
+  const { mailbox, hasManagedOutbound, isProLoading } = params;
+  const mailboxAddress = `${mailbox.name}@${mailbox.domain.name}`;
+  const fallbackSenderEmail =
+    params.fallbackSenderEmail?.trim() || DEFAULT_FALLBACK_SENDER_EMAIL;
+
+  // Suspended domains take precedence so we never pitch Pro on a suspended domain
+  if (mailbox.domain.status === "suspended") {
+    return {
+      kind: "blocked",
+      mailboxAddress,
+      reason: "suspended",
+      label: "Domain suspended",
+      detail: "Sending is disabled while this domain is suspended.",
+    };
+  }
+
+  if (isProLoading) {
+    return {
+      kind: "loading",
+      mailboxAddress,
+    };
+  }
+
+  if (!hasManagedOutbound) {
+    return {
+      kind: "pro_required",
+      mailboxAddress,
+      upgradeHref: "/dashboard/billing",
+    };
+  }
+
+  if (!isDomainSendReady(mailbox.domain)) {
+    if (mailbox.domain.dkimStatus === "generating") {
+      return {
+        kind: "blocked",
+        mailboxAddress,
+        reason: "generating",
+        label: "Generating DKIM",
+        detail: "Sending unlocks once DKIM & DNS verify.",
+      };
+    }
+    const effective = getEffectiveDomainStatus(mailbox.domain);
+    if (effective === "verifying") {
+      return {
+        kind: "blocked",
+        mailboxAddress,
+        reason: "verifying",
+        label: "Verifying DNS",
+        detail: "Sending unlocks once DNS verification passes.",
+      };
+    }
+    if (effective === "failed") {
+      return {
+        kind: "blocked",
+        mailboxAddress,
+        reason: "failed",
+        label: "DNS failed",
+        detail: "Sending paused until DNS & DKIM verify.",
+      };
+    }
+    return {
+      kind: "blocked",
+      mailboxAddress,
+      reason: "pending",
+      label: "DNS pending",
+      detail: "Sending paused until MX, SPF & DKIM verify.",
+    };
+  }
+
+  if (isEffectiveResendVerified(mailbox.domain)) {
+    return {
+      kind: "custom",
+      mailboxAddress,
+      fromAddress: mailboxAddress,
+    };
+  }
+
+  // Treat any non-pending/non-failed resendStatus (including mismatched "verified" without
+  // a valid resendDomainId / resendVerified flag) as unsynced.
+  const reason: "pending" | "failed" | "unsynced" =
+    mailbox.domain.resendStatus === "pending"
+      ? "pending"
+      : mailbox.domain.resendStatus === "failed"
+        ? "failed"
+        : "unsynced";
+  const detail =
+    reason === "pending"
+      ? "Resend verification is still pending."
+      : reason === "failed"
+        ? "Resend verification failed."
+        : "Custom domain is not synced with Resend yet.";
+
+  const isOwner = mailbox.role === "owner";
+  const actionHref = isOwner
+    ? `/dashboard/settings?domainId=${encodeURIComponent(mailbox.domain._id)}#dns-dkim`
+    : undefined;
+  const actionLabel = isOwner
+    ? reason === "pending"
+      ? "Finish Resend setup"
+      : reason === "failed"
+        ? "Fix Resend DNS"
+        : "Sync custom domain"
+    : undefined;
+
+  return {
+    kind: "fallback",
+    mailboxAddress,
+    fromAddress: fallbackSenderEmail,
+    replyTo: mailboxAddress,
+    reason,
+    detail,
+    ...(actionHref ? { actionHref, actionLabel } : {}),
+  };
+}
+
+export interface ActiveTestEmailRef {
+  queueId: string;
+  mailboxId: string;
+  to: string;
+  from: string;
+  replyTo: string;
+  usingCustomDomain: boolean;
+}
+
+export type TestEmailDeliveryState =
+  | { kind: "queued"; message: string }
+  | { kind: "sending"; message: string }
+  | { kind: "retrying"; message: string }
+  | { kind: "sent"; message: string }
+  | { kind: "submitted"; message: string }
+  | { kind: "failed"; message: string };
+
+/**
+ * Pure deterministic status resolver for an in-app test email sent via `POST /api/domains/test-email`.
+ * Pairs live `outbound:listByMailbox` items with O(1) `outbound:getRetryState` (`reason: "already_sent"`)
+ * so fast-completing sends never stall in "Sending…" and cancelled/evicted sends never falsely show "Sent".
+ */
+export function resolveTestEmailDeliveryState(
+  activeSend: ActiveTestEmailRef,
+  outboundItems:
+    | ReadonlyArray<{ _id: string; status: string; error?: string }>
+    | undefined,
+  retryState: { allowed: boolean; reason?: string } | null | undefined
+): TestEmailDeliveryState {
+  const matched = outboundItems?.find((item) => item._id === activeSend.queueId);
+  if (matched) {
+    if (matched.status === "failed") {
+      return {
+        kind: "failed",
+        message:
+          matched.error?.trim() ||
+          "Test email could not be delivered. Check your domain settings and try again.",
+      };
+    }
+    if (matched.status === "retrying") {
+      return {
+        kind: "retrying",
+        message:
+          "Delivery was temporarily delayed by the email relay. Retrying automatically…",
+      };
+    }
+    return {
+      kind: "sending",
+      message: `Sending test email to ${activeSend.to}…`,
+    };
+  }
+
+  if (retryState?.reason === "already_sent") {
+    return {
+      kind: "sent",
+      message: `Test email sent to ${activeSend.to}. Check your inbox (and spam folder if testing a newly verified domain).`,
+    };
+  }
+
+  if (
+    outboundItems !== undefined &&
+    retryState !== undefined &&
+    (retryState?.reason === "not_retryable" ||
+      retryState?.reason === "unauthorized")
+  ) {
+    return {
+      kind: "submitted",
+      message: `Test email was submitted for ${activeSend.to}. Open Sent to check its latest status.`,
+    };
+  }
+
+  return {
+    kind: "queued",
+    message: `Test email queued for ${activeSend.to}…`,
+  };
 }
 
 /**
@@ -878,6 +1157,18 @@ export function formatConvexError(
   }
   if (/Domain must be verified in Resend before/i.test(raw)) {
     return "Verify your custom domain in Resend before sending directly from it.";
+  }
+  if (/Daily test email limit reached/i.test(raw)) {
+    return "Daily test email limit reached (5 per day). Please try again tomorrow.";
+  }
+  if (/Please wait before sending another test email/i.test(raw)) {
+    return "Please wait a minute before sending another test email.";
+  }
+  if (/Account email mismatch/i.test(raw)) {
+    return "Your account email recently changed. Refresh the page and try again.";
+  }
+  if (/Domain must be active and DKIM-verified before sending a test email/i.test(raw)) {
+    return "Verify your domain DNS records (MX, SPF, and 2048-bit DKIM) before sending a test email.";
   }
   if (/Unauthorized: Must be logged in/i.test(raw)) {
     return "Your session is not authenticated with the backend. Please refresh or sign in again.";

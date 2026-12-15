@@ -19,6 +19,7 @@ import {
   applyResendSyncResultHandler,
   applyResendVerificationResultHandler,
   cancelDkimRotationHandler,
+  claimDomainTestEmailHandler,
   claimDomainVerificationHandler,
   claimKeyGenerationHandler,
   claimResendSyncHandler,
@@ -431,6 +432,22 @@ export const claimResendVerification = internalMutation({
   },
   handler: async (ctx, args) => {
     return await claimResendVerificationHandler(ctx, args);
+  },
+});
+
+/**
+ * Pro-gated (`proGateToken` minted server-to-server by `POST /api/domains/test-email`)
+ * atomic claim & rate-limit mutation for sending a domain test email to self only.
+ */
+export const claimTestEmail = mutation({
+  args: {
+    domainId: v.string(),
+    mailboxId: v.string(),
+    recipientEmail: v.string(),
+    proGateToken: v.string(),
+  },
+  handler: async (ctx, args) => {
+    return await claimDomainTestEmailHandler(ctx, args);
   },
 });
 

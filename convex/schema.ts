@@ -191,6 +191,17 @@ export default defineSchema({
     dailyCount: v.number(),
   }).index("by_owner_clerk_id", ["ownerClerkId"]),
 
+  /**
+   * Internal-only per-owner domain test-email rate-limit & daily cap state.
+   * Stored outside `users` and `domains` so self-service deletion cannot reset cooldowns or daily caps.
+   */
+  testEmailRateLimits: defineTable({
+    ownerClerkId: v.string(),
+    lastSentAt: v.number(),
+    dayKey: v.string(),
+    dailyCount: v.number(),
+  }).index("by_owner_clerk_id", ["ownerClerkId"]),
+
   /** User access permissions to mailboxes. */
   mailboxAccess: defineTable({
     userId: v.id("users"),
