@@ -55,7 +55,52 @@
 html {
   color-scheme: dark;
   scroll-behavior: smooth;
-  scroll-padding-top: 5rem;
+  scroll-padding-top: 8rem;
+}
+
+@media (min-width: 768px) {
+  html {
+    scroll-padding-top: 5rem;
+  }
+}
+
+/* Accessible high-contrast range slider for Unlimited-Mailbox Estimator (WCAG 1.4.11 >= 3:1) */
+.estimator-range {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.estimator-range::-webkit-slider-runnable-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #3f3f46;
+}
+
+.estimator-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-top: -0.5rem;
+  border-radius: 9999px;
+  background: #818cf8;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 2px rgba(9, 9, 11, 0.8);
+}
+
+.estimator-range::-moz-range-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #3f3f46;
+}
+
+.estimator-range::-moz-range-thumb {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 9999px;
+  background: #818cf8;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 2px rgba(9, 9, 11, 0.8);
 }
 
 body {

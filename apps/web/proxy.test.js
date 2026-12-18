@@ -5,11 +5,36 @@ import { config, isPrivateRoute } from "./proxy";
 import sitemap from "./app/sitemap";
 import robots from "./app/robots";
 
+const STATIC_OG_IMAGE_ROUTES = [
+  "/pricing/opengraph-image",
+  "/pricing/twitter-image",
+  "/compare/opengraph-image",
+  "/compare/twitter-image",
+  "/use-cases/opengraph-image",
+  "/use-cases/twitter-image",
+  "/demo/opengraph-image",
+  "/demo/twitter-image",
+];
+
+function isDisallowedByRobots(pathname, disallowRules) {
+  return disallowRules.some(
+    (prefix) => pathname === prefix || pathname.startsWith(prefix)
+  );
+}
+
 describe("public indexing and private authentication", () => {
-  test("public documents and static brand assets never enter the Clerk handshake", () => {
+  test("public documents, acquisition routes, and static OG/brand assets never enter the Clerk handshake", () => {
     const publicPaths = [
       "/",
       "/pricing",
+      "/compare",
+      "/compare/flat-rate-vs-per-seat-email",
+      "/compare/config-as-code-vs-admin-console-email",
+      "/compare/byo-keys-vs-managed-pro",
+      "/use-cases",
+      "/use-cases/founder-and-indie-team-mailboxes",
+      "/use-cases/developer-email-infrastructure-as-code",
+      "/use-cases/agency-multi-domain-email-ops",
       "/demo",
       "/privacy",
       "/terms",
@@ -20,6 +45,7 @@ describe("public indexing and private authentication", () => {
       "/icon-192.png",
       "/icon-512.png",
       "/og-image.png",
+      ...STATIC_OG_IMAGE_ROUTES,
     ];
 
     for (const url of publicPaths) {
@@ -80,21 +106,42 @@ describe("public indexing and private authentication", () => {
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://mail.hustlelaunch.com",
       "https://mail.hustlelaunch.com/pricing",
+      "https://mail.hustlelaunch.com/compare",
+      "https://mail.hustlelaunch.com/compare/flat-rate-vs-per-seat-email",
+      "https://mail.hustlelaunch.com/compare/config-as-code-vs-admin-console-email",
+      "https://mail.hustlelaunch.com/compare/byo-keys-vs-managed-pro",
+      "https://mail.hustlelaunch.com/use-cases",
+      "https://mail.hustlelaunch.com/use-cases/founder-and-indie-team-mailboxes",
+      "https://mail.hustlelaunch.com/use-cases/developer-email-infrastructure-as-code",
+      "https://mail.hustlelaunch.com/use-cases/agency-multi-domain-email-ops",
       "https://mail.hustlelaunch.com/demo",
       "https://mail.hustlelaunch.com/privacy",
       "https://mail.hustlelaunch.com/terms",
     ]);
   });
 
-  test("robots.txt disallows API, private app, and Clerk auth routes", () => {
+  test("robots.txt disallows API, private app, and Clerk auth routes without blocking sitemap or OG image routes", () => {
     const result = robots();
     const rules = Array.isArray(result.rules) ? result.rules[0] : result.rules;
-    expect(rules.disallow).toEqual([
+    const disallow = Array.isArray(rules.disallow)
+      ? rules.disallow
+      : [rules.disallow];
+
+    expect(disallow).toEqual([
       "/api/",
       "/mail",
       "/dashboard",
       "/sign-in",
       "/sign-up",
     ]);
+
+    for (const entry of sitemap()) {
+      const pathname = new URL(entry.url).pathname;
+      expect(isDisallowedByRobots(pathname, disallow)).toBe(false);
+    }
+
+    for (const ogPath of STATIC_OG_IMAGE_ROUTES) {
+      expect(isDisallowedByRobots(ogPath, disallow)).toBe(false);
+    }
   });
 });

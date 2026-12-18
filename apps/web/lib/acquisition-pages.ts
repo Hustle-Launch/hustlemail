@@ -1,0 +1,855 @@
+/**
+ * Canonical, strictly allowlisted content catalog for `/compare`, `/compare/[slug]`,
+ * `/use-cases`, and `/use-cases/[slug]`.
+ *
+ * Grounding invariants:
+ * - 100% grounded in verified code and settled pricing in `origin/main`.
+ * - Zero fabricated competitor pricing or feature tables.
+ * - Zero invented testimonials, logos, or customer counts.
+ * - Zero internal revenue metrics or excluded client names.
+ * - Lookup helpers use `Map.get` so prototype keys (`__proto__`, `constructor`, `toString`)
+ *   strictly return `undefined`.
+ * @module lib/acquisition-pages
+ */
+
+import type { FaqEntry } from "@/lib/json-ld";
+import {
+  FREE_SIGNUP_HREF,
+  GITHUB_REPO_URL,
+  MANAGED_CONTACT_HREF,
+  PRO_SIGNUP_HREF,
+} from "@/lib/pricing-tiers";
+
+export const COMPARE_SLUGS = [
+  "flat-rate-vs-per-seat-email",
+  "config-as-code-vs-admin-console-email",
+  "byo-keys-vs-managed-pro",
+] as const;
+
+export type CompareSlug = (typeof COMPARE_SLUGS)[number];
+
+export const USE_CASE_SLUGS = [
+  "founder-and-indie-team-mailboxes",
+  "developer-email-infrastructure-as-code",
+  "agency-multi-domain-email-ops",
+] as const;
+
+export type UseCaseSlug = (typeof USE_CASE_SLUGS)[number];
+
+export interface ComparisonMatrixRow {
+  readonly dimension: string;
+  readonly leftLabel: string;
+  readonly rightLabel: string;
+}
+
+export interface CapabilityHighlight {
+  readonly title: string;
+  readonly detail: string;
+}
+
+export interface PageActionLink {
+  readonly label: string;
+  readonly href: string;
+  readonly external?: boolean;
+}
+
+export interface RelatedGuideLink {
+  readonly title: string;
+  readonly description: string;
+  readonly href: string;
+}
+
+export interface AcquisitionPageContent {
+  readonly kind: "compare" | "use-cases";
+  readonly slug: CompareSlug | UseCaseSlug;
+  readonly eyebrow: string;
+  readonly title: string;
+  readonly metaTitle: string;
+  readonly metaDescription: string;
+  readonly summary: string;
+  readonly cardTag: string;
+  readonly primaryCta: PageActionLink;
+  readonly secondaryCta: PageActionLink;
+  readonly comparisonHeading: string;
+  readonly leftColumnTitle: string;
+  readonly rightColumnTitle: string;
+  readonly comparisonRows: readonly ComparisonMatrixRow[];
+  readonly capabilitiesHeading: string;
+  readonly capabilities: readonly CapabilityHighlight[];
+  readonly codeBlock?: {
+    readonly filename: string;
+    readonly caption: string;
+    readonly code: string;
+  };
+  readonly disclaimerNote?: string;
+  readonly faqs: readonly FaqEntry[];
+  readonly relatedLinks: readonly RelatedGuideLink[];
+}
+
+export const COMPARE_HUB_META = {
+  title: "Compare HustleMail Architectures & Pricing Models",
+  metaTitle: "Compare HustleMail",
+  description:
+    "Compare flat-rate per-domain email vs per-seat mailbox pricing, config-as-code mail.config.ts vs admin consoles, and Free Forever BYO keys vs $8/month Pro.",
+  eyebrow: "Architecture & Pricing Comparisons",
+  summary:
+    "Objective architectural breakdowns grounded in HustleMail's open-source codebase and published pricing: Free Forever ($0 BYO keys), Pro ($8/month for 1 managed domain with unlimited mailboxes), Managed ($80/domain/month), and MIT Self-Hosted OSS.",
+} as const;
+
+export const COMPARE_HUB_FAQS: readonly FaqEntry[] = Object.freeze([
+  {
+    question: "Why does HustleMail price by domain instead of per mailbox seat?",
+    answer:
+      "Role addresses like support@, billing@, hello@, and security@ are basic operational hygiene, not extra human seats. HustleMail includes unlimited mailboxes, routes, and rules on Free Forever ($0 BYO keys) and Pro ($8/month for 1 managed domain) so teams never ration addresses.",
+  },
+  {
+    question:
+      "Can I start on Free Forever with my own API keys and upgrade to Pro later?",
+    answer:
+      "Yes. Free Forever ($0/mo) supports unlimited mailboxes, domains, routes, and rules using your own Resend, OpenRouter, Convex, and Uploadthing accounts. Whenever you want managed Convex, managed SMTP ingress, Web Mail, spam AI, and Resend outbound for 1 domain, you can upgrade to Pro ($8/month).",
+  },
+  {
+    question: "How is HustleMail's mail configuration managed in code?",
+    answer:
+      "HustleMail models domains, mailboxes (boxes), routing patterns, spam thresholds, attachment rules, and outbound settings in mail.config.ts validated by @hustlemail/config Zod schemas and scripts/validate-mail-config.ts.",
+  },
+]);
+
+export const USE_CASES_HUB_META = {
+  title: "HustleMail Use Cases for Founders, Developers & Agencies",
+  metaTitle: "Use Cases",
+  description:
+    "See how solo founders, developer teams, and multi-domain agencies run custom-domain email with unlimited mailboxes, mail.config.ts, and DNS readiness checks.",
+  eyebrow: "Buyer-Intent Guides",
+  summary:
+    "Practical deployment patterns built on verified HustleMail capabilities—from Day 1 founder role inboxes to version-controlled TypeScript routing and white-glove multi-domain operations.",
+} as const;
+
+export const USE_CASES_HUB_FAQS: readonly FaqEntry[] = Object.freeze([
+  {
+    question: "How many mailboxes can a founder or team create on one domain?",
+    answer:
+      "Unlimited. Both Free Forever ($0 BYO keys) and Pro ($8/month for 1 managed domain) include unlimited mailboxes, routes, and rules so you can spin up personal seats and shared role addresses without per-seat fees.",
+  },
+  {
+    question: "Does HustleMail include a webmail client today, and what about IMAP?",
+    answer:
+      "Yes—HustleMail ships a real-time Convex-backed webmail client with keyboard shortcuts, custom labels, inbox rules (Pro), draft auto-save, and outbound retry controls. IMAP proxy support for desktop clients is planned for Phase 2.",
+  },
+  {
+    question: "Which tier fits an agency running multiple client domains?",
+    answer:
+      "Agencies wanting white-glove migration, DNS configuration assistance, mail.config.ts review, 1TB monthly file bandwidth, and priority Slack support choose Managed ($80/domain/month). Teams operating their own provider keys can also run unlimited domains on Free Forever ($0/mo) or MIT Self-Hosted OSS.",
+  },
+]);
+
+export const COMPARE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
+  {
+    kind: "compare",
+    slug: "flat-rate-vs-per-seat-email",
+    eyebrow: "Pricing Model Comparison",
+    title: "Flat-Rate Per-Domain Email vs Per-Seat Mailbox Pricing",
+    metaTitle: "Flat-Rate vs Per-Seat Email Pricing",
+    metaDescription:
+      "See why HustleMail's flat $8/month Pro plan (1 managed domain, unlimited mailboxes) or $0 BYO Free Forever eliminates per-seat mailbox inflation.",
+    summary:
+      "Per-seat email billing turns routine operational addresses—support@, billing@, security@, sales@, and contractor seats—into recurring monthly line items. HustleMail decouples inbox count from your bill with unlimited mailboxes, routes, and rules on every tier.",
+    cardTag: "Pricing Model",
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading: "Flat-rate domain model vs per-seat mailbox billing",
+    leftColumnTitle: "HustleMail Flat-Rate Model",
+    rightColumnTitle: "Traditional Per-Seat Billing",
+    comparisonRows: [
+      {
+        dimension: "Adding role inboxes (support@, billing@, hello@)",
+        leftLabel:
+          "$0 incremental cost — unlimited mailboxes, routes, and rules included on Free Forever ($0 BYO) and Pro ($8/month for 1 managed domain).",
+        rightLabel:
+          "Each dedicated mailbox seat adds another recurring monthly fee, pushing teams into brittle forwarding workarounds.",
+      },
+      {
+        dimension: "Team growth on a single custom domain",
+        leftLabel:
+          "Predictable $8/month flat on Pro regardless of whether your domain has 5 mailboxes or 50.",
+        rightLabel:
+          "Monthly invoice scales linearly with headcount, contractors, and seasonal support hires.",
+      },
+      {
+        dimension: "Testing a new product or side project",
+        leftLabel:
+          "Start at $0/mo on Free Forever (BYO Resend, OpenRouter, Convex, Uploadthing) with unlimited domains and mailboxes.",
+        rightLabel:
+          "Requires paid seat commitments from day one just to look like a real company.",
+      },
+      {
+        dimension: "Multi-domain white-glove operations",
+        leftLabel:
+          "Managed tier ($80/domain/month) includes unlimited mailboxes per domain, 1TB file bandwidth/mo, migration & DNS help, and priority Slack support.",
+        rightLabel:
+          "Combines per-seat fees across every tenant with separate admin consoles and support add-ons.",
+      },
+    ],
+    capabilitiesHeading: "What is included without per-mailbox upcharges",
+    capabilities: [
+      {
+        title: "Unlimited personal, shared, and alias boxes",
+        detail:
+          "Define personal, shared, and forwarding alias boxes in mail.config.ts or the dashboard without hitting a seat meter.",
+      },
+      {
+        title: "Real-time Convex webmail with keyboard triage",
+        detail:
+          "Built-in webmail client with single-key shortcuts (j/k, e, l, s, r, u, #, c), two-key go-to chords (g i, g s, g l), full-text search (/), and command menu (⌘K).",
+      },
+      {
+        title: "Custom labels, inbox rules & draft recovery",
+        detail:
+          "Organize mail with up to 50 custom WCAG-AA labels per mailbox, up to 25 Pro inbox automation rules per mailbox, and debounced draft auto-save with offline local recovery (strictly excluding BCC from browser storage).",
+      },
+      {
+        title: "Transparent outbound & roadmap boundaries",
+        detail:
+          "Pro routes outbound through Resend's shared IP pool; Managed ($80/domain/month) adds white-glove migration/DNS assistance while IMAP proxy and dedicated IP warming are clearly tracked on the Phase 2 roadmap.",
+      },
+    ],
+    disclaimerNote:
+      "Pro tier ($8/month) includes 1 managed domain and routes outbound via Resend's shared IP pool. Need multiple managed domains? Compare Managed ($80/domain/month) or Free Forever ($0 BYO keys) in the interactive estimator.",
+    faqs: [
+      {
+        question: "Does HustleMail Pro really allow unlimited mailboxes for $8/month?",
+        answer:
+          "Yes. HustleMail Pro is $8/month for 1 managed domain and includes unlimited mailboxes, routes, and rules alongside managed Convex, managed SMTP ingress, Web Mail, managed spam AI, and managed Resend outbound.",
+      },
+      {
+        question: "What happens if I need more than one managed domain?",
+        answer:
+          "Pro includes 1 managed domain. For multiple managed domains with white-glove onboarding, migration and DNS assistance, 1TB monthly file bandwidth, and priority Slack support, choose Managed ($80/domain/month)—or run unlimited domains at $0 platform cost on Free Forever with your own API keys.",
+      },
+      {
+        question: "How can I compare HustleMail against what I pay per mailbox today?",
+        answer:
+          "Use the interactive Unlimited-Mailbox Estimator on /pricing to enter your domain count, total mailboxes and role aliases, and your own current per-mailbox rate for an instant side-by-side calculation.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Interactive Cost & Plan Estimator",
+        description:
+          "Plug in your domains, mailboxes, and current per-mailbox rate to model Free Forever, Pro, and Managed.",
+        href: "/pricing#estimator",
+      },
+      {
+        title: "BYO Keys vs Managed Pro",
+        description:
+          "Compare Free Forever ($0 BYO) vs Pro ($8/month) vs Managed ($80/domain/month) vs MIT Self-Hosted.",
+        href: "/compare/byo-keys-vs-managed-pro",
+      },
+      {
+        title: "Founder & Indie Team Mailboxes",
+        description:
+          "How small teams run founder@, support@, and billing@ under one custom domain without per-seat taxes.",
+        href: "/use-cases/founder-and-indie-team-mailboxes",
+      },
+    ],
+  },
+  {
+    kind: "compare",
+    slug: "config-as-code-vs-admin-console-email",
+    eyebrow: "Workflow Comparison",
+    title: "Config-as-Code Email vs Click-Driven Admin Consoles",
+    metaTitle: "Config-as-Code vs Admin Console Email",
+    metaDescription:
+      "Compare version-controlled mail.config.ts validated by Zod and git history against click-driven email admin consoles.",
+    summary:
+      "Traditional mail administration lives behind nested web forms with no pull-request review, no schema validation, and no rollback history. HustleMail treats mailboxes and routing as typed TypeScript configuration checked right alongside your application code.",
+    cardTag: "Developer Workflow",
+    primaryCta: { label: "Start Free Forever", href: FREE_SIGNUP_HREF },
+    secondaryCta: { label: "Inspect Live Demo", href: "/demo" },
+    comparisonHeading: "Version-controlled mail.config.ts vs manual admin clicks",
+    leftColumnTitle: "HustleMail Config-as-Code",
+    rightColumnTitle: "Click-Driven Admin Consoles",
+    comparisonRows: [
+      {
+        dimension: "Mailbox & route definitions",
+        leftLabel:
+          "Declared in mail.config.ts using defineMailConfig() from @hustlemail/config with Zod validation for boxes, routes, catch-all, spam thresholds, attachments, and outbound settings.",
+        rightLabel:
+          "Scattered across tenant menus, alias modals, and forwarding panels with easy drift between environments.",
+      },
+      {
+        dimension: "Pre-deploy validation & change review",
+        leftLabel:
+          "Validate locally or in your workflow via bun run config:validate (scripts/validate-mail-config.ts), printing verified domain, box count, and SHA-256 config hash.",
+        rightLabel:
+          "Edits apply immediately in production dashboards without diff review or deterministic rollback.",
+      },
+      {
+        dimension: "DNS & custom-domain sending safeguards",
+        leftLabel:
+          "Explicit per-domain MX, SPF, DKIM selector/key, DMARC guidance, and Resend custom-domain sync with fail-closed sending gates and safe fallback (noreply@mail.hustlelaunch.com + Reply-To) until verified.",
+        rightLabel:
+          "Silent delivery failures or partial DNS states that are hard to diagnose until customers report bounces.",
+      },
+      {
+        dimension: "Verification & operational visibility",
+        leftLabel:
+          "Self-only test email delivery check, one-time Resend-verified transition banner, outbound queue with HMAC-signed idempotent retry, and owner-only 4-stage activation funnel on /dashboard/analytics.",
+        rightLabel:
+          "Manual test emails across external accounts and opaque relay status logs.",
+      },
+    ],
+    capabilitiesHeading: "Verified engineering safeguards built into HustleMail",
+    capabilities: [
+      {
+        title: "Strict Zod schema via @hustlemail/config",
+        detail:
+          "parseMailConfig() and validateMailConfig() validate domains, personal/shared/alias boxes, catch-all routes, OpenRouter spam thresholds, attachment size/storage rules, and Resend outbound config before deployment.",
+      },
+      {
+        title: "Fail-closed Resend & DNS readiness checks",
+        detail:
+          "Custom-domain From sending unlocks only when core MX/SPF/DKIM pass AND Resend verifies the domain—preventing misconfigured sends while surfacing exact next actions in Compose and Settings.",
+      },
+      {
+        title: "Reliable draft auto-save & outbound retry",
+        detail:
+          "Compose auto-saves drafts to Convex with sanitized localStorage backup/conflict reconciliation (excluding BCC) and pairs outbound delivery with HMAC-signed retry tokens plus suppression-list protection.",
+      },
+      {
+        title: "MIT open-source transparency",
+        detail:
+          "Inspect the web app, @hustlemail/config schema package, CLI tooling, and validation scripts directly on GitHub—and self-host anytime without lock-in.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts",
+      caption:
+        "Validated by `bun run config:validate` (`scripts/validate-mail-config.ts`) using `@hustlemail/config`.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "yourcompany.com",
+  boxes: ["founder", "support", "billing", "noreply"],
+  routes: {
+    support: ["founder"],
+    "*": ["founder"],
+  },
+  spam: {
+    provider: "openrouter",
+    threshold: 0.7,
+  },
+  outbound: {
+    provider: "resend",
+  },
+});`,
+    },
+    faqs: [
+      {
+        question: "How do I validate mail.config.ts before pushing changes?",
+        answer:
+          "Run `bun run config:validate`, which executes scripts/validate-mail-config.ts against @hustlemail/config's Zod schema (MailConfigSchema) and outputs the validated domain, box count, and SHA-256 config hash.",
+      },
+      {
+        question: "Do I still get a web UI for day-to-day inbox work and DNS checks?",
+        answer:
+          "Yes. HustleMail combines config-as-code with a real-time Web Mail client (threading, labels, Pro inbox rules, keyboard shortcuts, draft auto-save) and a dashboard for DNS/DKIM checks, Resend sync, self-only test emails, and activation funnel tracking.",
+      },
+      {
+        question: "What prevents broken outbound sends while DNS is still propagating?",
+        answer:
+          "HustleMail enforces fail-closed domain checks in Compose and the outbound relay: sending stays blocked until core MX/SPF/DKIM verify, and uses a clear platform fallback sender (with your custom Reply-To) until Resend confirms custom-domain verification.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Developer Email Infrastructure as Code",
+        description:
+          "Deep dive into @hustlemail/config schemas, validation hashes, Resend sync, and open-source self-hosting.",
+        href: "/use-cases/developer-email-infrastructure-as-code",
+      },
+      {
+        title: "Explore the Public Live Demo",
+        description:
+          "Inspect a read-only founder inbox with seeded threads, spam examples, and DNS records—no login required.",
+        href: "/demo",
+      },
+      {
+        title: "BYO Keys vs Managed Pro",
+        description:
+          "Choose between Free Forever ($0 BYO), Pro ($8/month), Managed ($80/domain/month), or Self-Hosted OSS.",
+        href: "/compare/byo-keys-vs-managed-pro",
+      },
+    ],
+  },
+  {
+    kind: "compare",
+    slug: "byo-keys-vs-managed-pro",
+    eyebrow: "Tier Decision Guide",
+    title: "Free Forever (BYO Keys) vs Pro ($8/mo) vs Managed ($80/domain/mo)",
+    metaTitle: "BYO Keys vs Managed Pro & White-Glove Tiers",
+    metaDescription:
+      "Compare HustleMail Free Forever ($0 BYO keys), Pro ($8/month managed domain), Managed ($80/domain/month), and Free Self-Hosted OSS.",
+    summary:
+      "Every HustleMail tier gives you unlimited mailboxes, routes, and rules. The difference is strictly who owns and operates the underlying infrastructure keys, hosting, and onboarding support.",
+    cardTag: "Tier Breakdown",
+    primaryCta: { label: "Upgrade to Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Start Free Forever", href: FREE_SIGNUP_HREF },
+    comparisonHeading: "Free Forever (BYO Keys) vs Pro Managed Infrastructure",
+    leftColumnTitle: "Free Forever ($0/mo — BYO Keys)",
+    rightColumnTitle: "Pro ($8/month — 1 Managed Domain)",
+    comparisonRows: [
+      {
+        dimension: "HustleMail platform price",
+        leftLabel: "$0/mo — forever (pay your own API providers directly).",
+        rightLabel: "$8/month flat for 1 managed domain.",
+      },
+      {
+        dimension: "Mailboxes, domains, routes & rules",
+        leftLabel: "Unlimited mailboxes, unlimited domains, unlimited routes & rules.",
+        rightLabel: "1 managed domain included; unlimited mailboxes, routes & rules.",
+      },
+      {
+        dimension: "Infrastructure dependencies",
+        leftLabel:
+          "You supply API keys for Resend (outbound), OpenRouter (spam AI), Convex (backend), and Uploadthing (files).",
+        rightLabel:
+          "Managed Convex instance, managed SMTP ingress & Web Mail, managed spam AI, and managed Resend outbound (shared IP pool †).",
+      },
+      {
+        dimension: "Support & operational upgrade path",
+        leftLabel:
+          "Community support—or fork/self-host full MIT source code anywhere on the Free Self-Hosted tier.",
+        rightLabel:
+          "Email support—plus Managed ($80/domain/month) when you want white-glove migration, DNS assistance, mail.config.ts review, 1TB file bandwidth/mo, and priority Slack support.",
+      },
+    ],
+    capabilitiesHeading: "How to pick the right HustleMail tier today",
+    capabilities: [
+      {
+        title: "Choose Free Forever ($0/mo) if you already hold provider accounts",
+        detail:
+          "Ideal for developers running multiple side projects who want $0 HustleMail fees and direct billing control over Resend, OpenRouter, Convex, and Uploadthing.",
+      },
+      {
+        title: "Choose Pro ($8/month) for fastest single-domain launch",
+        detail:
+          "Skip wiring four external vendor accounts—get 1 managed domain with unlimited mailboxes, managed outbound, managed spam AI, Pro inbox rules, and email support for one flat $8/month bill.",
+      },
+      {
+        title: "Choose Managed ($80/domain/month) for white-glove client operations",
+        detail:
+          "Built for agencies and teams that want migration & DNS configuration assistance, mail.config.ts reviews, 1TB file bandwidth/month, and priority Slack support (dedicated SMTP/IMAP and dedicated IP warming are on the roadmap).",
+      },
+      {
+        title: "Choose Self-Hosted (Free OSS) for full infrastructure sovereignty",
+        detail:
+          "Clone the MIT-licensed repository and deploy Convex, SMTP ingress on a persistent host, and the Next.js Web Mail app on your own cloud.",
+      },
+    ],
+    disclaimerNote:
+      "† Pro tier outbound uses Resend's shared IP pool with no inbox-placement guarantee. Managed tier dedicated IP warming and IMAP proxy support are on the Phase 2 roadmap.",
+    faqs: [
+      {
+        question: "What API keys do I need for Free Forever ($0/mo)?",
+        answer:
+          "Free Forever uses your own keys for Resend (outbound email sending), OpenRouter (AI spam filtering), Convex (real-time backend), and Uploadthing (large file storage). HustleMail charges $0/mo.",
+      },
+      {
+        question: "What does Pro ($8/month) manage for me automatically?",
+        answer:
+          "Pro includes 1 managed domain with unlimited mailboxes, routes, and rules, plus a managed Convex instance, managed SMTP ingress and Web Mail, managed spam AI, managed Resend outbound (shared IP pool), and email support.",
+      },
+      {
+        question: "When should I contact HustleMail for the Managed ($80/domain/month) tier?",
+        answer:
+          "Reach out for Managed when you operate multiple business-critical or client domains and want white-glove migration and DNS assistance, mail.config.ts reviews, 1TB monthly file bandwidth, and priority Slack support.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Model Your Scenario in the Estimator",
+        description:
+          "Toggle between Managed hosting and Free Forever (BYO Keys) across 1–20 domains and 1–100 mailboxes.",
+        href: "/pricing#estimator",
+      },
+      {
+        title: "Flat-Rate vs Per-Seat Email Pricing",
+        description:
+          "Break down why domain-level flat pricing beats per-mailbox billing as role addresses grow.",
+        href: "/compare/flat-rate-vs-per-seat-email",
+      },
+      {
+        title: "Agency Multi-Domain Email Ops",
+        description:
+          "See how Managed ($80/domain/month) and DNS verification safeguards streamline multi-domain operations.",
+        href: "/use-cases/agency-multi-domain-email-ops",
+      },
+    ],
+  },
+]);
+
+export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
+  {
+    kind: "use-cases",
+    slug: "founder-and-indie-team-mailboxes",
+    eyebrow: "Use Case · Founders & Indie Teams",
+    title: "Unlimited Role & Team Mailboxes on One Custom Domain",
+    metaTitle: "Founder & Indie Team Mailboxes",
+    metaDescription:
+      "Run founder@, support@, billing@, sales@, and team mailboxes on one custom domain for $0 BYO keys or $8/month Pro with zero per-seat fees.",
+    summary:
+      "Early-stage companies need clean separation between founder@, support@, billing@, and noreply@ from day one—without paying per mailbox seat while validating the product.",
+    cardTag: "Founders & Startups",
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Start Free Forever", href: FREE_SIGNUP_HREF },
+    comparisonHeading: "Day 1 setup vs growing startup operations",
+    leftColumnTitle: "Day 1 Founder Launch",
+    rightColumnTitle: "Growing Product Team (Same Domain)",
+    comparisonRows: [
+      {
+        dimension: "Mailbox footprint",
+        leftLabel:
+          "founder@, support@, billing@, hello@, noreply@ under one custom domain.",
+        rightLabel:
+          "Add engineers, support reps, contractors, and shared team boxes—all unlimited.",
+      },
+      {
+        dimension: "HustleMail monthly cost",
+        leftLabel:
+          "$0/mo on Free Forever (BYO keys) or $8/month flat on Pro managed infrastructure.",
+        rightLabel:
+          "Still $0/mo (BYO) or $8/month flat on Pro for 1 managed domain—zero per-seat surprises.",
+      },
+      {
+        dimension: "Daily inbox velocity",
+        leftLabel:
+          "Real-time Convex webmail with keyboard shortcuts (j/k, e, r, c, /) and zero refresh polling.",
+        rightLabel:
+          "Shared mailboxes, custom color-coded labels, Pro inbox automation rules, and bulk triage.",
+      },
+      {
+        dimension: "Outbound verification confidence",
+        leftLabel:
+          "Guided MX/SPF/DKIM verification, Resend domain sync, and one-click self-only test email.",
+        rightLabel:
+          "Compose sender indicator clearly shows custom-domain vs fallback status before anyone sends.",
+      },
+    ],
+    capabilitiesHeading: "Built for fast-moving founder inboxes",
+    capabilities: [
+      {
+        title: "Zero-friction role addresses",
+        detail:
+          "Spin up support@, billing@, investors@, and press@ in minutes without asking whether each address justifies another monthly seat.",
+      },
+      {
+        title: "Keyboard-first Web Mail triage",
+        detail:
+          "Fly through customer replies with j/k navigation, e archive, l labels, s star, # trash, two-key g i / g s / g l chords, and ⌘K command search.",
+      },
+      {
+        title: "Guided domain activation checklist",
+        detail:
+          "The dashboard tracks Domain Added, Mailbox Created, DNS Verified, and Test Email Sent so you know the exact moment custom-domain sending is live.",
+      },
+      {
+        title: "Safe draft auto-save & outbound retry",
+        detail:
+          "Long investor updates or customer responses auto-save to Convex with sanitized local backup if your connection drops, and failed sends support safe idempotent retries.",
+      },
+    ],
+    disclaimerNote:
+      "Pro ($8/month) covers 1 managed domain with unlimited mailboxes and routes outbound through Resend's shared IP pool. Web Mail is live today; IMAP desktop client proxy is on the Phase 2 roadmap.",
+    faqs: [
+      {
+        question: "Can a solo founder run 5–10 role addresses for $8/month total?",
+        answer:
+          "Yes. HustleMail Pro costs $8/month flat for 1 managed domain and includes unlimited mailboxes, routes, and rules—so founder@, support@, billing@, sales@, and noreply@ all fit inside the same $8/month plan.",
+      },
+      {
+        question: "What if I want to launch at $0 while validating my MVP?",
+        answer:
+          "Start on Free Forever ($0/mo) by connecting your own Resend, OpenRouter, Convex, and Uploadthing keys. You still get unlimited mailboxes, domains, routes, and rules.",
+      },
+      {
+        question: "How do I verify my custom domain can actually send before emailing customers?",
+        answer:
+          "HustleMail provides DNS & DKIM verification checks, Resend custom-domain sync, a clear sender status indicator in Compose, and a self-only test email tool right inside domain settings.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Try the Unlimited-Mailbox Estimator",
+        description:
+          "Click the Solo founder or Growing product team preset to calculate your flat-rate savings.",
+        href: "/pricing#estimator",
+      },
+      {
+        title: "Flat-Rate vs Per-Seat Email Pricing",
+        description:
+          "See how domain-level pricing keeps startup email costs predictable as your team expands.",
+        href: "/compare/flat-rate-vs-per-seat-email",
+      },
+      {
+        title: "Browse the Read-Only Live Demo",
+        description:
+          "Preview a seeded founder inbox with threads, spam examples, and DNS records.",
+        href: "/demo",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "developer-email-infrastructure-as-code",
+    eyebrow: "Use Case · Engineering & Developer Teams",
+    title: "Developer Email Infrastructure as Code with mail.config.ts",
+    metaTitle: "Developer Email Infrastructure as Code",
+    metaDescription:
+      "Manage mailboxes, routes, spam thresholds, and Resend outbound in typed mail.config.ts validated by Zod—hosted on HustleMail or MIT self-hosted.",
+    summary:
+      "Developers already version databases, Terraform, and deployment configs in Git. HustleMail brings the same discipline to email: define boxes and routing in TypeScript, validate with Zod schemas, inspect every line of the MIT-licensed codebase, and run managed or self-hosted.",
+    cardTag: "Developers & Infra",
+    primaryCta: { label: "Start Free Forever", href: FREE_SIGNUP_HREF },
+    secondaryCta: {
+      label: "View Source on GitHub",
+      href: GITHUB_REPO_URL,
+      external: true,
+    },
+    comparisonHeading: "Repo-native email workflow from commit to delivery",
+    leftColumnTitle: "What You Commit in Git",
+    rightColumnTitle: "What HustleMail Enforces",
+    comparisonRows: [
+      {
+        dimension: "mail.config.ts schema",
+        leftLabel:
+          "Typed domain, boxes (personal, shared, alias), routes, catch-all, OpenRouter spam threshold, attachment limits, and Resend outbound config.",
+        rightLabel:
+          "Strict Zod parsing via @hustlemail/config (defineMailConfig, parseMailConfig, validateMailConfig) and SHA-256 verification via bun run config:validate.",
+      },
+      {
+        dimension: "Domain authentication",
+        leftLabel:
+          "Domain onboarding and DNS record configuration (MX, SPF, DKIM selector/key, DMARC).",
+        rightLabel:
+          "Automated DNS & Resend verification states with fail-closed Compose sending guards and safe fallback routing until custom-domain sending verifies.",
+      },
+      {
+        dimension: "Security & isolation",
+        leftLabel:
+          "Public marketing/docs routes stay strictly separated from authenticated mail routes.",
+        rightLabel:
+          "Clerk auth boundary on /mail/* and /dashboard/*, HTML sanitization on restored drafts & mail bodies, BCC excluded from localStorage, and HMAC-signed outbound retry tokens.",
+      },
+      {
+        dimension: "Deployment flexibility",
+        leftLabel:
+          "Start with Free Forever ($0 BYO keys), upgrade 1 domain to Pro ($8/month), or self-host MIT OSS.",
+        rightLabel:
+          "Full open-source repository (Next.js web client, Convex backend, @hustlemail/config, CLI tooling, SMTP ingress).",
+      },
+    ],
+    capabilitiesHeading: "Engineering details verified in the HustleMail repo",
+    capabilities: [
+      {
+        title: "Deterministic config validation script",
+        detail:
+          "scripts/validate-mail-config.ts loads mail.config.ts, runs parseMailConfig(), and prints domain, box count, and SHA-256 hash—failing fast with exit code 1 on schema errors.",
+      },
+      {
+        title: "Programmatic route resolution helpers",
+        detail:
+          "@hustlemail/config exports normalizeBox(), getBoxNames(), hasBox(), parseSize(), and getRouteRecipients() with catch-all ('*') fallback resolution.",
+      },
+      {
+        title: "Resend outbound + suppression & retry integrity",
+        detail:
+          "Outbound sends verify domain readiness, honor recipient suppression lists, rotate idempotency keys on edits, and authorize manual retries through server-minted 5-minute HMAC tokens.",
+      },
+      {
+        title: "Zero vendor lock-in (MIT License)",
+        detail:
+          "Run on HustleMail's managed infrastructure when speed matters, or deploy your own Convex backend, SMTP ingress server, and Next.js web client anytime.",
+      },
+    ],
+    codeBlock: {
+      filename: "Terminal · Schema Validation",
+      caption:
+        "Run `bun run config:validate` locally to verify `mail.config.ts` against `@hustlemail/config`.",
+      code: `$ bun run config:validate
+mail.config.ts valid
+domain=yourcompany.com
+boxes=4
+config_sha256=<sha256-of-mail.config.ts>`,
+    },
+    faqs: [
+      {
+        question: "What fields does @hustlemail/config validate in mail.config.ts?",
+        answer:
+          "MailConfigSchema validates domain, boxes (string or typed personal/shared/alias object), routes, optional users, spam config (openrouter or none, model, threshold, allowlist/blocklist), attachment limits/storage strategy, outbound Resend config, and catchAll.",
+      },
+      {
+        question: "Can I self-host HustleMail on my own infrastructure?",
+        answer:
+          "Yes. HustleMail is MIT open source. You can deploy the Convex backend, run the persistent SMTP ingress server (for example on Fly.io or a VPS with Docker), and host the Next.js Web Mail app on Vercel or your own stack.",
+      },
+      {
+        question: "Can developers start free with their own Resend and Convex keys?",
+        answer:
+          "Yes. Free Forever ($0/mo) supports BYO Resend, OpenRouter, Convex, and Uploadthing keys with unlimited mailboxes, domains, routes, and rules.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Config-as-Code vs Admin Console Email",
+        description:
+          "Compare typed Git-reviewed mail configuration against manual dashboard administration.",
+        href: "/compare/config-as-code-vs-admin-console-email",
+      },
+      {
+        title: "BYO Keys vs Managed Pro",
+        description:
+          "Decide whether to bring your own provider keys ($0) or hand operations to Pro ($8/month).",
+        href: "/compare/byo-keys-vs-managed-pro",
+      },
+      {
+        title: "View Pricing & Estimator",
+        description:
+          "Compare Free Forever, Pro, Managed, and Self-Hosted side by side.",
+        href: "/pricing",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "agency-multi-domain-email-ops",
+    eyebrow: "Use Case · Agencies & Studios",
+    title: "Multi-Domain Email Operations for Agencies & Client Portfolios",
+    metaTitle: "Agency Multi-Domain Email Operations",
+    metaDescription:
+      "Operate multiple custom domains with DNS verification checks, sending-readiness safeguards, owner activation tracking, and Managed ($80/domain/month) support.",
+    summary:
+      "Agencies and venture studios launch new domains constantly—and every domain needs working role aliases, verified MX/SPF/DKIM/DMARC records, and clear deliverability safeguards without juggling per-seat licenses for every client inbox.",
+    cardTag: "Agencies & Studios",
+    primaryCta: {
+      label: "Contact for Managed ($80/domain/mo)",
+      href: MANAGED_CONTACT_HREF,
+    },
+    secondaryCta: { label: "Estimate Multi-Domain Cost", href: "/pricing#estimator" },
+    comparisonHeading: "Multi-domain operational controls in HustleMail",
+    leftColumnTitle: "Managed Tier ($80/domain/month)",
+    rightColumnTitle: "Free Forever BYO ($0/mo Platform Fee)",
+    comparisonRows: [
+      {
+        dimension: "Domain isolation & mailboxes",
+        leftLabel:
+          "Per-domain white-glove onboarding with unlimited mailboxes, routes, and rules on every managed domain.",
+        rightLabel:
+          "Unlimited domains and unlimited mailboxes using your own Resend, OpenRouter, Convex, and Uploadthing accounts.",
+      },
+      {
+        dimension: "DNS, migration & config review",
+        leftLabel:
+          "Hands-on migration assistance, DNS configuration assistance, and mail.config.ts review included.",
+        rightLabel:
+          "Self-serve setup wizard, DNS status checks, and bun run config:validate CLI checks.",
+      },
+      {
+        dimension: "Bandwidth & support SLA channel",
+        leftLabel: "1TB file bandwidth/month per domain and priority Slack support.",
+        rightLabel: "Provider-direct quotas and community support.",
+      },
+      {
+        dimension: "Deliverability & roadmap visibility",
+        leftLabel:
+          "Fail-closed DNS/Resend readiness safeguards today; dedicated SMTP/IMAP proxy and dedicated IP warming tracked transparently on the roadmap.",
+        rightLabel:
+          "Direct control over your own Resend sender reputation and domain verification.",
+      },
+    ],
+    capabilitiesHeading: "Operational safeguards that prevent client-domain surprises",
+    capabilities: [
+      {
+        title: "Owner activation funnel readout (/dashboard/analytics)",
+        detail:
+          "Track every domain through four explicit stages—Domain Added, Domain Verified, Resend Verified, and Test Email Sent—so no domain launches half-configured.",
+      },
+      {
+        title: "Fallback-sending readiness nudges & transition banner",
+        detail:
+          "Domains still on platform fallback (noreply@mail.hustlelaunch.com) surface urgency-ranked DNS/Resend nudges and prompt a custom-domain verification test the moment Resend approves the domain.",
+      },
+      {
+        title: "Fail-closed sending & suppression safeguards",
+        detail:
+          "Suspended or DNS-unverified domains cannot send until MX/SPF/DKIM pass, and recipient suppression checks protect domain reputation on both initial sends and manual retries.",
+      },
+      {
+        title: "White-glove onboarding when stakes are high",
+        detail:
+          "The Managed tier ($80/domain/month) pairs unlimited mailboxes per domain with migration assistance, DNS setup help, mail.config.ts review, 1TB file bandwidth/mo, and priority Slack support.",
+      },
+    ],
+    disclaimerNote:
+      "Managed tier ($80/domain/month) includes migration & DNS assistance, mail.config.ts review, 1TB file bandwidth/mo, and priority Slack support. Dedicated SMTP/IMAP proxy and dedicated IP warming are on the Phase 2 roadmap—contact support@hustlelaunch.com if dedicated IP deliverability is required today.",
+    faqs: [
+      {
+        question: "What is included in HustleMail Managed ($80/domain/month)?",
+        answer:
+          "Managed includes everything in Pro plus 1TB file bandwidth/month, migration and DNS assistance, mail.config.ts review, and priority Slack support, with dedicated SMTP/IMAP proxy and dedicated IP warming tracked on the roadmap.",
+      },
+      {
+        question: "Can an agency test HustleMail across multiple domains before committing to Managed?",
+        answer:
+          "Yes. You can start on Free Forever ($0/mo) with your own Resend, OpenRouter, Convex, and Uploadthing keys across unlimited domains, or launch a single flagship domain on Pro ($8/month).",
+      },
+      {
+        question: "How does HustleMail verify each domain is ready to send before client handoff?",
+        answer:
+          "Every domain progresses through verified MX/SPF/DKIM checks, Resend custom-domain verification, a Compose sender indicator, a self-only test email tool, and the owner-only 4-stage activation funnel readout.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Model Multi-Domain Spend",
+        description:
+          "Select the Multi-domain agency preset in the estimator to compare Managed ($80/domain/mo) and Free BYO ($0).",
+        href: "/pricing#estimator",
+      },
+      {
+        title: "BYO Keys vs Managed Pro",
+        description:
+          "Compare operational ownership across Free Forever, Pro, Managed, and Self-Hosted OSS.",
+        href: "/compare/byo-keys-vs-managed-pro",
+      },
+      {
+        title: "Founder & Indie Team Mailboxes",
+        description:
+          "Launching a single domain first? See how Pro ($8/month) covers unlimited mailboxes on 1 domain.",
+        href: "/use-cases/founder-and-indie-team-mailboxes",
+      },
+    ],
+  },
+]);
+
+const COMPARE_PAGE_MAP: ReadonlyMap<string, AcquisitionPageContent> = new Map(
+  COMPARE_PAGES.map((page) => [page.slug, page])
+);
+
+const USE_CASE_PAGE_MAP: ReadonlyMap<string, AcquisitionPageContent> = new Map(
+  USE_CASE_PAGES.map((page) => [page.slug, page])
+);
+
+export function getComparePage(
+  slug: string
+): AcquisitionPageContent | undefined {
+  if (typeof slug !== "string") return undefined;
+  return COMPARE_PAGE_MAP.get(slug);
+}
+
+export function getUseCasePage(
+  slug: string
+): AcquisitionPageContent | undefined {
+  if (typeof slug !== "string") return undefined;
+  return USE_CASE_PAGE_MAP.get(slug);
+}

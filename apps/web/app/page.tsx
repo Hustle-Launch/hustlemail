@@ -1,10 +1,13 @@
 /**
  * Homepage route - renders the public marketing landing page.
  * Completely outside Clerk middleware for fast, indexable static SSR.
+ * Emits truthful `SoftwareApplication` + `Offer` JSON-LD derived from `PRICING_TIERS`.
  * @module app/page
  */
 
 import LandingPage from "@/components/marketing/landing-page";
+import { JsonLd } from "@/components/seo/json-ld";
+import { buildSoftwareApplicationJsonLd } from "@/lib/json-ld";
 import { createPageMetadata } from "@/lib/seo";
 
 export const metadata = createPageMetadata({
@@ -16,5 +19,10 @@ export const metadata = createPageMetadata({
 });
 
 export default function HomePage() {
-  return <LandingPage />;
+  return (
+    <>
+      <JsonLd data={buildSoftwareApplicationJsonLd("/")} />
+      <LandingPage />
+    </>
+  );
 }

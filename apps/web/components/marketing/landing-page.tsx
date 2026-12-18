@@ -34,6 +34,11 @@ import {
   Twitter,
 } from "lucide-react";
 import { useRef, useEffect, useState } from "react";
+import { MailboxEstimator } from "@/components/marketing/mailbox-estimator";
+import {
+  OUTBOUND_DELIVERY_NOTE_FULL,
+  PRICING_TIERS,
+} from "@/lib/pricing-tiers";
 
 /**
  * Terminal animation steps for the hero section demo.
@@ -396,7 +401,7 @@ function PricingCard({
   price: string;
   period: string;
   description: string;
-  features: string[];
+  features: readonly string[];
   highlighted?: boolean;
   delay?: number;
   cta?: string;
@@ -418,7 +423,7 @@ function PricingCard({
       }`}
     >
       {highlighted && (
-        <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 bg-accent-600 rounded-full text-xs font-medium text-white">
+        <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 bg-accent-600 rounded-full text-xs font-medium text-white whitespace-nowrap">
           Most Popular
         </div>
       )}
@@ -447,7 +452,7 @@ function PricingCard({
         {...(isHttpExternal
           ? { target: "_blank", rel: "noopener noreferrer" }
           : {})}
-        className={`block w-full py-3 px-4 rounded-xl font-medium transition-all text-center ${
+        className={`inline-flex items-center justify-center w-full min-h-[48px] py-3 px-4 rounded-xl font-medium transition-all text-center ${
           highlighted
             ? "bg-accent-600 text-white hover:bg-accent-700"
             : "bg-white/5 text-white hover:bg-white/10 border border-white/10"
@@ -535,49 +540,92 @@ export default function LandingPage() {
       </a>
 
       {/* NAVIGATION */}
-      <header className="fixed top-0 left-0 right-0 z-50 border-b border-white/5 bg-black/60 backdrop-blur-xl">
-        <nav
-          aria-label="Primary"
-          className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between"
-        >
-          <a href="/" className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center">
-              <Mail className="w-4 h-4 text-white" aria-hidden="true" />
+      <header className="fixed top-0 left-0 right-0 z-50 border-b border-white/5 bg-black/75 backdrop-blur-xl">
+        <nav aria-label="Primary" className="max-w-7xl mx-auto px-4 sm:px-6">
+          <div className="py-2.5 flex items-center justify-between gap-2">
+            <a
+              href="/"
+              className="inline-flex items-center gap-2 min-h-[44px] shrink-0"
+            >
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center shrink-0">
+                <Mail className="w-4 h-4 text-white" aria-hidden="true" />
+              </div>
+              <span className="text-lg sm:text-xl font-bold text-white whitespace-nowrap">
+                HustleMail
+              </span>
+            </a>
+            <div className="hidden md:flex items-center gap-6">
+              <a
+                href="#how-it-works"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                How It Works
+              </a>
+              <a
+                href="/pricing"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Pricing
+              </a>
+              <a
+                href="/compare"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Compare
+              </a>
+              <a
+                href="/use-cases"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Use Cases
+              </a>
+              <a
+                href="/demo"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Demo
+              </a>
             </div>
-            <span className="text-xl font-bold text-white">HustleMail</span>
-          </a>
-          <div className="hidden md:flex items-center gap-8">
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <a
+                href="/sign-in"
+                className="inline-flex items-center justify-center min-h-[44px] px-2.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Sign In
+              </a>
+              <a
+                href="/sign-up"
+                className="inline-flex items-center justify-center min-h-[44px] px-3 sm:px-4 bg-accent-600 hover:bg-accent-700 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+              >
+                Start Free
+              </a>
+            </div>
+          </div>
+
+          <div className="md:hidden border-t border-white/10 flex flex-wrap items-center justify-between gap-1 py-1">
             <a
-              href="#how-it-works"
-              className="text-sm text-zinc-400 hover:text-white transition-colors"
-            >
-              How It Works
-            </a>
-            <a
-              href="#grows-with-you"
-              className="text-sm text-zinc-400 hover:text-white transition-colors"
-            >
-              Growth
-            </a>
-            <a
-              href="#pricing"
-              className="text-sm text-zinc-400 hover:text-white transition-colors"
+              href="/pricing"
+              className="inline-flex items-center justify-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
             >
               Pricing
             </a>
-          </div>
-          <div className="flex items-center gap-3">
             <a
-              href="/sign-in"
-              className="text-sm text-zinc-300 hover:text-white transition-colors"
+              href="/compare"
+              className="inline-flex items-center justify-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
             >
-              Sign In
+              Compare
             </a>
             <a
-              href="/sign-up"
-              className="px-4 py-2 bg-accent-600 hover:bg-accent-700 text-white text-sm font-medium rounded-lg transition-colors"
+              href="/use-cases"
+              className="inline-flex items-center justify-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
             >
-              Get Started
+              Use Cases
+            </a>
+            <a
+              href="/demo"
+              className="inline-flex items-center justify-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+            >
+              Demo
             </a>
           </div>
         </nav>
@@ -588,7 +636,7 @@ export default function LandingPage() {
       <section
         ref={heroRef}
         onMouseMove={handleHeroMouseMove}
-        className="relative overflow-hidden min-h-dvh flex items-center pt-20 pb-8 lg:pt-24 lg:pb-12"
+        className="relative overflow-hidden min-h-dvh flex items-center pt-32 pb-8 md:pt-24 lg:pb-12"
       >
         <motion.div
           aria-hidden="true"
@@ -895,92 +943,24 @@ export const mail = {
           </motion.div>
 
           <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-6 max-w-6xl mx-auto">
-            {/* Free Forever */}
-            <PricingCard
-              name="Free Forever"
-              price="$0"
-              period="/mo — forever"
-              description="Bring your own API keys"
-              features={[
-                "Unlimited mailboxes",
-                "Unlimited domains",
-                "Unlimited routes & rules",
-                "BYO Resend (outbound)",
-                "BYO OpenRouter (spam AI)",
-                "BYO Convex (backend)",
-                "BYO Uploadthing (files)",
-                "Community support",
-              ]}
-              cta="Start Free"
-              href="/sign-up"
-              delay={0}
-            />
-
-            {/* Pro */}
-            <PricingCard
-              name="Pro"
-              price="$8"
-              period="/month"
-              description="Managed infrastructure (1 managed domain)"
-              features={[
-                "1 managed domain included",
-                "Unlimited mailboxes, routes & rules",
-                "Managed Convex instance",
-                "Managed SMTP ingress & Web Mail",
-                "Managed spam AI",
-                "Managed Resend (outbound)",
-                "Shared Resend IP pool †",
-                "Email support",
-              ]}
-              highlighted
-              cta="Upgrade to Pro"
-              href="/sign-up?plan=pro"
-              delay={0.1}
-            />
-
-            {/* Managed */}
-            <PricingCard
-              name="Managed"
-              price="$80"
-              period="/domain/month"
-              description="White glove service"
-              features={[
-                "Everything in Pro",
-                "Dedicated SMTP (IMAP Phase 2 roadmap)",
-                "Dedicated IP warming † (roadmap)",
-                "1TB file bandwidth/mo",
-                "Migration assistance",
-                "DNS config assistance",
-                "mail.config.ts review",
-                "Priority Slack support",
-              ]}
-              cta="Contact Us"
-              href="mailto:support@hustlelaunch.com?subject=HustleMail%20Managed%20Tier"
-              delay={0.2}
-            />
-
-            {/* Self-Hosted */}
-            <PricingCard
-              name="Self-Hosted"
-              price="Free"
-              period="OSS"
-              description="Run it yourself"
-              features={[
-                "Full source code",
-                "SMTP ingress server",
-                "IMAP proxy (Phase 2 roadmap)",
-                "Web mail client",
-                "Spam eval pipeline",
-                "CLI tooling",
-                "Deploy anywhere",
-                "Community support",
-              ]}
-              cta="View on GitHub"
-              href="https://github.com/Hustle-Launch/hustlemail"
-              external
-              delay={0.3}
-            />
+            {PRICING_TIERS.map((tier, index) => (
+              <PricingCard
+                key={tier.id}
+                name={tier.name}
+                price={tier.price}
+                period={tier.period}
+                description={tier.description}
+                features={tier.features}
+                highlighted={tier.highlighted}
+                cta={tier.cta}
+                href={tier.href}
+                external={tier.external}
+                delay={index * 0.1}
+              />
+            ))}
           </div>
+
+          <MailboxEstimator id="estimator" headingLevel="h3" />
 
           {/* Outbound infrastructure disclaimer — resolves issue #31 */}
           <motion.div
@@ -990,8 +970,8 @@ export const mail = {
             className="mt-8 max-w-3xl mx-auto"
           >
             <p className="text-center text-xs text-zinc-400 leading-relaxed px-4">
-              † <strong className="text-zinc-200">Outbound delivery note:</strong> Pro tier outbound is currently routed through Resend&apos;s shared IP infrastructure. Resend is a transactional email API — shared pools mean your deliverability can be affected by other senders on the same IPs. No inbox-placement guarantee is made for the Pro tier.
-              {" "}Managed tier dedicated IP warming (Postfix/Haraka on isolated Fly.io machines with per-domain PTR records) is on the roadmap and not yet live. We will update this page when it ships. If guaranteed deliverability is critical today, contact us before signing up.
+              † <strong className="text-zinc-200">Outbound delivery note:</strong>{" "}
+              {OUTBOUND_DELIVERY_NOTE_FULL}
             </p>
           </motion.div>
 
@@ -1170,22 +1150,40 @@ export const mail = {
               © {new Date().getFullYear()} HustleMail. Infrastructure for
               founders.
             </p>
-            <div className="flex items-center gap-6">
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
               <a
                 href="/pricing"
-                className="text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
               >
                 Pricing
               </a>
               <a
+                href="/compare"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+              >
+                Compare
+              </a>
+              <a
+                href="/use-cases"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+              >
+                Use Cases
+              </a>
+              <a
+                href="/demo"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+              >
+                Demo
+              </a>
+              <a
                 href="/privacy"
-                className="text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
               >
                 Privacy
               </a>
               <a
                 href="/terms"
-                className="text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
               >
                 Terms
               </a>
@@ -1194,7 +1192,7 @@ export const mail = {
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="HustleMail source on GitHub (opens in a new tab)"
-                className="text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] text-zinc-400 hover:text-white transition-colors"
               >
                 <Github className="w-5 h-5" aria-hidden="true" />
               </a>
