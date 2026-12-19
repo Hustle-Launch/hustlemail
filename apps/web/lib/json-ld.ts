@@ -203,15 +203,15 @@ export function buildCollectionPageJsonLd(input: {
 }
 
 /**
- * Builds a linked `@graph` (`WebPage` + `BreadcrumbList` + `FAQPage`)
- * for `/compare/[slug]` and `/use-cases/[slug]` detail pages.
+ * Builds a linked `@graph` (`WebPage` + `BreadcrumbList`, plus optional `FAQPage`
+ * when non-empty visible FAQs are provided) for detail and utility pages.
  */
 export function buildWebPageJsonLd(input: {
   readonly name: string;
   readonly description: string;
   readonly path: string;
   readonly breadcrumbs: readonly BreadcrumbItem[];
-  readonly faqs: readonly FaqEntry[];
+  readonly faqs?: readonly FaqEntry[];
 }): Record<string, unknown> {
   const pageUrl = toAbsoluteSiteUrl(input.path);
 
@@ -229,12 +229,17 @@ export function buildWebPageJsonLd(input: {
     breadcrumb: { "@id": `${pageUrl}#breadcrumb` },
   };
 
+  const graph: Record<string, unknown>[] = [
+    webPageNode,
+    buildBreadcrumbNode(pageUrl, input.breadcrumbs),
+  ];
+
+  if (input.faqs && input.faqs.length > 0) {
+    graph.push(buildFaqNode(pageUrl, input.faqs));
+  }
+
   return {
     "@context": "https://schema.org",
-    "@graph": [
-      webPageNode,
-      buildBreadcrumbNode(pageUrl, input.breadcrumbs),
-      buildFaqNode(pageUrl, input.faqs),
-    ],
+    "@graph": graph,
   };
 }

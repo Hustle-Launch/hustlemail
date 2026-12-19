@@ -4,18 +4,39 @@
  */
 
 import { Mail } from "lucide-react";
-import { createPageMetadata } from "@/lib/seo";
+import { PublicFooter } from "@/components/marketing/public-shell";
+import { JsonLd } from "@/components/seo/json-ld";
+import { buildWebPageJsonLd } from "@/lib/json-ld";
+import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+
+export const dynamic = "force-static";
 
 export const metadata = createPageMetadata({
   title: "Terms of Service",
   description:
     "Terms of Service governing HustleMail accounts, Pro subscriptions, and acceptable email use.",
   path: "/terms",
+  ...createRouteOgImages(
+    "terms",
+    "HustleMail Terms of Service — Free Forever, Pro & Acceptable Use"
+  ),
 });
 
 export default function TermsPage() {
+  const jsonLd = buildWebPageJsonLd({
+    name: "Terms of Service",
+    description:
+      "Terms of Service governing HustleMail accounts, Pro subscriptions, and acceptable email use.",
+    path: "/terms",
+    breadcrumbs: [
+      { name: "Home", path: "/" },
+      { name: "Terms of Service", path: "/terms" },
+    ],
+  });
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      <JsonLd data={jsonLd} />
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-lg focus:bg-accent-600 focus:px-4 focus:py-2 focus:text-white"
@@ -26,9 +47,9 @@ export default function TermsPage() {
       <header className="border-b border-white/10 bg-black/60 backdrop-blur-xl">
         <nav
           aria-label="Primary"
-          className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between"
+          className="max-w-4xl mx-auto px-6 py-2.5 flex items-center justify-between"
         >
-          <a href="/" className="flex items-center gap-2">
+          <a href="/" className="inline-flex items-center gap-2 min-h-[44px]">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center">
               <Mail className="w-4 h-4 text-white" aria-hidden="true" />
             </div>
@@ -36,7 +57,7 @@ export default function TermsPage() {
           </a>
           <a
             href="/pricing"
-            className="text-sm text-zinc-300 hover:text-white transition-colors"
+            className="inline-flex items-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors"
           >
             Pricing
           </a>
@@ -95,22 +116,7 @@ export default function TermsPage() {
         </section>
       </main>
 
-      <footer className="border-t border-white/10 py-8">
-        <div className="max-w-4xl mx-auto px-6 flex items-center justify-between text-sm text-zinc-400">
-          <span>© {new Date().getFullYear()} HustleMail</span>
-          <div className="flex items-center gap-6">
-            <a href="/" className="hover:text-white transition-colors">
-              Home
-            </a>
-            <a href="/pricing" className="hover:text-white transition-colors">
-              Pricing
-            </a>
-            <a href="/privacy" className="hover:text-white transition-colors">
-              Privacy
-            </a>
-          </div>
-        </div>
-      </footer>
+      <PublicFooter maxWidthClass="max-w-4xl" />
     </div>
   );
 }

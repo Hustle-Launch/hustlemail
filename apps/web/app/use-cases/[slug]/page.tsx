@@ -9,7 +9,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { AcquisitionArticle } from "@/components/marketing/acquisition-article";
 import { USE_CASE_SLUGS, getUseCasePage } from "@/lib/acquisition-pages";
-import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+import { createDetailOgImages, createPageMetadata } from "@/lib/seo";
 
 export const dynamic = "force-static";
 export const dynamicParams = false;
@@ -33,7 +33,11 @@ export async function generateMetadata({
     title: page.metaTitle,
     description: page.metaDescription,
     path: `/use-cases/${page.slug}`,
-    ...createRouteOgImages("use-cases", `${page.metaTitle} | HustleMail`),
+    ...createDetailOgImages(
+      "use-cases",
+      page.slug,
+      `${page.metaTitle} | HustleMail`
+    ),
   });
 }
 

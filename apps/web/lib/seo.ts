@@ -4,9 +4,13 @@
  */
 
 import type { Metadata } from "next";
+import { COMPARE_SLUGS, USE_CASE_SLUGS } from "@/lib/acquisition-slugs";
 
 export const SITE_URL = "https://mail.hustlelaunch.com";
 export const SITE_NAME = "HustleMail";
+
+const COMPARE_SLUG_SET: ReadonlySet<string> = new Set(COMPARE_SLUGS);
+const USE_CASE_SLUG_SET: ReadonlySet<string> = new Set(USE_CASE_SLUGS);
 
 export interface OgImageDescriptor {
   url: string;
@@ -23,7 +27,17 @@ export const DEFAULT_OG_IMAGE: OgImageDescriptor = {
   alt: "HustleMail - Email Infrastructure in Your Repo",
 };
 
-export type StaticOgRouteSegment = "pricing" | "compare" | "use-cases" | "demo";
+export type StaticOgRouteSegment =
+  | "pricing"
+  | "compare"
+  | "use-cases"
+  | "demo"
+  | "privacy"
+  | "terms";
+
+export type DetailOgHubSegment = "compare" | "use-cases";
+
+const SAFE_OG_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * Builds full Open Graph + Twitter PNG image descriptors for routes with colocated
@@ -47,6 +61,45 @@ export function createRouteOgImages(
     },
     twitterImage: {
       url: `/${segment}/twitter-image`,
+      width: 1200,
+      height: 630,
+      alt,
+      type: "image/png",
+    },
+  };
+}
+
+/**
+ * Builds per-slug Open Graph + Twitter PNG image descriptors for allowlisted
+ * `/compare/[slug]` and `/use-cases/[slug]` detail routes.
+ * Validates `slug` strictly so path traversal or malformed segments can never enter metadata.
+ */
+export function createDetailOgImages(
+  hub: DetailOgHubSegment,
+  slug: string,
+  alt: string
+): {
+  ogImage: OgImageDescriptor;
+  twitterImage: OgImageDescriptor;
+} {
+  const allowlist = hub === "compare" ? COMPARE_SLUG_SET : USE_CASE_SLUG_SET;
+  if (
+    typeof slug !== "string" ||
+    !SAFE_OG_SLUG_RE.test(slug) ||
+    !allowlist.has(slug)
+  ) {
+    throw new Error(`Invalid OG route slug: ${String(slug)}`);
+  }
+  return {
+    ogImage: {
+      url: `/${hub}/${slug}/opengraph-image`,
+      width: 1200,
+      height: 630,
+      alt,
+      type: "image/png",
+    },
+    twitterImage: {
+      url: `/${hub}/${slug}/twitter-image`,
       width: 1200,
       height: 630,
       alt,

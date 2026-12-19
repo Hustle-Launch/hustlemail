@@ -6,7 +6,7 @@
  * @module app/pricing/page
  */
 
-import { ArrowRight, Calculator, Check } from "lucide-react";
+import { ArrowRight, Calculator, Check, ClipboardCheck } from "lucide-react";
 import { MailboxEstimator } from "@/components/marketing/mailbox-estimator";
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
 import { JsonLd } from "@/components/seo/json-ld";
@@ -56,6 +56,13 @@ export default function PricingPage() {
             >
               <Calculator className="w-4 h-4" aria-hidden="true" />
               Estimate your mailbox cost
+            </a>
+            <a
+              href="/demo#dns-checklist"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-full border border-white/15 bg-white/5 hover:bg-white/10 text-sm font-medium text-zinc-200 transition-colors"
+            >
+              <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
+              DNS pre-flight checklist
             </a>
             <a
               href="/dashboard/billing"

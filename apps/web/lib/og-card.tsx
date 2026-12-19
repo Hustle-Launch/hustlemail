@@ -23,6 +23,8 @@ export const OG_IMAGE_CONTENT_TYPE = "image/png" as const;
 export const OG_IMAGE_CACHE_CONTROL =
   "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800" as const;
 
+export const OG_IMAGE_CONTENT_TYPE_OPTIONS = "nosniff" as const;
+
 export interface BrandOgCardInput {
   readonly eyebrow: string;
   readonly title: string;
@@ -32,6 +34,10 @@ export interface BrandOgCardInput {
 }
 
 export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
+  const titleFontSize = input.title.length > 48 ? "44px" : "54px";
+  const footerFontSize = input.footerPath.length > 36 ? "16px" : "18px";
+  const visibleBadges = input.badges.slice(0, 3);
+
   const response = new ImageResponse(
     (
       <div
@@ -41,7 +47,7 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
-          padding: "56px 64px",
+          padding: "52px 64px",
           backgroundColor: "#09090b",
           backgroundImage:
             "radial-gradient(circle at 88% 12%, rgba(99, 102, 241, 0.32), transparent 48%), radial-gradient(circle at 12% 88%, rgba(139, 92, 246, 0.22), transparent 45%)",
@@ -56,6 +62,7 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: "24px",
             width: "100%",
           }}
         >
@@ -137,7 +144,7 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
         >
           <div
             style={{
-              fontSize: "54px",
+              fontSize: titleFontSize,
               fontWeight: 800,
               lineHeight: 1.08,
               letterSpacing: "-0.03em",
@@ -148,7 +155,7 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
           </div>
           <div
             style={{
-              fontSize: "24px",
+              fontSize: "23px",
               lineHeight: 1.4,
               color: "#d4d4d8",
               maxWidth: "960px",
@@ -158,14 +165,15 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
           </div>
         </div>
 
-        {/* Bottom badges & URL */}
+        {/* Bottom 2-row stack (badges + canonical URL) so long per-slug paths never collide */}
         <div
           style={{
             display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            gap: "12px",
             width: "100%",
-            paddingTop: "24px",
+            paddingTop: "20px",
             borderTop: "1px solid rgba(255, 255, 255, 0.12)",
           }}
         >
@@ -176,7 +184,7 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
               gap: "12px",
             }}
           >
-            {input.badges.map((badge) => (
+            {visibleBadges.map((badge) => (
               <div
                 key={badge}
                 style={{
@@ -199,7 +207,7 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
           <div
             style={{
               display: "flex",
-              fontSize: "20px",
+              fontSize: footerFontSize,
               fontWeight: 600,
               color: "#a5b4fc",
             }}
@@ -212,12 +220,14 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
     {
       ...OG_IMAGE_SIZE,
       headers: {
-        // Lowercase key overrides @vercel/og's default `"cache-control"` instead of concatenating.
+        // Lowercase keys override @vercel/og defaults cleanly instead of concatenating.
         "cache-control": OG_IMAGE_CACHE_CONTROL,
+        "x-content-type-options": OG_IMAGE_CONTENT_TYPE_OPTIONS,
       },
     }
   );
 
   response.headers.set("cache-control", OG_IMAGE_CACHE_CONTROL);
+  response.headers.set("x-content-type-options", OG_IMAGE_CONTENT_TYPE_OPTIONS);
   return response;
 }

@@ -4,8 +4,11 @@
  * @module app/demo/page
  */
 
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, ClipboardCheck } from "lucide-react";
+import { DomainReadinessChecklist } from "@/components/marketing/domain-readiness-checklist";
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
+import { JsonLd } from "@/components/seo/json-ld";
+import { buildWebPageJsonLd } from "@/lib/json-ld";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
 
 export const dynamic = "force-static";
@@ -83,26 +86,47 @@ const dnsRows = [
   ["TXT", "@", "v=spf1 include:_spf.resend.com ~all", "-"],
   ["TXT", "hustlemail._domainkey", "v=DKIM1; k=rsa; p=<public-key>", "-"],
   ["TXT", "_dmarc", "v=DMARC1; p=none; rua=mailto:dmarc@demo.hustlemail.dev", "-"],
-  ["CNAME", "mail", "hustlemail.app", "-"],
+  ["CNAME", "app", "mail.hustlelaunch.com", "-"],
 ];
 
 export default function DemoPage() {
+  const jsonLd = buildWebPageJsonLd({
+    name: "HustleMail Live Demo",
+    description:
+      "Explore a public, read-only HustleMail founder inbox with realistic threads, spam samples, DNS setup records, and an interactive DNS pre-flight checklist.",
+    path: "/demo",
+    breadcrumbs: [
+      { name: "Home", path: "/" },
+      { name: "Live Demo", path: "/demo" },
+    ],
+  });
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      <JsonLd data={jsonLd} />
       <PublicHeader activeSection="demo" maxWidthClass="max-w-6xl" />
 
       <main
         id="main-content"
         className="flex-1 mx-auto w-full max-w-6xl px-4 py-8 md:px-6 min-w-0"
       >
-        <div className="mb-6 flex flex-col gap-2">
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
-            HustleMail Live Demo
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Public, no-login, read-only mailbox preview. This simulates a real
-            founder inbox with support, newsletter, and spam traffic.
-          </p>
+        <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex flex-col gap-2 min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+              HustleMail Live Demo
+            </h1>
+            <p className="text-sm text-muted-foreground">
+              Public, no-login, read-only mailbox preview. This simulates a real
+              founder inbox with support, newsletter, and spam traffic.
+            </p>
+          </div>
+          <a
+            href="#dns-checklist"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-full border border-accent-400/40 bg-accent-500/15 hover:bg-accent-500/25 text-xs sm:text-sm font-medium text-accent-200 transition-colors shrink-0 self-start sm:self-auto"
+          >
+            <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+            DNS Pre-Flight Checklist
+          </a>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr] min-w-0">
@@ -218,6 +242,8 @@ export default function DemoPage() {
             </section>
           </div>
         </div>
+
+        <DomainReadinessChecklist id="dns-checklist" headingLevel="h2" />
       </main>
 
       <PublicFooter maxWidthClass="max-w-6xl" />

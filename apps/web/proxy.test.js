@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { config, isPrivateRoute } from "./proxy";
 import sitemap from "./app/sitemap";
 import robots from "./app/robots";
+import { COMPARE_SLUGS, USE_CASE_SLUGS } from "./lib/acquisition-slugs";
 
 const STATIC_OG_IMAGE_ROUTES = [
   "/pricing/opengraph-image",
@@ -14,6 +15,18 @@ const STATIC_OG_IMAGE_ROUTES = [
   "/use-cases/twitter-image",
   "/demo/opengraph-image",
   "/demo/twitter-image",
+  "/privacy/opengraph-image",
+  "/privacy/twitter-image",
+  "/terms/opengraph-image",
+  "/terms/twitter-image",
+  ...COMPARE_SLUGS.flatMap((slug) => [
+    `/compare/${slug}/opengraph-image`,
+    `/compare/${slug}/twitter-image`,
+  ]),
+  ...USE_CASE_SLUGS.flatMap((slug) => [
+    `/use-cases/${slug}/opengraph-image`,
+    `/use-cases/${slug}/twitter-image`,
+  ]),
 ];
 
 function isDisallowedByRobots(pathname, disallowRules) {
@@ -23,21 +36,20 @@ function isDisallowedByRobots(pathname, disallowRules) {
 }
 
 describe("public indexing and private authentication", () => {
-  test("public documents, acquisition routes, and static OG/brand assets never enter the Clerk handshake", () => {
+  test("public documents, acquisition routes, llms.txt, and all 32 static OG/Twitter routes never enter the Clerk handshake", () => {
+    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(32);
+
     const publicPaths = [
       "/",
       "/pricing",
       "/compare",
-      "/compare/flat-rate-vs-per-seat-email",
-      "/compare/config-as-code-vs-admin-console-email",
-      "/compare/byo-keys-vs-managed-pro",
+      ...COMPARE_SLUGS.map((slug) => `/compare/${slug}`),
       "/use-cases",
-      "/use-cases/founder-and-indie-team-mailboxes",
-      "/use-cases/developer-email-infrastructure-as-code",
-      "/use-cases/agency-multi-domain-email-ops",
+      ...USE_CASE_SLUGS.map((slug) => `/use-cases/${slug}`),
       "/demo",
       "/privacy",
       "/terms",
+      "/llms.txt",
       "/robots.txt",
       "/sitemap.xml",
       "/manifest.webmanifest",
@@ -102,7 +114,7 @@ describe("public indexing and private authentication", () => {
     }
   });
 
-  test("the sitemap advertises the exact crawlable public pages", () => {
+  test("the sitemap advertises the exact 17 crawlable public HTML pages", () => {
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://mail.hustlelaunch.com",
       "https://mail.hustlelaunch.com/pricing",
@@ -110,17 +122,21 @@ describe("public indexing and private authentication", () => {
       "https://mail.hustlelaunch.com/compare/flat-rate-vs-per-seat-email",
       "https://mail.hustlelaunch.com/compare/config-as-code-vs-admin-console-email",
       "https://mail.hustlelaunch.com/compare/byo-keys-vs-managed-pro",
+      "https://mail.hustlelaunch.com/compare/unlimited-mailboxes-vs-shared-aliases",
+      "https://mail.hustlelaunch.com/compare/custom-domain-catch-all-vs-routed-inboxes",
       "https://mail.hustlelaunch.com/use-cases",
       "https://mail.hustlelaunch.com/use-cases/founder-and-indie-team-mailboxes",
       "https://mail.hustlelaunch.com/use-cases/developer-email-infrastructure-as-code",
       "https://mail.hustlelaunch.com/use-cases/agency-multi-domain-email-ops",
+      "https://mail.hustlelaunch.com/use-cases/multi-brand-portfolio-founders",
+      "https://mail.hustlelaunch.com/use-cases/support-and-ops-inbox-routing",
       "https://mail.hustlelaunch.com/demo",
       "https://mail.hustlelaunch.com/privacy",
       "https://mail.hustlelaunch.com/terms",
     ]);
   });
 
-  test("robots.txt disallows API, private app, and Clerk auth routes without blocking sitemap or OG image routes", () => {
+  test("robots.txt disallows API, private app, and Clerk auth routes without blocking sitemap, llms.txt, or any OG image route", () => {
     const result = robots();
     const rules = Array.isArray(result.rules) ? result.rules[0] : result.rules;
     const disallow = Array.isArray(rules.disallow)
@@ -139,6 +155,8 @@ describe("public indexing and private authentication", () => {
       const pathname = new URL(entry.url).pathname;
       expect(isDisallowedByRobots(pathname, disallow)).toBe(false);
     }
+
+    expect(isDisallowedByRobots("/llms.txt", disallow)).toBe(false);
 
     for (const ogPath of STATIC_OG_IMAGE_ROUTES) {
       expect(isDisallowedByRobots(ogPath, disallow)).toBe(false);

@@ -114,7 +114,7 @@ export default function CompareHubPage() {
           >
             Comparison guides
           </h2>
-          <div className="grid md:grid-cols-3 gap-6">
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
             {COMPARE_PAGES.map((page) => (
               <a
                 key={page.slug}

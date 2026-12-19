@@ -1,0 +1,28 @@
+/**
+ * Zero-alias canonical slug allowlists shared between Next.js runtime config
+ * (`apps/web/next.config.ts`) and acquisition page catalogs (`lib/acquisition-pages.ts`).
+ *
+ * ZERO `@/*` path aliases, ZERO `@clerk/*` or `convex/*` imports so Next.js config
+ * transpilation can import this module directly via relative path.
+ * @module lib/acquisition-slugs
+ */
+
+export const COMPARE_SLUGS = Object.freeze([
+  "flat-rate-vs-per-seat-email",
+  "config-as-code-vs-admin-console-email",
+  "byo-keys-vs-managed-pro",
+  "unlimited-mailboxes-vs-shared-aliases",
+  "custom-domain-catch-all-vs-routed-inboxes",
+] as const);
+
+export type CompareSlug = (typeof COMPARE_SLUGS)[number];
+
+export const USE_CASE_SLUGS = Object.freeze([
+  "founder-and-indie-team-mailboxes",
+  "developer-email-infrastructure-as-code",
+  "agency-multi-domain-email-ops",
+  "multi-brand-portfolio-founders",
+  "support-and-ops-inbox-routing",
+] as const);
+
+export type UseCaseSlug = (typeof USE_CASE_SLUGS)[number];

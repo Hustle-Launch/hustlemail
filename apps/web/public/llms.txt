@@ -1,0 +1,52 @@
+# HustleMail
+
+> Email infrastructure that lives in your GitHub repo. Configure domains, unlimited mailboxes, routes, spam thresholds, attachment handling, and Resend outbound in typed `mail.config.ts` validated by Zod—hosted on HustleMail or MIT self-hosted.
+
+## Architecture
+
+- **Config as Code (`mail.config.ts`)**: Typed TypeScript configuration validated by `@hustlemail/config` (`defineMailConfig`, `parseMailConfig`, `validateMailConfig`, `getRouteRecipients`, `normalizeBox`) and `bun run config:validate` (`scripts/validate-mail-config.ts`).
+- **Inbound SMTP Ingress**: Persistent Node.js TCP SMTP server (`smtp-server`, port 25) deployed on persistent hosts with static IPs (managed on Pro/Managed, or Fly.io, VPS, or Docker when self-hosted). Serverless HTTP platforms such as Cloudflare Workers, AWS Lambda, or Vercel Edge Functions do not support port-25 TCP SMTP.
+- **DNS Providers**: Works with Cloudflare DNS, Namecheap, Vercel DNS, Route 53, DNSimple, and GoDaddy for MX, SPF, DKIM (including 255-char split TXT format), DMARC, and optional `app` CNAME records.
+- **Real-Time Storage & Web Mail**: Convex real-time database and live subscriptions power the Next.js Web Mail client with threading, full-text search, keyboard shortcuts, debounced draft auto-save with sanitized offline backup (excluding BCC), custom WCAG-AA labels (up to 50/mailbox on Pro), and inbox automation rules (up to 25/mailbox on Pro).
+- **Outbound Delivery (Resend)**: Outbound mail routes through Resend with fail-closed MX/SPF/DKIM checks, Resend custom-domain verification (safe fallback sender with custom `Reply-To` until verified), self-only test email verification, recipient suppression protection, and HMAC-signed idempotent retries.
+- **Spam & Attachments**: Two-stage spam filtering (blocklist/allowlist + configurable OpenRouter AI spam scoring) and configurable attachment handling (`convex`, `s3`, or `uploadthing`).
+- **Roadmap Boundaries**: Web Mail is live today. IMAP proxy for desktop clients and Managed dedicated IP warming are on the Phase 2 roadmap.
+
+## Pricing Tiers
+
+- **Free Forever ($0/mo — BYO Keys)**: Unlimited mailboxes, unlimited domains, unlimited routes & rules using your own Resend, OpenRouter, Convex, and Uploadthing accounts; community support.
+- **Pro ($8/month — 1 Managed Domain)**: 1 managed domain included, unlimited mailboxes, routes & rules, managed Convex instance, managed SMTP ingress & Web Mail, managed spam AI, managed Resend outbound (shared Resend IP pool; no inbox-placement guarantee), Pro custom labels & inbox rules, and email support.
+- **Managed ($80/domain/month — White Glove)**: Everything in Pro plus 1TB file bandwidth/month, migration & DNS assistance, `mail.config.ts` review, and priority Slack support (dedicated SMTP/IMAP proxy and dedicated IP warming on the Phase 2 roadmap).
+- **Self-Hosted (Free — MIT OSS)**: Full MIT-licensed source code including SMTP ingress server, Web Mail client, spam evaluation pipeline, `@hustlemail/config`, and CLI tooling.
+
+## Core Product Pages
+
+- [Home](https://mail.hustlelaunch.com): Overview of HustleMail's config-as-code email platform, interactive cost estimator, and architecture.
+- [Pricing & Cost Estimator](https://mail.hustlelaunch.com/pricing): Canonical Free Forever ($0 BYO), Pro ($8/mo), Managed ($80/domain/mo), and Self-Hosted (Free MIT OSS) plans plus the interactive Unlimited-Mailbox Estimator.
+- [Live Demo & DNS Pre-Flight Checklist](https://mail.hustlelaunch.com/demo): Public read-only founder inbox preview, DNS record reference, and pure-client Custom Domain & DNS Readiness Pre-Flight Checklist (`example.com`).
+
+## Comparison Guides
+
+- [Compare HustleMail Hub](https://mail.hustlelaunch.com/compare): Index of objective architecture and pricing comparisons.
+- [Flat-Rate vs Per-Seat Email Pricing](https://mail.hustlelaunch.com/compare/flat-rate-vs-per-seat-email): Why domain-level flat pricing ($8/mo Pro or $0 BYO) avoids per-mailbox seat inflation.
+- [Config-as-Code vs Admin Console Email](https://mail.hustlelaunch.com/compare/config-as-code-vs-admin-console-email): Version-controlled `mail.config.ts` validated by Zod and git diffs vs manual admin panels.
+- [BYO Keys vs Managed Pro](https://mail.hustlelaunch.com/compare/byo-keys-vs-managed-pro): Tier breakdown across Free Forever ($0 BYO), Pro ($8/mo), Managed ($80/domain/mo), and Self-Hosted OSS.
+- [Unlimited Mailboxes vs Shared Aliases](https://mail.hustlelaunch.com/compare/unlimited-mailboxes-vs-shared-aliases): Dedicated personal and shared mailboxes with drafts, labels, rules, and verified replies vs receive-only forwarding aliases.
+- [Catch-All vs Typed Routed Inboxes](https://mail.hustlelaunch.com/compare/custom-domain-catch-all-vs-routed-inboxes): Explicit `mail.config.ts` routes + controlled `*` catch-all fallback, OpenRouter spam AI, and persistent SMTP ingress vs single-bucket catch-all forwarding.
+
+## Use Case Playbooks
+
+- [Use Cases Hub](https://mail.hustlelaunch.com/use-cases): Deployment playbooks for founders, developers, portfolio operators, support desks, and agencies.
+- [Founder & Indie Team Mailboxes](https://mail.hustlelaunch.com/use-cases/founder-and-indie-team-mailboxes): Running `founder@`, `support@`, `billing@`, and team mailboxes on 1 custom domain without per-seat fees.
+- [Developer Email Infrastructure as Code](https://mail.hustlelaunch.com/use-cases/developer-email-infrastructure-as-code): Managing boxes, routes, spam thresholds, and Resend outbound in `mail.config.ts` validated by `@hustlemail/config`.
+- [Agency Multi-Domain Email Ops](https://mail.hustlelaunch.com/use-cases/agency-multi-domain-email-ops): Multi-domain DNS verification safeguards, owner activation funnel tracking, and Managed ($80/domain/mo) onboarding.
+- [Multi-Brand Portfolio Founders](https://mail.hustlelaunch.com/use-cases/multi-brand-portfolio-founders): Matching each brand domain to Free Forever ($0 BYO unlimited domains), Pro ($8/mo flagship domain), or Managed ($80/domain/mo).
+- [Support & Ops Inbox Routing](https://mail.hustlelaunch.com/use-cases/support-and-ops-inbox-routing): Routing `support@`, `billing@`, `security@`, and `ops@` to shared mailboxes with Pro custom labels, Pro inbox rules, and draft recovery.
+
+## Legal & Discovery
+
+- [Privacy Policy](https://mail.hustlelaunch.com/privacy): How HustleMail handles account, billing, domain configuration, and email data.
+- [Terms of Service](https://mail.hustlelaunch.com/terms): Terms governing HustleMail accounts, Pro subscriptions, and acceptable email use.
+- [XML Sitemap](https://mail.hustlelaunch.com/sitemap.xml): Canonical list of all 17 public HTML URLs.
+- [GitHub Repository (MIT)](https://github.com/Hustle-Launch/hustlemail): Full open-source codebase for HustleMail.
+- Contact: `support@hustlelaunch.com`

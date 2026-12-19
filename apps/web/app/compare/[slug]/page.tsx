@@ -9,7 +9,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { AcquisitionArticle } from "@/components/marketing/acquisition-article";
 import { COMPARE_SLUGS, getComparePage } from "@/lib/acquisition-pages";
-import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+import { createDetailOgImages, createPageMetadata } from "@/lib/seo";
 
 export const dynamic = "force-static";
 export const dynamicParams = false;
@@ -33,7 +33,11 @@ export async function generateMetadata({
     title: page.metaTitle,
     description: page.metaDescription,
     path: `/compare/${page.slug}`,
-    ...createRouteOgImages("compare", `${page.metaTitle} | HustleMail`),
+    ...createDetailOgImages(
+      "compare",
+      page.slug,
+      `${page.metaTitle} | HustleMail`
+    ),
   });
 }
 
