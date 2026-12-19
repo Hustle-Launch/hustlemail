@@ -1,6 +1,6 @@
 /**
  * Shared public marketing header and footer for static SEO pages
- * (`/pricing`, `/demo`, `/compare`, `/compare/[slug]`, `/use-cases`, `/use-cases/[slug]`).
+ * (`/pricing`, `/docs`, `/demo`, `/compare`, `/compare/[slug]`, `/use-cases`, `/use-cases/[slug]`).
  *
  * Security & Accessibility invariants:
  * - Zero `@clerk/*` or `convex/*` imports; pure Server Component.
@@ -16,6 +16,7 @@ import { GITHUB_REPO_URL, PRO_SIGNUP_HREF } from "@/lib/pricing-tiers";
 export type PublicNavSection =
   | "home"
   | "pricing"
+  | "docs"
   | "compare"
   | "use-cases"
   | "demo"
@@ -31,6 +32,7 @@ const PRIMARY_NAV_ITEMS: readonly {
   readonly label: string;
   readonly href: string;
 }[] = [
+  { id: "docs", label: "Docs", href: "/docs" },
   { id: "pricing", label: "Pricing", href: "/pricing" },
   { id: "compare", label: "Compare", href: "/compare" },
   { id: "use-cases", label: "Use Cases", href: "/use-cases" },
@@ -66,7 +68,7 @@ export function PublicHeader({
               </span>
             </a>
 
-            <div className="hidden md:flex items-center gap-6">
+            <div className="hidden md:flex items-center md:gap-1.5 lg:gap-6">
               {PRIMARY_NAV_ITEMS.map((item) => {
                 const isActive = activeSection === item.id;
                 return (
@@ -74,7 +76,7 @@ export function PublicHeader({
                     key={item.id}
                     href={item.href}
                     aria-current={isActive ? "page" : undefined}
-                    className={`inline-flex items-center min-h-[44px] px-1 text-sm transition-colors whitespace-nowrap ${
+                    className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 text-sm transition-colors whitespace-nowrap ${
                       isActive
                         ? "text-white font-semibold"
                         : "text-zinc-300 hover:text-white"
@@ -103,7 +105,7 @@ export function PublicHeader({
             </div>
           </div>
 
-          {/* Mobile secondary link bar (inside single Primary nav, zero JS, >=44px targets) */}
+          {/* Mobile secondary link bar (inside single Primary nav, zero JS, >=44px targets, 1-row at 375px) */}
           <div className="md:hidden border-t border-white/10 flex flex-wrap items-center justify-between gap-1 py-1">
             {PRIMARY_NAV_ITEMS.map((item) => {
               const isActive = activeSection === item.id;
@@ -112,7 +114,7 @@ export function PublicHeader({
                   key={item.id}
                   href={item.href}
                   aria-current={isActive ? "page" : undefined}
-                  className={`inline-flex items-center justify-center min-h-[44px] px-2 text-sm rounded-md transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm rounded-md transition-colors whitespace-nowrap ${
                     isActive
                       ? "text-white font-semibold bg-white/5"
                       : "text-zinc-300 hover:text-white"
@@ -148,6 +150,12 @@ export function PublicFooter({
             className="inline-flex items-center min-h-[44px] px-1 hover:text-white transition-colors"
           >
             Home
+          </a>
+          <a
+            href="/docs"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+          >
+            Docs
           </a>
           <a
             href="/pricing"

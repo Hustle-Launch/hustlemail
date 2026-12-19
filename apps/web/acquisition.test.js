@@ -53,6 +53,7 @@ import {
 import {
   buildCollectionPageJsonLd,
   buildSoftwareApplicationJsonLd,
+  buildTechArticleJsonLd,
   buildWebPageJsonLd,
   serializeJsonLd,
 } from "./lib/json-ld";
@@ -72,10 +73,54 @@ import {
   resetChecklistMode,
   toggleChecklistStep,
 } from "./lib/domain-readiness";
-import { parseMailConfig } from "../../packages/config/src/index";
+import {
+  getRouteRecipients,
+  normalizeBox,
+  parseMailConfig,
+  validateMailConfig,
+} from "../../packages/config/src/index";
+import {
+  PLAYGROUND_BOX_IDS,
+  PLAYGROUND_CTAS,
+  PLAYGROUND_DOMAIN,
+  PLAYGROUND_LARGE_FILE_STRATEGIES,
+  PLAYGROUND_PRESETS,
+  PLAYGROUND_PRESET_IDS,
+  PLAYGROUND_ROUTE_IDS,
+  PLAYGROUND_SPAM_PROVIDERS,
+  PLAYGROUND_SPAM_THRESHOLDS,
+  PLAYGROUND_STORAGE_PROVIDERS,
+  buildPlaygroundMailConfigObject,
+  buildRouteResolutionRows,
+  createPlaygroundStateFromPreset,
+  formatPlaygroundMailConfigTs,
+  getPlaygroundPreset,
+  normalizePlaygroundBox,
+  resolvePlaygroundRouteRecipients,
+  setPlaygroundCatchAll,
+  setPlaygroundLargeFileStrategy,
+  setPlaygroundSpamProvider,
+  setPlaygroundSpamThreshold,
+  setPlaygroundStorageProvider,
+  togglePlaygroundBox,
+  togglePlaygroundRoute,
+  validatePlaygroundMailConfig,
+} from "./lib/mail-config-playground";
+import {
+  DOCS_ANCHOR_LINKS,
+  DOCS_BOTTOM_PRIMARY_CTAS,
+  DOCS_BOTTOM_SECONDARY_LINKS,
+  DOCS_FAQS,
+  DOCS_HERO_CTAS,
+  DOCS_OG_ALT,
+  DOCS_OG_CARD,
+  DOCS_PAGE_META,
+  DOCS_SCHEMA_FIELDS,
+} from "./lib/docs-content";
 import nextConfig from "./next.config";
 import robots from "./app/robots";
 import * as pricingPageRoute from "./app/pricing/page";
+import * as docsPageRoute from "./app/docs/page";
 import * as compareHubRoute from "./app/compare/page";
 import * as compareDetailRoute from "./app/compare/[slug]/page";
 import * as useCasesHubRoute from "./app/use-cases/page";
@@ -85,6 +130,8 @@ import * as privacyPageRoute from "./app/privacy/page";
 import * as termsPageRoute from "./app/terms/page";
 import * as pricingOgRoute from "./app/pricing/opengraph-image";
 import * as pricingTwitterRoute from "./app/pricing/twitter-image";
+import * as docsOgRoute from "./app/docs/opengraph-image";
+import * as docsTwitterRoute from "./app/docs/twitter-image";
 import * as compareOgRoute from "./app/compare/opengraph-image";
 import * as compareTwitterRoute from "./app/compare/twitter-image";
 import * as compareDetailOgRoute from "./app/compare/[slug]/opengraph-image";
@@ -485,9 +532,10 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(normalizeCanonicalPath("/use-cases///")).toBe("/use-cases");
   });
 
-  test("all 17 sitemap URLs match normalized canonical paths cleanly", () => {
+  test("all 18 sitemap URLs match normalized canonical paths cleanly", () => {
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toHaveLength(17);
+    expect(urls).toHaveLength(18);
+    expect(urls).toContain(`${SITE_URL}/docs`);
     for (const url of urls) {
       const parsed = new URL(url);
       expect(parsed.origin).toBe(SITE_URL);
@@ -497,9 +545,15 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 16 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+  test("all 17 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+    expect(docsPageRoute.dynamic).toBe("force-static");
+    expect(docsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(DOCS_OG_ALT);
+    expect(docsOgRoute.alt).toBe(DOCS_OG_ALT);
+    expect(docsTwitterRoute.alt).toBe(DOCS_OG_ALT);
+
     const staticPages = [
       ["/pricing", pricingPageRoute.metadata],
+      ["/docs", docsPageRoute.metadata],
       ["/compare", compareHubRoute.metadata],
       ["/use-cases", useCasesHubRoute.metadata],
       ["/demo", demoPageRoute.metadata],
@@ -555,8 +609,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       seenTwitterUrls.add(meta.twitter.images[0].url);
     }
 
-    expect(seenOgUrls.size).toBe(16);
-    expect(seenTwitterUrls.size).toBe(16);
+    expect(seenOgUrls.size).toBe(17);
+    expect(seenTwitterUrls.size).toBe(17);
 
     for (const badSlug of ["unknown-slug", "__proto__", "constructor"]) {
       await expectNotFoundThrow(() =>
@@ -572,10 +626,12 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 16 force-static OG/Twitter PNG route modules (32 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
+  test("all 18 force-static OG/Twitter PNG route modules (34 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
     const staticOgRoutes = [
       ["app/pricing/opengraph-image.tsx", pricingOgRoute],
       ["app/pricing/twitter-image.tsx", pricingTwitterRoute],
+      ["app/docs/opengraph-image.tsx", docsOgRoute],
+      ["app/docs/twitter-image.tsx", docsTwitterRoute],
       ["app/compare/opengraph-image.tsx", compareOgRoute],
       ["app/compare/twitter-image.tsx", compareTwitterRoute],
       ["app/use-cases/opengraph-image.tsx", useCasesOgRoute],
@@ -660,7 +716,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       }
     }
 
-    expect(concreteRenders).toBe(32);
+    expect(concreteRenders).toBe(34);
 
     const cardSrc = stripComments(
       readFileSync(join(WEB_ROOT, "lib/og-card.tsx"), "utf8")
@@ -670,8 +726,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(cardSrc).not.toMatch(/https?:\/\/fonts\./i);
   });
 
-  test("next.config.ts headers() configures /llms.txt and all 32 allowlisted OG/Twitter PNG routes without caching unknown-slug 404s", async () => {
+  test("next.config.ts headers() configures /llms.txt and all 34 allowlisted OG/Twitter PNG routes (39 total rules) without caching unknown-slug 404s", async () => {
     const headerRules = await nextConfig.headers();
+    expect(headerRules).toHaveLength(39);
     const bySource = new Map(headerRules.map((rule) => [rule.source, rule.headers]));
 
     const llmsHeaders = new Map(
@@ -687,6 +744,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     const expectedConcreteOgPaths = [
       "/pricing/opengraph-image",
       "/pricing/twitter-image",
+      "/docs/opengraph-image",
+      "/docs/twitter-image",
       "/demo/opengraph-image",
       "/demo/twitter-image",
       "/compare/opengraph-image",
@@ -706,7 +765,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
         `/use-cases/${slug}/twitter-image`,
       ]),
     ];
-    expect(expectedConcreteOgPaths).toHaveLength(32);
+    expect(expectedConcreteOgPaths).toHaveLength(34);
 
     for (const path of expectedConcreteOgPaths) {
       const hMap = new Map(
@@ -913,6 +972,140 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
       "BreadcrumbList",
     ]);
   });
+
+  test("TechArticle JSON-LD on /docs links WebPage + TechArticle + BreadcrumbList + FAQPage, validates canonical paths, and escapes XSS", () => {
+    const rawGraph = buildTechArticleJsonLd({
+      headline: DOCS_PAGE_META.headline,
+      description: DOCS_PAGE_META.description,
+      path: DOCS_PAGE_META.path,
+      imagePath: DOCS_PAGE_META.ogImagePath,
+      breadcrumbs: [
+        { name: "Home", path: "/" },
+        { name: "Docs", path: "/docs" },
+      ],
+      faqs: DOCS_FAQS,
+    });
+    const serialized = serializeJsonLd(rawGraph);
+    expect(serialized).not.toMatch(/[<>&\u2028\u2029]/);
+
+    const parsed = JSON.parse(serialized);
+    expect(parsed["@graph"]).toHaveLength(4);
+    const [webPage, article, breadcrumb, faqNode] = parsed["@graph"];
+
+    expect(webPage["@type"]).toBe("WebPage");
+    expect(webPage["@id"]).toBe(`${SITE_URL}/docs#webpage`);
+    expect(webPage.breadcrumb["@id"]).toBe(`${SITE_URL}/docs#breadcrumb`);
+    expect(webPage.mainEntity["@id"]).toBe(`${SITE_URL}/docs#article`);
+
+    expect(article["@type"]).toBe("TechArticle");
+    expect(article["@id"]).toBe(`${SITE_URL}/docs#article`);
+    expect(article.mainEntityOfPage["@id"]).toBe(`${SITE_URL}/docs#webpage`);
+    expect(article.breadcrumb).toBeUndefined();
+    expect(article.aggregateRating).toBeUndefined();
+    expect(article.review).toBeUndefined();
+    expect(article.headline.length).toBeLessThanOrEqual(110);
+    expect(article.image).toBe(`${SITE_URL}/docs/opengraph-image`);
+    expect(article.inLanguage).toBe("en-US");
+    expect(article.author).toEqual({
+      "@type": "Organization",
+      name: "HustleMail",
+      url: SITE_URL,
+    });
+    expect(article.publisher).toEqual({
+      "@type": "Organization",
+      name: "HustleMail",
+      url: SITE_URL,
+    });
+
+    expect(breadcrumb.itemListElement.map((b) => b.position)).toEqual([1, 2]);
+    expect(breadcrumb.itemListElement.map((b) => b.item)).toEqual([
+      SITE_URL,
+      `${SITE_URL}/docs`,
+    ]);
+
+    expect(
+      faqNode.mainEntity.map((q) => ({
+        question: q.name,
+        answer: q.acceptedAnswer.text,
+      }))
+    ).toEqual([...DOCS_FAQS]);
+
+    // Omits FAQPage cleanly when faqs is omitted or empty
+    const noFaq = buildTechArticleJsonLd({
+      headline: "Docs",
+      description: "Desc",
+      path: "/docs",
+      imagePath: "/docs/opengraph-image",
+      breadcrumbs: [{ name: "Home", path: "/" }],
+      faqs: [],
+    });
+    expect(noFaq["@graph"].map((n) => n["@type"])).toEqual([
+      "WebPage",
+      "TechArticle",
+      "BreadcrumbList",
+    ]);
+
+    // Adversarial XSS payload serialized safely through TechArticle builder
+    const xssPayload =
+      "</script><script>alert(1)</script><!-- -->& \u2028 \u2029";
+    const xssSerialized = serializeJsonLd(
+      buildTechArticleJsonLd({
+        headline: xssPayload,
+        description: xssPayload,
+        path: "/docs",
+        imagePath: "/docs/opengraph-image",
+        breadcrumbs: [{ name: xssPayload, path: "/" }],
+        faqs: [{ question: xssPayload, answer: xssPayload }],
+      })
+    );
+    expect(xssSerialized).not.toMatch(/[<>&\u2028\u2029]/);
+    expect(JSON.parse(xssSerialized)["@graph"][1].headline).toBe(xssPayload);
+
+    // Rejects disallowed private/auth/API routes and malformed paths
+    const unsafePaths = [
+      "/sign-up",
+      "/sign-in",
+      "/mail/inbox",
+      "/dashboard",
+      "/api/send",
+      "mailto:support@hustlelaunch.com",
+      "https://evil.example/docs",
+      "//evil.example/docs",
+      "/docs/../pricing",
+      "/docs?foo=bar",
+      "/docs#frag",
+      "docs",
+    ];
+    for (const badPath of unsafePaths) {
+      expect(() =>
+        buildTechArticleJsonLd({
+          headline: "Docs",
+          description: "Desc",
+          path: badPath,
+          imagePath: "/docs/opengraph-image",
+          breadcrumbs: [{ name: "Home", path: "/" }],
+        })
+      ).toThrow();
+      expect(() =>
+        buildTechArticleJsonLd({
+          headline: "Docs",
+          description: "Desc",
+          path: "/docs",
+          imagePath: badPath,
+          breadcrumbs: [{ name: "Home", path: "/" }],
+        })
+      ).toThrow();
+      expect(() =>
+        buildTechArticleJsonLd({
+          headline: "Docs",
+          description: "Desc",
+          path: "/docs",
+          imagePath: "/docs/opengraph-image",
+          breadcrumbs: [{ name: "Bad", path: badPath }],
+        })
+      ).toThrow();
+    }
+  });
 });
 
 describe("pure-client DomainReadinessChecklist state, schema parity & zero-PII invariants", () => {
@@ -963,8 +1156,9 @@ describe("pure-client DomainReadinessChecklist state, schema parity & zero-PII i
       const snippet = buildIllustrativeMailConfig(mode);
       lineCounts.add(snippet.split("\n").length);
       expect(snippet).toContain('domain: "example.com"');
-      expect(snippet).not.toMatch(/\b(?:re_|sk_|pk_|whsec_|apiKey)\b/);
-      expect(snippet).not.toMatch(/\bauth\s*:/);
+      expect(snippet).not.toMatch(
+        /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*|\bapiKey\b|\bauth\s*:/
+      );
     }
 
     expect(Array.from(lineCounts)).toEqual([27]);
@@ -1034,8 +1228,337 @@ describe("pure-client DomainReadinessChecklist state, schema parity & zero-PII i
   });
 });
 
+describe("pure-client MailConfigPlayground (@hustlemail/config parity, zero-PII & /docs content)", () => {
+  const SECRET_OR_NON_SCHEMA_RE =
+    /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*|\bapiKey\b|\bauth\s*:/;
+
+  test("all 3 presets, full toggle matrix, and 0-box invalid state match @hustlemail/config 1:1 with <=27 lines and fixed 5-row route output", () => {
+    expect(PLAYGROUND_DOMAIN).toBe("example.com");
+    expect(PLAYGROUND_PRESET_IDS).toEqual([
+      "founder-starter",
+      "support-ops-team",
+      "multi-brand-portfolio",
+    ]);
+    expect(Object.isFrozen(PLAYGROUND_PRESETS)).toBe(true);
+    expect(DOCS_OG_CARD.badges.length).toBeLessThanOrEqual(3);
+    expect(DOCS_SCHEMA_FIELDS.map((f) => f.field)).toEqual([
+      "domain",
+      "boxes",
+      "routes",
+      "users",
+      "spam",
+      "attachments",
+      "outbound",
+      "catchAll",
+    ]);
+
+    for (const bad of ["__proto__", "constructor", "toString", "unknown"]) {
+      expect(getPlaygroundPreset(bad)).toBeUndefined();
+    }
+
+    for (const presetId of PLAYGROUND_PRESET_IDS) {
+      const def = getPlaygroundPreset(presetId);
+      expect(def).toBeDefined();
+      expect(Object.isFrozen(def)).toBe(true);
+      expect(def.summary.length).toBeLessThanOrEqual(130);
+
+      const state = createPlaygroundStateFromPreset(presetId);
+      const raw = buildPlaygroundMailConfigObject(state);
+      const localRes = validatePlaygroundMailConfig(raw);
+      const zodRes = validateMailConfig(raw);
+      expect(localRes.success).toBe(true);
+      expect(zodRes.success).toBe(true);
+      expect(localRes.data).toEqual(parseMailConfig(raw));
+
+      // Verify route resolution parity for every probe
+      for (const probe of ["founder", "support", "billing", "security", "unknown"]) {
+        expect(resolvePlaygroundRouteRecipients(localRes.data, probe)).toEqual(
+          getRouteRecipients(zodRes.data, probe)
+        );
+      }
+
+      const rows = buildRouteResolutionRows(localRes);
+      expect(rows).toHaveLength(5);
+
+      const ts = formatPlaygroundMailConfigTs(state);
+      expect(ts.split("\n").length).toBeLessThanOrEqual(27);
+      expect(ts).toContain('domain: "example.com"');
+      expect(ts).toContain('outbound: { provider: "resend" }');
+      expect(ts).not.toMatch(SECRET_OR_NON_SCHEMA_RE);
+    }
+
+    // Worst-case max-enabled state: all 6 boxes + all 3 routes + catch-all still <= 27 lines
+    let maxed = createPlaygroundStateFromPreset("founder-starter");
+    for (const boxId of PLAYGROUND_BOX_IDS) {
+      if (!maxed.enabledBoxes.includes(boxId)) {
+        maxed = togglePlaygroundBox(maxed, boxId);
+      }
+    }
+    for (const routeId of PLAYGROUND_ROUTE_IDS) {
+      if (!maxed.enabledRoutes.includes(routeId)) {
+        maxed = togglePlaygroundRoute(maxed, routeId);
+      }
+    }
+    maxed = setPlaygroundCatchAll(maxed, true);
+    for (const provider of PLAYGROUND_SPAM_PROVIDERS) {
+      for (const threshold of PLAYGROUND_SPAM_THRESHOLDS) {
+        for (const strategy of PLAYGROUND_LARGE_FILE_STRATEGIES) {
+          for (const storage of PLAYGROUND_STORAGE_PROVIDERS) {
+            const mutated = setPlaygroundStorageProvider(
+              setPlaygroundLargeFileStrategy(
+                setPlaygroundSpamThreshold(
+                  setPlaygroundSpamProvider(maxed, provider),
+                  threshold
+                ),
+                strategy
+              ),
+              storage
+            );
+            const raw = buildPlaygroundMailConfigObject(mutated);
+            const localRes = validatePlaygroundMailConfig(raw);
+            const zodRes = validateMailConfig(raw);
+            expect(localRes.success).toBe(true);
+            expect(zodRes.success).toBe(true);
+            expect(localRes.data).toEqual(zodRes.data);
+            const ts = formatPlaygroundMailConfigTs(mutated);
+            expect(ts.split("\n").length).toBeLessThanOrEqual(27);
+            expect(ts).not.toMatch(SECRET_OR_NON_SCHEMA_RE);
+          }
+        }
+      }
+    }
+
+    // Toggling off all boxes produces live Invalid state matching @hustlemail/config 1:1
+    let emptyBoxes = createPlaygroundStateFromPreset("founder-starter");
+    for (const boxId of [...emptyBoxes.enabledBoxes]) {
+      emptyBoxes = togglePlaygroundBox(emptyBoxes, boxId);
+    }
+    expect(emptyBoxes.enabledBoxes).toHaveLength(0);
+    const emptyRaw = buildPlaygroundMailConfigObject(emptyBoxes);
+    const emptyLocal = validatePlaygroundMailConfig(emptyRaw);
+    const emptyZod = validateMailConfig(emptyRaw);
+    expect(emptyLocal.success).toBe(false);
+    expect(emptyZod.success).toBe(false);
+    expect(emptyLocal.issues[0].message).toBe(
+      "Either 'boxes' or 'mailboxes' (deprecated) must be provided"
+    );
+    expect(emptyZod.errors.issues[0].message).toBe(emptyLocal.issues[0].message);
+    expect(buildRouteResolutionRows(emptyLocal)).toHaveLength(5);
+    expect(formatPlaygroundMailConfigTs(emptyBoxes)).toContain("boxes omitted");
+
+    // Prototype/invalid option mutations are safe no-ops
+    const base = createPlaygroundStateFromPreset("founder-starter");
+    expect(togglePlaygroundBox(base, "__proto__")).toBe(base);
+    expect(togglePlaygroundRoute(base, "constructor")).toBe(base);
+    expect(setPlaygroundSpamProvider(base, "invalid")).toBe(base);
+    expect(setPlaygroundSpamThreshold(base, Number.NaN)).toBe(base);
+    expect(setPlaygroundSpamThreshold(base, 0.99)).toBe(base);
+    expect(setPlaygroundLargeFileStrategy(base, "drop")).toBe(base);
+    expect(setPlaygroundStorageProvider(base, "gcs")).toBe(base);
+
+    // Allowlist enforcement: untrusted enabledBoxes values cannot leak into catchAll or routes
+    const poisonedCatchAllState = {
+      ...base,
+      enabledBoxes: ["__proto__"],
+      catchAllEnabled: true,
+    };
+    const poisonedCatchAllObj = buildPlaygroundMailConfigObject(poisonedCatchAllState);
+    expect(poisonedCatchAllObj.boxes).toBeUndefined();
+    expect(poisonedCatchAllObj.catchAll).toBeUndefined();
+    expect(formatPlaygroundMailConfigTs(poisonedCatchAllState)).not.toContain("__proto__");
+
+    const poisonedRouteState = {
+      ...base,
+      enabledBoxes: ["evil-box", "billing"],
+      enabledRoutes: ["security"],
+      catchAllEnabled: false,
+    };
+    const poisonedRouteObj = buildPlaygroundMailConfigObject(poisonedRouteState);
+    expect(poisonedRouteObj.routes).toEqual({ security: ["billing"] });
+    expect(formatPlaygroundMailConfigTs(poisonedRouteState)).not.toContain("evil-box");
+  });
+
+  test("validatePlaygroundMailConfig, normalizePlaygroundBox, and resolvePlaygroundRouteRecipients match @hustlemail/config edge cases 1:1", () => {
+    const edgeCases = [
+      // Valid: empty boxes array (truthy in Zod refine), whitespace domain (min(1) without trim), deprecated mailboxes, unknown keys stripped
+      { domain: "example.com", boxes: [] },
+      { domain: " ", boxes: ["founder"] },
+      { domain: "example.com", mailboxes: ["founder"], extraIgnored: true },
+      {
+        domain: "example.com",
+        boxes: [{ name: "support" }],
+        spam: { threshold: 0 },
+        attachments: { maxSize: 1024 },
+        outbound: {},
+        users: [{ email: "dev@example.com", name: "Dev", boxes: ["support"] }],
+        catchAll: "support",
+      },
+      // Invalid cases
+      null,
+      { domain: "", boxes: ["founder"] },
+      { domain: "example.com" },
+      { domain: "example.com", boxes: ["founder"], spam: { threshold: 1.5 } },
+      { domain: "example.com", boxes: ["founder"], spam: { threshold: -0.1 } },
+      { domain: "example.com", boxes: ["founder"], spam: { threshold: Number.NaN } },
+      { domain: "example.com", boxes: ["founder"], spam: { provider: "custom" } },
+      { domain: "example.com", boxes: ["founder"], attachments: { largeFileStrategy: "drop" } },
+      { domain: "example.com", boxes: ["founder"], attachments: { storageProvider: "r2" } },
+      { domain: "example.com", boxes: ["founder"], outbound: { provider: "postmark" } },
+      { domain: "example.com", boxes: ["founder"], users: [{ email: "not-an-email", name: "Bad" }] },
+      { domain: "", spam: { threshold: 2 } },
+    ];
+
+    for (const sample of edgeCases) {
+      const localRes = validatePlaygroundMailConfig(sample);
+      const zodRes = validateMailConfig(sample);
+      expect(localRes.success).toBe(zodRes.success);
+      if (localRes.success && zodRes.success) {
+        expect(localRes.data).toEqual(zodRes.data);
+      }
+    }
+
+    // Negative zero threshold is accepted and normalized away from -0
+    const negZeroRes = validatePlaygroundMailConfig({
+      domain: "example.com",
+      boxes: ["founder"],
+      spam: { threshold: -0 },
+    });
+    expect(negZeroRes.success).toBe(true);
+    expect(Object.is(negZeroRes.data.spam.threshold, -0)).toBe(false);
+    expect(negZeroRes.data.spam.threshold).toBe(0);
+
+    // normalizeBox parity
+    for (const box of [
+      "founder",
+      { name: "support", type: "shared" },
+      { name: "hello", type: "alias", forwardTo: ["founder"] },
+      { name: "team", displayName: "Team", type: "personal" },
+    ]) {
+      expect(normalizePlaygroundBox(box)).toEqual(normalizeBox(box));
+    }
+
+    // getRouteRecipients parity when routes absent even with catchAll set, plus prototype-key safety
+    const noRoutesConfig = parseMailConfig({
+      domain: "example.com",
+      boxes: ["founder"],
+      catchAll: "founder",
+    });
+    expect(resolvePlaygroundRouteRecipients(noRoutesConfig, "unknown")).toEqual(
+      getRouteRecipients(noRoutesConfig, "unknown")
+    );
+    expect(resolvePlaygroundRouteRecipients(noRoutesConfig, "unknown")).toEqual([
+      "unknown",
+    ]);
+
+    const routedConfig = parseMailConfig({
+      domain: "example.com",
+      boxes: ["founder", "support"],
+      routes: { support: ["founder", "support"], "*": ["founder"] },
+    });
+    expect(resolvePlaygroundRouteRecipients(routedConfig, "support")).toEqual([
+      "founder",
+      "support",
+    ]);
+    expect(resolvePlaygroundRouteRecipients(routedConfig, "other")).toEqual([
+      "founder",
+    ]);
+    // Prototype-key safety: never returns Object.prototype methods
+    expect(resolvePlaygroundRouteRecipients(routedConfig, "__proto__")).toEqual([
+      "founder",
+    ]);
+    expect(
+      resolvePlaygroundRouteRecipients(routedConfig, "constructor")
+    ).toEqual(["founder"]);
+    // Empty-string route values match @hustlemail/config truthiness fallback to "*" / [mailbox]
+    const emptyStrRouteCfg = parseMailConfig({
+      domain: "example.com",
+      boxes: ["founder"],
+      routes: { support: "", "*": ["founder"] },
+    });
+    expect(resolvePlaygroundRouteRecipients(emptyStrRouteCfg, "support")).toEqual(
+      getRouteRecipients(emptyStrRouteCfg, "support")
+    );
+    expect(resolvePlaygroundRouteRecipients(emptyStrRouteCfg, "support")).toEqual([
+      "founder",
+    ]);
+
+    // Prototype mutation defense: JSON.parse('{"__proto__": ["evil"]}') must never mutate routes prototype
+    const protoRoutesInput = {
+      domain: "example.com",
+      boxes: ["founder"],
+      routes: JSON.parse('{"__proto__": ["evil"]}'),
+    };
+    const protoRoutesRes = validatePlaygroundMailConfig(protoRoutesInput);
+    expect(protoRoutesRes.success).toBe(true);
+    expect(Object.getPrototypeOf(protoRoutesRes.data.routes)).toBe(Object.prototype);
+    expect(
+      Object.prototype.hasOwnProperty.call(protoRoutesRes.data.routes, "__proto__")
+    ).toBe(true);
+    expect(protoRoutesRes.data.routes["__proto__"]).toEqual(["evil"]);
+  });
+
+  test("playground and /docs runtime files enforce strict zero-PII, zero-network, zero-storage, zero-injection, and Vercel Root Directory isolation", () => {
+    const files = [
+      "lib/mail-config-playground.ts",
+      "lib/docs-content.ts",
+      "components/marketing/mail-config-playground.tsx",
+      "app/docs/page.tsx",
+    ];
+    for (const rel of files) {
+      const src = readFileSync(join(WEB_ROOT, rel), "utf8");
+      const codeOnly = src
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      expect(codeOnly).not.toMatch(/\bfetch\s*\(/);
+      expect(codeOnly).not.toMatch(/\bXMLHttpRequest\b/);
+      expect(codeOnly).not.toMatch(/\bWebSocket\b/);
+      expect(codeOnly).not.toMatch(/\bEventSource\b/);
+      expect(codeOnly).not.toMatch(/\bsendBeacon\b/);
+      expect(codeOnly).not.toMatch(/\blocalStorage\b/);
+      expect(codeOnly).not.toMatch(/\bsessionStorage\b/);
+      expect(codeOnly).not.toMatch(/\bindexedDB\b/);
+      expect(codeOnly).not.toMatch(/\bcaches\b/);
+      expect(codeOnly).not.toMatch(/\bdocument\.cookie\b/);
+      expect(codeOnly).not.toMatch(/\bdangerouslySetInnerHTML\b/);
+      expect(codeOnly).not.toMatch(/\bexecCommand\b/);
+      expect(codeOnly).not.toMatch(/\beval\s*\(/);
+      expect(codeOnly).not.toMatch(/\bnew\s+Function\b/);
+      expect(codeOnly).not.toMatch(/\bURLSearchParams\b/);
+      expect(codeOnly).not.toMatch(/\blocation\.search\b/);
+      expect(codeOnly).not.toMatch(/\buseSearchParams\b/);
+      expect(codeOnly).not.toMatch(/<textarea\b/i);
+      expect(codeOnly).not.toMatch(/<input\b/i);
+      expect(codeOnly).not.toMatch(/\bcontentEditable\b/i);
+      expect(codeOnly).not.toMatch(/from\s*["']next\/link["']/);
+      expect(codeOnly).not.toMatch(/from\s*["']next\/navigation["']/);
+      expect(codeOnly).not.toMatch(/^\s*(?:import|export)\s+.*["']@hustlemail\/config["']/m);
+      expect(codeOnly).not.toMatch(/^\s*(?:import|export)\s+.*["']\.\.\/\.\.\/packages\//m);
+    }
+
+    // /docs page derives pricing comparison directly from PRICING_TIERS
+    const docsPageSrc = readFileSync(join(WEB_ROOT, "app/docs/page.tsx"), "utf8");
+    expect(docsPageSrc).toContain('from "@/lib/pricing-tiers"');
+    expect(docsPageSrc).toContain("PRICING_TIERS.map");
+
+    // All exported CTA & anchor objects satisfy link hygiene
+    for (const cta of [
+      ...DOCS_HERO_CTAS,
+      ...DOCS_BOTTOM_PRIMARY_CTAS,
+      ...DOCS_BOTTOM_SECONDARY_LINKS,
+      ...PLAYGROUND_CTAS,
+    ]) {
+      expect(isSafeHref(cta.href)).toBe(true);
+      expect(cta.external).toBe(cta.href.startsWith("https://"));
+    }
+    for (const anchor of DOCS_ANCHOR_LINKS) {
+      expect(isSafeHref(anchor.href)).toBe(true);
+      expect(anchor.href.startsWith("#")).toBe(true);
+    }
+  });
+});
+
 describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy", () => {
-  test("llms.txt covers all 17 canonical public URLs, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
+  test("llms.txt covers all 18 canonical public URLs, /docs, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
     const llmsPath = join(WEB_ROOT, "public/llms.txt");
     expect(existsSync(llmsPath)).toBe(true);
     const content = readFileSync(llmsPath, "utf8");
@@ -1072,7 +1595,8 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       : [rules.disallow];
 
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
-    expect(urlMatches.length).toBeGreaterThanOrEqual(19);
+    expect(urlMatches.length).toBeGreaterThanOrEqual(20);
+    expect(content).toContain("all 18 public HTML URLs");
     for (const rawUrl of urlMatches) {
       expect(isSafeHref(rawUrl)).toBe(true);
       if (rawUrl.startsWith(SITE_URL)) {
@@ -1100,6 +1624,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
     "app/pricing/page.tsx",
     "app/pricing/opengraph-image.tsx",
     "app/pricing/twitter-image.tsx",
+    "app/docs/page.tsx",
+    "app/docs/opengraph-image.tsx",
+    "app/docs/twitter-image.tsx",
     "app/compare/page.tsx",
     "app/compare/[slug]/page.tsx",
     "app/compare/opengraph-image.tsx",
@@ -1144,21 +1671,19 @@ describe("public isolation, link hygiene, and content compliance", () => {
     return null;
   }
 
-  function extractImportSpecifiers(source) {
-    const specs = [];
-    const patterns = [
-      /\b(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s*["']([^"']+)["']/g,
-      /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-      /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-      /^\s*import\s+["']([^"']+)["']/gm,
-    ];
-    for (const re of patterns) {
-      let match;
-      while ((match = re.exec(source)) !== null) {
-        specs.push(match[1]);
-      }
+  function extractImportSpecifiers(source, filePath) {
+    if (!/\.(?:tsx?|jsx?|mjs|cjs)$/.test(filePath)) {
+      return [];
     }
-    return specs;
+    const loader = filePath.endsWith(".tsx")
+      ? "tsx"
+      : filePath.endsWith(".jsx")
+        ? "jsx"
+        : filePath.endsWith(".js")
+          ? "js"
+          : "ts";
+    const transpiler = new Bun.Transpiler({ loader });
+    return transpiler.scanImports(source).map((imp) => imp.path);
   }
 
   test("transitive import graph from every public page & OG route has ZERO Clerk, Convex, or next/headers imports", () => {
@@ -1166,6 +1691,8 @@ describe("public isolation, link hygiene, and content compliance", () => {
       /^@clerk\//,
       /^convex(?:\/|$)/,
       /^next\/headers$/,
+      /^@hustlemail\/config(?:\/|$)/,
+      /^\.\.\/\.\.\/packages\//,
       /^@\/components\/clerk-provider$/,
       /^@\/components\/convex-provider$/,
       /^@\/lib\/billing-server$/,
@@ -1181,7 +1708,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       visited.add(current);
 
       const src = readFileSync(current, "utf8");
-      const specs = extractImportSpecifiers(src);
+      const specs = extractImportSpecifiers(src, current);
       for (const spec of specs) {
         for (const forbidden of FORBIDDEN_PATTERNS) {
           expect(forbidden.test(spec)).toBe(false);
@@ -1205,6 +1732,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/public-shell.tsx",
       "components/marketing/mailbox-estimator.tsx",
       "components/marketing/domain-readiness-checklist.tsx",
+      "components/marketing/mail-config-playground.tsx",
       "components/marketing/acquisition-article.tsx",
     ];
 
@@ -1245,6 +1773,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
 
     const tsxFiles = [
       "app/pricing/page.tsx",
+      "app/docs/page.tsx",
       "app/demo/page.tsx",
       "app/compare/page.tsx",
       "app/use-cases/page.tsx",
@@ -1253,6 +1782,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/public-shell.tsx",
       "components/marketing/mailbox-estimator.tsx",
       "components/marketing/domain-readiness-checklist.tsx",
+      "components/marketing/mail-config-playground.tsx",
       "components/marketing/acquisition-article.tsx",
       "components/marketing/landing-page.tsx",
     ];
@@ -1274,6 +1804,40 @@ describe("public isolation, link hygiene, and content compliance", () => {
           if (href.startsWith("mailto:")) {
             expect(attrs).not.toContain('target="_blank"');
           }
+          continue;
+        }
+        const dynamicHref = attrs.match(/\bhref=\{([^}]+)\}/);
+        if (dynamicHref) {
+          const expr = dynamicHref[1].trim();
+          if (expr === "GITHUB_REPO_URL") {
+            expect(attrs).toContain('target="_blank"');
+            expect(attrs).toContain('rel="noopener noreferrer"');
+          } else if (
+            expr === "SUPPORT_MAILTO_HREF" ||
+            expr === "MANAGED_CONTACT_HREF"
+          ) {
+            expect(attrs).not.toContain('target="_blank"');
+          } else if (
+            expr === "estimate.primaryCta.href" ||
+            expr === "estimate.secondaryCta.href"
+          ) {
+            // Estimator CTAs only target /sign-up* or mailto: (never external https://)
+            expect(attrs).not.toContain('target="_blank"');
+          } else if (
+            /\.(?:href)$/.test(expr) &&
+            expr !== "item.href" &&
+            expr !== "anchor.href" &&
+            !(
+              expr === "link.href" &&
+              rel === "components/marketing/acquisition-article.tsx"
+            )
+          ) {
+            // Dynamic CTA/tier objects (e.g. cta.href, tier.href, activeDef.primaryCta.href)
+            // must conditionally bind target="_blank" + rel="noopener noreferrer" via *.external
+            expect(attrs).toMatch(/\.external/);
+            expect(attrs).toContain('target: "_blank"');
+            expect(attrs).toContain('rel: "noopener noreferrer"');
+          }
         }
       }
     }
@@ -1292,16 +1856,22 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "lib/acquisition-slugs.ts",
       "lib/acquisition-pages.ts",
       "lib/domain-readiness.ts",
+      "lib/mail-config-playground.ts",
+      "lib/docs-content.ts",
       "lib/json-ld.ts",
       "lib/seo.ts",
       "lib/og-card.tsx",
       "components/marketing/public-shell.tsx",
       "components/marketing/mailbox-estimator.tsx",
       "components/marketing/domain-readiness-checklist.tsx",
+      "components/marketing/mail-config-playground.tsx",
       "components/marketing/acquisition-article.tsx",
       "app/pricing/page.tsx",
       "app/pricing/opengraph-image.tsx",
       "app/pricing/twitter-image.tsx",
+      "app/docs/page.tsx",
+      "app/docs/opengraph-image.tsx",
+      "app/docs/twitter-image.tsx",
       "app/compare/page.tsx",
       "app/compare/[slug]/page.tsx",
       "app/compare/opengraph-image.tsx",
@@ -1336,6 +1906,19 @@ describe("public isolation, link hygiene, and content compliance", () => {
     const serializedSchemas = [
       serializeJsonLd(buildSoftwareApplicationJsonLd("/")),
       serializeJsonLd(buildSoftwareApplicationJsonLd("/pricing")),
+      serializeJsonLd(
+        buildTechArticleJsonLd({
+          headline: DOCS_PAGE_META.headline,
+          description: DOCS_PAGE_META.description,
+          path: DOCS_PAGE_META.path,
+          imagePath: DOCS_PAGE_META.ogImagePath,
+          breadcrumbs: [
+            { name: "Home", path: "/" },
+            { name: "Docs", path: "/docs" },
+          ],
+          faqs: DOCS_FAQS,
+        })
+      ),
       serializeJsonLd(
         buildCollectionPageJsonLd({
           name: COMPARE_HUB_META.title,
@@ -1397,5 +1980,21 @@ describe("public isolation, link hygiene, and content compliance", () => {
       expect(FORBIDDEN_CLIENTS_RE.test(payload)).toBe(false);
       expect(FORBIDDEN_COMPETITORS_RE.test(payload)).toBe(false);
     }
+
+    // Explicit zero-personal-name scan across /docs, playground, JSON-LD, and llms.txt
+    const docsAndLlmsFiles = [
+      "app/docs/page.tsx",
+      "app/docs/opengraph-image.tsx",
+      "app/docs/twitter-image.tsx",
+      "lib/docs-content.ts",
+      "lib/mail-config-playground.ts",
+      "components/marketing/mail-config-playground.tsx",
+      "public/llms.txt",
+    ];
+    for (const rel of docsAndLlmsFiles) {
+      const src = readFileSync(join(WEB_ROOT, rel), "utf8");
+      expect(src).not.toMatch(/michael/i);
+    }
+    expect(serializedSchemas[2]).not.toMatch(/michael/i);
   });
 });

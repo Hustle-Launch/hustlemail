@@ -29,6 +29,7 @@ export const DEFAULT_OG_IMAGE: OgImageDescriptor = {
 
 export type StaticOgRouteSegment =
   | "pricing"
+  | "docs"
   | "compare"
   | "use-cases"
   | "demo"

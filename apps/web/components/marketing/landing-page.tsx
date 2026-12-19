@@ -554,34 +554,40 @@ export default function LandingPage() {
                 HustleMail
               </span>
             </a>
-            <div className="hidden md:flex items-center gap-6">
+            <div className="hidden md:flex items-center md:gap-3 lg:gap-6">
               <a
                 href="#how-it-works"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="hidden lg:inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
               >
                 How It Works
               </a>
               <a
+                href="/docs"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                Docs
+              </a>
+              <a
                 href="/pricing"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
               >
                 Pricing
               </a>
               <a
                 href="/compare"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
               >
                 Compare
               </a>
               <a
                 href="/use-cases"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
               >
                 Use Cases
               </a>
               <a
                 href="/demo"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
               >
                 Demo
               </a>
@@ -604,26 +610,32 @@ export default function LandingPage() {
 
           <div className="md:hidden border-t border-white/10 flex flex-wrap items-center justify-between gap-1 py-1">
             <a
+              href="/docs"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+            >
+              Docs
+            </a>
+            <a
               href="/pricing"
-              className="inline-flex items-center justify-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
             >
               Pricing
             </a>
             <a
               href="/compare"
-              className="inline-flex items-center justify-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
             >
               Compare
             </a>
             <a
               href="/use-cases"
-              className="inline-flex items-center justify-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
             >
               Use Cases
             </a>
             <a
               href="/demo"
-              className="inline-flex items-center justify-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
             >
               Demo
             </a>
@@ -636,7 +648,7 @@ export default function LandingPage() {
       <section
         ref={heroRef}
         onMouseMove={handleHeroMouseMove}
-        className="relative overflow-hidden min-h-dvh flex items-center pt-32 pb-8 md:pt-24 lg:pb-12"
+        className="relative overflow-hidden min-h-dvh flex items-center pt-36 pb-8 md:pt-24 lg:pb-12"
       >
         <motion.div
           aria-hidden="true"
@@ -1151,6 +1163,12 @@ export const mail = {
               founders.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+              <a
+                href="/docs"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+              >
+                Docs
+              </a>
               <a
                 href="/pricing"
                 className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"

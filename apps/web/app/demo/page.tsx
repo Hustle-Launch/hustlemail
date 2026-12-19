@@ -227,6 +227,18 @@ export default function DemoPage() {
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
                 <a
+                  href="/docs#playground"
+                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
+                >
+                  Config Playground
+                </a>
+                <a
+                  href="/docs"
+                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
+                >
+                  Docs
+                </a>
+                <a
                   href="/compare"
                   className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
                 >
@@ -244,6 +256,21 @@ export default function DemoPage() {
         </div>
 
         <DomainReadinessChecklist id="dns-checklist" headingLevel="h2" />
+
+        <div className="mt-6 rounded-xl border border-white/10 bg-white/[0.02] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+            Want to test custom boxes, route fan-out, spam thresholds, and
+            attachment storage live against{" "}
+            <code className="font-mono text-zinc-100">@hustlemail/config</code>?
+          </p>
+          <a
+            href="/docs#playground"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-accent-400/40 bg-accent-500/15 hover:bg-accent-500/25 text-xs sm:text-sm font-semibold text-accent-200 transition-colors shrink-0 self-start sm:self-auto"
+          >
+            Open mail.config.ts Playground
+            <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          </a>
+        </div>
       </main>
 
       <PublicFooter maxWidthClass="max-w-6xl" />

@@ -12,6 +12,7 @@ import { SITE_URL } from "@/lib/seo";
 const PUBLIC_SITEMAP_ROUTES = [
   { path: "/", changeFrequency: "weekly" as const, priority: 1 },
   { path: "/pricing", changeFrequency: "weekly" as const, priority: 0.9 },
+  { path: "/docs", changeFrequency: "weekly" as const, priority: 0.9 },
   { path: "/compare", changeFrequency: "weekly" as const, priority: 0.85 },
   ...COMPARE_SLUGS.map((slug) => ({
     path: `/compare/${slug}`,

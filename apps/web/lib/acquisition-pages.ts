@@ -370,10 +370,10 @@ export default defineMailConfig({
         href: "/use-cases/developer-email-infrastructure-as-code",
       },
       {
-        title: "Explore the Public Live Demo",
+        title: "mail.config.ts Docs & Interactive Playground",
         description:
-          "Inspect a read-only founder inbox with seeded threads, spam examples, and DNS records—no login required.",
-        href: "/demo",
+          "Read the full @hustlemail/config Zod schema reference and test live route resolution on example.com.",
+        href: "/docs#playground",
       },
       {
         title: "BYO Keys vs Managed Pro",
@@ -1010,10 +1010,10 @@ config_sha256=<sha256-of-mail.config.ts>`,
         href: "/compare/byo-keys-vs-managed-pro",
       },
       {
-        title: "View Pricing & Estimator",
+        title: "mail.config.ts Reference & Playground",
         description:
-          "Compare Free Forever, Pro, Managed, and Self-Hosted side by side.",
-        href: "/pricing",
+          "Browse every MailConfigSchema field, helper API, DNS record, and live client-side validator.",
+        href: "/docs",
       },
     ],
   },

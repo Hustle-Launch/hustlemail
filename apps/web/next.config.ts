@@ -9,6 +9,7 @@ const OG_IMAGE_CACHE_CONTROL =
 
 const STATIC_OG_SEGMENTS = [
   "pricing",
+  "docs",
   "demo",
   "compare",
   "use-cases",
@@ -66,7 +67,7 @@ const nextConfig: NextConfig = {
           },
         ],
       },
-      // Strictly apply public Cache-Control ONLY to the 32 concrete allowlisted OG/Twitter PNG
+      // Strictly apply public Cache-Control ONLY to the 34 concrete allowlisted OG/Twitter PNG
       // paths so unknown-slug 404 responses never inherit CDN caching.
       ...CONCRETE_OG_IMAGE_PATHS.map((source) => ({
         source,

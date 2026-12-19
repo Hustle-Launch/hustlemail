@@ -23,6 +23,7 @@
 
 - [Home](https://mail.hustlelaunch.com): Overview of HustleMail's config-as-code email platform, interactive cost estimator, and architecture.
 - [Pricing & Cost Estimator](https://mail.hustlelaunch.com/pricing): Canonical Free Forever ($0 BYO), Pro ($8/mo), Managed ($80/domain/mo), and Self-Hosted (Free MIT OSS) plans plus the interactive Unlimited-Mailbox Estimator.
+- [Docs & mail.config.ts Playground](https://mail.hustlelaunch.com/docs): Complete `@hustlemail/config` Zod schema reference, pure-client `example.com` interactive `mail.config.ts` playground and validator, CLI validation (`bun run config:validate`), DNS and 255-char DKIM setup, persistent port-25 SMTP architecture, and tier quickstart.
 - [Live Demo & DNS Pre-Flight Checklist](https://mail.hustlelaunch.com/demo): Public read-only founder inbox preview, DNS record reference, and pure-client Custom Domain & DNS Readiness Pre-Flight Checklist (`example.com`).
 
 ## Comparison Guides
@@ -47,6 +48,6 @@
 
 - [Privacy Policy](https://mail.hustlelaunch.com/privacy): How HustleMail handles account, billing, domain configuration, and email data.
 - [Terms of Service](https://mail.hustlelaunch.com/terms): Terms governing HustleMail accounts, Pro subscriptions, and acceptable email use.
-- [XML Sitemap](https://mail.hustlelaunch.com/sitemap.xml): Canonical list of all 17 public HTML URLs.
+- [XML Sitemap](https://mail.hustlelaunch.com/sitemap.xml): Canonical list of all 18 public HTML URLs.
 - [GitHub Repository (MIT)](https://github.com/Hustle-Launch/hustlemail): Full open-source codebase for HustleMail.
 - Contact: `support@hustlelaunch.com`

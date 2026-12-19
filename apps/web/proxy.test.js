@@ -9,6 +9,8 @@ import { COMPARE_SLUGS, USE_CASE_SLUGS } from "./lib/acquisition-slugs";
 const STATIC_OG_IMAGE_ROUTES = [
   "/pricing/opengraph-image",
   "/pricing/twitter-image",
+  "/docs/opengraph-image",
+  "/docs/twitter-image",
   "/compare/opengraph-image",
   "/compare/twitter-image",
   "/use-cases/opengraph-image",
@@ -36,12 +38,13 @@ function isDisallowedByRobots(pathname, disallowRules) {
 }
 
 describe("public indexing and private authentication", () => {
-  test("public documents, acquisition routes, llms.txt, and all 32 static OG/Twitter routes never enter the Clerk handshake", () => {
-    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(32);
+  test("public documents, docs, acquisition routes, llms.txt, and all 34 static OG/Twitter routes never enter the Clerk handshake", () => {
+    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(34);
 
     const publicPaths = [
       "/",
       "/pricing",
+      "/docs",
       "/compare",
       ...COMPARE_SLUGS.map((slug) => `/compare/${slug}`),
       "/use-cases",
@@ -114,10 +117,11 @@ describe("public indexing and private authentication", () => {
     }
   });
 
-  test("the sitemap advertises the exact 17 crawlable public HTML pages", () => {
+  test("the sitemap advertises the exact 18 crawlable public HTML pages", () => {
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://mail.hustlelaunch.com",
       "https://mail.hustlelaunch.com/pricing",
+      "https://mail.hustlelaunch.com/docs",
       "https://mail.hustlelaunch.com/compare",
       "https://mail.hustlelaunch.com/compare/flat-rate-vs-per-seat-email",
       "https://mail.hustlelaunch.com/compare/config-as-code-vs-admin-console-email",
