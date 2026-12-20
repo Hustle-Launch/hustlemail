@@ -117,10 +117,59 @@ import {
   DOCS_PAGE_META,
   DOCS_SCHEMA_FIELDS,
 } from "./lib/docs-content";
+import {
+  ALL_PROVIDER_ADVISORIES,
+  DEFAULT_DNS_FORMATTER_SELECTION,
+  DNS_DKIM_FORMATS,
+  DNS_DMARC_PHASES,
+  DNS_DOCS_ANCHOR_LINKS,
+  DNS_DOCS_BOTTOM_PRIMARY_CTAS,
+  DNS_DOCS_BOTTOM_SECONDARY_LINKS,
+  DNS_DOCS_FAQS,
+  DNS_DOCS_HERO_CTAS,
+  DNS_DOCS_OG_ALT,
+  DNS_DOCS_OG_CARD,
+  DNS_DOCS_PAGE_META,
+  DNS_DOMAIN_PRESETS,
+  DNS_FALLBACK_SENDER_EMAIL,
+  DNS_FORMATTER_CTAS,
+  DNS_ILLUSTRATIVE_DKIM_VALUE,
+  DNS_MAX_SCHEDULED_DNS_RETRIES,
+  DNS_MAX_SCHEDULED_RESEND_RETRIES,
+  DNS_MIGRATION_INTRO,
+  DNS_MIGRATION_STEPS,
+  DNS_PROVIDER_IDS,
+  DNS_PROVIDER_PLAYBOOKS,
+  DNS_TROUBLESHOOTING_MATRIX,
+  buildBindZoneSnippet,
+  buildDmarcValue,
+  buildDnsRecordsForSelection,
+  formatFullDnsHost as formatPlaybookFullDnsHost,
+  formatQuotedDnsTxtValue,
+  getDnsProviderOption,
+  getProviderAdvisory,
+  getUtf8OctetLength,
+  normalizeDnsDkimFormat,
+  normalizeDnsDmarcPhase,
+  normalizeDnsDomainPreset,
+  normalizeDnsProvider,
+  parseQuotedDnsTxtValue,
+  splitDnsTxtOctets,
+  stripDnsControlChars,
+} from "./lib/dns-playbook";
+import {
+  DEFAULT_FALLBACK_SENDER_EMAIL,
+  MAX_SCHEDULED_DNS_RETRIES,
+  MAX_SCHEDULED_RESEND_RETRIES,
+  formatFullDnsHost,
+  formatZoneFileTxtValue,
+  splitDnsTxtChunks,
+} from "./lib/domains";
 import nextConfig from "./next.config";
 import robots from "./app/robots";
 import * as pricingPageRoute from "./app/pricing/page";
 import * as docsPageRoute from "./app/docs/page";
+import * as docsDnsPageRoute from "./app/docs/dns/page";
 import * as compareHubRoute from "./app/compare/page";
 import * as compareDetailRoute from "./app/compare/[slug]/page";
 import * as useCasesHubRoute from "./app/use-cases/page";
@@ -132,6 +181,8 @@ import * as pricingOgRoute from "./app/pricing/opengraph-image";
 import * as pricingTwitterRoute from "./app/pricing/twitter-image";
 import * as docsOgRoute from "./app/docs/opengraph-image";
 import * as docsTwitterRoute from "./app/docs/twitter-image";
+import * as docsDnsOgRoute from "./app/docs/dns/opengraph-image";
+import * as docsDnsTwitterRoute from "./app/docs/dns/twitter-image";
 import * as compareOgRoute from "./app/compare/opengraph-image";
 import * as compareTwitterRoute from "./app/compare/twitter-image";
 import * as compareDetailOgRoute from "./app/compare/[slug]/opengraph-image";
@@ -532,10 +583,11 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(normalizeCanonicalPath("/use-cases///")).toBe("/use-cases");
   });
 
-  test("all 18 sitemap URLs match normalized canonical paths cleanly", () => {
+  test("all 19 sitemap URLs match normalized canonical paths cleanly", () => {
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toHaveLength(18);
+    expect(urls).toHaveLength(19);
     expect(urls).toContain(`${SITE_URL}/docs`);
+    expect(urls).toContain(`${SITE_URL}/docs/dns`);
     for (const url of urls) {
       const parsed = new URL(url);
       expect(parsed.origin).toBe(SITE_URL);
@@ -545,15 +597,32 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 17 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+  test("all 18 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
     expect(docsPageRoute.dynamic).toBe("force-static");
     expect(docsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(DOCS_OG_ALT);
     expect(docsOgRoute.alt).toBe(DOCS_OG_ALT);
     expect(docsTwitterRoute.alt).toBe(DOCS_OG_ALT);
 
+    expect(docsDnsPageRoute.dynamic).toBe("force-static");
+    expect(docsDnsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(
+      DNS_DOCS_OG_ALT
+    );
+    expect(docsDnsOgRoute.alt).toBe(DNS_DOCS_OG_ALT);
+    expect(docsDnsTwitterRoute.alt).toBe(DNS_DOCS_OG_ALT);
+
+    // SERP & OG title/description character budgets for /docs/dns
+    expect(DNS_DOCS_PAGE_META.title.length).toBeLessThanOrEqual(47);
+    expect(`${DNS_DOCS_PAGE_META.title} | HustleMail`.length).toBeLessThanOrEqual(60);
+    expect(DNS_DOCS_PAGE_META.description.length).toBeGreaterThanOrEqual(120);
+    expect(DNS_DOCS_PAGE_META.description.length).toBeLessThanOrEqual(160);
+    expect(DNS_DOCS_PAGE_META.headline.length).toBeLessThanOrEqual(110);
+    expect(DNS_DOCS_OG_CARD.title.length).toBeLessThanOrEqual(48);
+    expect(DNS_DOCS_OG_CARD.badges.length).toBeLessThanOrEqual(3);
+
     const staticPages = [
       ["/pricing", pricingPageRoute.metadata],
       ["/docs", docsPageRoute.metadata],
+      ["/docs/dns", docsDnsPageRoute.metadata],
       ["/compare", compareHubRoute.metadata],
       ["/use-cases", useCasesHubRoute.metadata],
       ["/demo", demoPageRoute.metadata],
@@ -609,8 +678,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       seenTwitterUrls.add(meta.twitter.images[0].url);
     }
 
-    expect(seenOgUrls.size).toBe(17);
-    expect(seenTwitterUrls.size).toBe(17);
+    expect(seenOgUrls.size).toBe(18);
+    expect(seenTwitterUrls.size).toBe(18);
 
     for (const badSlug of ["unknown-slug", "__proto__", "constructor"]) {
       await expectNotFoundThrow(() =>
@@ -626,12 +695,14 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 18 force-static OG/Twitter PNG route modules (34 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
+  test("all 20 force-static OG/Twitter PNG route modules (36 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
     const staticOgRoutes = [
       ["app/pricing/opengraph-image.tsx", pricingOgRoute],
       ["app/pricing/twitter-image.tsx", pricingTwitterRoute],
       ["app/docs/opengraph-image.tsx", docsOgRoute],
       ["app/docs/twitter-image.tsx", docsTwitterRoute],
+      ["app/docs/dns/opengraph-image.tsx", docsDnsOgRoute],
+      ["app/docs/dns/twitter-image.tsx", docsDnsTwitterRoute],
       ["app/compare/opengraph-image.tsx", compareOgRoute],
       ["app/compare/twitter-image.tsx", compareTwitterRoute],
       ["app/use-cases/opengraph-image.tsx", useCasesOgRoute],
@@ -716,7 +787,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       }
     }
 
-    expect(concreteRenders).toBe(34);
+    expect(concreteRenders).toBe(36);
 
     const cardSrc = stripComments(
       readFileSync(join(WEB_ROOT, "lib/og-card.tsx"), "utf8")
@@ -726,9 +797,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(cardSrc).not.toMatch(/https?:\/\/fonts\./i);
   });
 
-  test("next.config.ts headers() configures /llms.txt and all 34 allowlisted OG/Twitter PNG routes (39 total rules) without caching unknown-slug 404s", async () => {
+  test("next.config.ts headers() configures /llms.txt and all 36 allowlisted OG/Twitter PNG routes (41 total rules) without caching unknown-slug 404s", async () => {
     const headerRules = await nextConfig.headers();
-    expect(headerRules).toHaveLength(39);
+    expect(headerRules).toHaveLength(41);
     const bySource = new Map(headerRules.map((rule) => [rule.source, rule.headers]));
 
     const llmsHeaders = new Map(
@@ -746,6 +817,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       "/pricing/twitter-image",
       "/docs/opengraph-image",
       "/docs/twitter-image",
+      "/docs/dns/opengraph-image",
+      "/docs/dns/twitter-image",
       "/demo/opengraph-image",
       "/demo/twitter-image",
       "/compare/opengraph-image",
@@ -765,7 +838,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
         `/use-cases/${slug}/twitter-image`,
       ]),
     ];
-    expect(expectedConcreteOgPaths).toHaveLength(34);
+    expect(expectedConcreteOgPaths).toHaveLength(36);
 
     for (const path of expectedConcreteOgPaths) {
       const hMap = new Map(
@@ -1105,6 +1178,383 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
         })
       ).toThrow();
     }
+  });
+
+  test("TechArticle JSON-LD on /docs/dns links WebPage + TechArticle + 3-level BreadcrumbList + FAQPage with XSS-safe serialization", () => {
+    const rawGraph = buildTechArticleJsonLd({
+      headline: DNS_DOCS_PAGE_META.headline,
+      description: DNS_DOCS_PAGE_META.description,
+      path: DNS_DOCS_PAGE_META.path,
+      imagePath: DNS_DOCS_PAGE_META.ogImagePath,
+      breadcrumbs: [
+        { name: "Home", path: "/" },
+        { name: "Docs", path: "/docs" },
+        { name: "DNS & Migration", path: "/docs/dns" },
+      ],
+      faqs: DNS_DOCS_FAQS,
+      proficiencyLevel: "Beginner",
+      dependencies:
+        "DNS (Cloudflare, AWS Route 53, Namecheap, Vercel DNS), RFC 1035 255-octet DKIM TXT, SPF, DMARC, Persistent Port-25 TCP SMTP, Resend",
+    });
+    const serialized = serializeJsonLd(rawGraph);
+    expect(serialized).not.toMatch(/[<>&\u2028\u2029]/);
+
+    const parsed = JSON.parse(serialized);
+    expect(parsed["@graph"]).toHaveLength(4);
+    const [webPage, article, breadcrumb, faqNode] = parsed["@graph"];
+
+    expect(webPage["@type"]).toBe("WebPage");
+    expect(webPage["@id"]).toBe(`${SITE_URL}/docs/dns#webpage`);
+    expect(webPage.breadcrumb["@id"]).toBe(`${SITE_URL}/docs/dns#breadcrumb`);
+    expect(webPage.mainEntity["@id"]).toBe(`${SITE_URL}/docs/dns#article`);
+
+    expect(article["@type"]).toBe("TechArticle");
+    expect(article["@id"]).toBe(`${SITE_URL}/docs/dns#article`);
+    expect(article.mainEntityOfPage["@id"]).toBe(`${SITE_URL}/docs/dns#webpage`);
+    expect(article.headline.length).toBeLessThanOrEqual(110);
+    expect(article.image).toBe(`${SITE_URL}/docs/dns/opengraph-image`);
+    expect(article.proficiencyLevel).toBe("Beginner");
+    expect(article.author).toEqual({
+      "@type": "Organization",
+      name: "HustleMail",
+      url: SITE_URL,
+    });
+    expect(article.publisher).toEqual({
+      "@type": "Organization",
+      name: "HustleMail",
+      url: SITE_URL,
+    });
+
+    expect(breadcrumb.itemListElement.map((b) => b.position)).toEqual([1, 2, 3]);
+    expect(breadcrumb.itemListElement.map((b) => b.item)).toEqual([
+      SITE_URL,
+      `${SITE_URL}/docs`,
+      `${SITE_URL}/docs/dns`,
+    ]);
+
+    expect(
+      faqNode.mainEntity.map((q) => ({
+        question: q.name,
+        answer: q.acceptedAnswer.text,
+      }))
+    ).toEqual([...DNS_DOCS_FAQS]);
+  });
+});
+
+describe("pure-client DnsRecordFormatter & /docs/dns playbook (RFC 1035, parity & zero-PII)", () => {
+  test("mirrors domains.ts and convex/lib/dkim_shared.ts constants with strict 1:1 parity", () => {
+    expect(DNS_FALLBACK_SENDER_EMAIL).toBe(DEFAULT_FALLBACK_SENDER_EMAIL);
+    expect(DNS_MAX_SCHEDULED_DNS_RETRIES).toBe(MAX_SCHEDULED_DNS_RETRIES);
+    expect(DNS_MAX_SCHEDULED_RESEND_RETRIES).toBe(MAX_SCHEDULED_RESEND_RETRIES);
+    const convexDkimSrc = readFileSync(
+      resolve(WEB_ROOT, "../../convex/lib/dkim_shared.ts"),
+      "utf8"
+    );
+    expect(convexDkimSrc).toContain(
+      `export const MAX_SCHEDULED_DNS_RETRIES = ${DNS_MAX_SCHEDULED_DNS_RETRIES};`
+    );
+    expect(convexDkimSrc).toContain(
+      `export const MAX_SCHEDULED_RESEND_RETRIES = ${DNS_MAX_SCHEDULED_RESEND_RETRIES};`
+    );
+    expect(DNS_PROVIDER_PLAYBOOKS).toHaveLength(4);
+    expect(DNS_MIGRATION_STEPS).toHaveLength(6);
+    expect(DNS_TROUBLESHOOTING_MATRIX).toHaveLength(6);
+    expect(DNS_DOCS_FAQS).toHaveLength(5);
+  });
+
+  test("enforces closed 2-label RFC-2606 domain allowlist and prototype-safe normalization across all 4 axes", () => {
+    expect(DNS_DOMAIN_PRESETS).toEqual([
+      "example.com",
+      "acme-studio.example",
+      "example.org",
+    ]);
+    expect(Object.isFrozen(DNS_DOMAIN_PRESETS)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_DNS_FORMATTER_SELECTION)).toBe(true);
+
+    const untrusted = [
+      "__proto__",
+      "constructor",
+      "toString",
+      "hasOwnProperty",
+      "mycompany.com",
+      "ops.example.org",
+      "evil.example.com",
+      "",
+      null,
+      undefined,
+      123,
+    ];
+    for (const bad of untrusted) {
+      expect(normalizeDnsDomainPreset(bad)).toBe("example.com");
+      expect(normalizeDnsProvider(bad)).toBe("cloudflare");
+      expect(getDnsProviderOption(bad)).toBeUndefined();
+      expect(normalizeDnsDkimFormat(bad)).toBe("split-255");
+      expect(normalizeDnsDmarcPhase(bad)).toBe("none");
+      expect(getProviderAdvisory(bad, bad)).toBeDefined();
+    }
+  });
+
+  test("RFC 1035 §3.3.14 255-octet DKIM splitter preserves <=255 UTF-8 octets, lossless round-trip, control-char safety, and domains.ts parity", () => {
+    // Exact 410-octet synthetic placeholder matching 2048-bit RSA SPKI base64 length (255 + 155)
+    expect(DNS_ILLUSTRATIVE_DKIM_VALUE.length).toBe(410);
+    expect(getUtf8OctetLength(DNS_ILLUSTRATIVE_DKIM_VALUE)).toBe(410);
+    expect(DNS_ILLUSTRATIVE_DKIM_VALUE).not.toMatch(/-----BEGIN/i);
+    expect(DNS_ILLUSTRATIVE_DKIM_VALUE).not.toMatch(
+      /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*/
+    );
+
+    const dkimChunks = splitDnsTxtOctets(DNS_ILLUSTRATIVE_DKIM_VALUE, 255);
+    expect(dkimChunks).toHaveLength(2);
+    expect(dkimChunks.map((c) => getUtf8OctetLength(c))).toEqual([255, 155]);
+    expect(dkimChunks.join("")).toBe(DNS_ILLUSTRATIVE_DKIM_VALUE);
+
+    // 1:1 parity with apps/web/lib/domains.ts on ASCII values
+    expect(dkimChunks).toEqual(
+      splitDnsTxtChunks(DNS_ILLUSTRATIVE_DKIM_VALUE, 255)
+    );
+    const quotedDkim = formatQuotedDnsTxtValue(DNS_ILLUSTRATIVE_DKIM_VALUE, 255);
+    expect(quotedDkim).toBe(
+      formatZoneFileTxtValue(DNS_ILLUSTRATIVE_DKIM_VALUE, 255)
+    );
+    expect(parseQuotedDnsTxtValue(quotedDkim)).toBe(DNS_ILLUSTRATIVE_DKIM_VALUE);
+
+    // Multi-byte UTF-8 safety: never exceeds 255 octets and never splits surrogate pairs
+    const multiByte = `${"é".repeat(120)}${"🚀".repeat(40)}${"漢".repeat(60)}`;
+    const mbChunks = splitDnsTxtOctets(multiByte, 255);
+    expect(mbChunks.length).toBeGreaterThanOrEqual(2);
+    for (const chunk of mbChunks) {
+      expect(getUtf8OctetLength(chunk)).toBeLessThanOrEqual(255);
+      expect(chunk).toBe(chunk.toWellFormed ? chunk.toWellFormed() : chunk);
+    }
+    expect(mbChunks.join("")).toBe(multiByte);
+    expect(parseQuotedDnsTxtValue(formatQuotedDnsTxtValue(multiByte, 255))).toBe(
+      multiByte
+    );
+
+    // Escaped quotes/backslashes + control-char stripping
+    const withEscapesAndCtrl = 'v=TXT1; note="hello\\world"\r\nINJECTED\u0000';
+    const quotedEscaped = formatQuotedDnsTxtValue(withEscapesAndCtrl, 255);
+    expect(quotedEscaped).not.toMatch(/[\r\n\u0000]/);
+    expect(parseQuotedDnsTxtValue(quotedEscaped)).toBe(
+      stripDnsControlChars(withEscapesAndCtrl)
+    );
+
+    // Guards against infinite loop when single code point exceeds maxOctets
+    expect(() => splitDnsTxtOctets("🚀", 3)).toThrow(RangeError);
+    expect(splitDnsTxtOctets("", 255)).toEqual([]);
+
+    // formatFullDnsHost parity against apps/web/lib/domains.ts
+    for (const [host, dom] of [
+      ["@", "example.com"],
+      ["", "example.com"],
+      ["mail", "example.com"],
+      ["hustlemail._domainkey", "acme-studio.example"],
+      ["mail.example.org.", "example.org"],
+    ]) {
+      expect(formatPlaybookFullDnsHost(host, dom)).toBe(
+        formatFullDnsHost(host, dom)
+      );
+    }
+  });
+
+  test("covers all 72 formatter states (4 providers × 3 domains × 2 DKIM × 3 DMARC) with 10-line BIND zone trailing dots and <=145-char advisories", () => {
+    expect(ALL_PROVIDER_ADVISORIES).toHaveLength(8);
+    for (const adv of ALL_PROVIDER_ADVISORIES) {
+      expect(adv.message.length).toBeLessThanOrEqual(145);
+    }
+
+    const bindLineCounts = new Set();
+    let totalStates = 0;
+
+    for (const provider of DNS_PROVIDER_IDS) {
+      for (const domain of DNS_DOMAIN_PRESETS) {
+        for (const dkimFormat of DNS_DKIM_FORMATS) {
+          for (const dmarcPhase of DNS_DMARC_PHASES) {
+            totalStates += 1;
+            const records = buildDnsRecordsForSelection({
+              provider,
+              domain,
+              dkimFormat,
+              dmarcPhase,
+            });
+            expect(records).toHaveLength(6);
+            expect(records.map((r) => r.id)).toEqual([
+              "mx",
+              "a",
+              "spf",
+              "dkim",
+              "dmarc",
+              "cname",
+            ]);
+
+            const byId = new Map(records.map((r) => [r.id, r]));
+            const mx = byId.get("mx");
+            const aRec = byId.get("a");
+            const spf = byId.get("spf");
+            const dkim = byId.get("dkim");
+            const dmarc = byId.get("dmarc");
+            const cname = byId.get("cname");
+
+            expect(aRec.value).toBe("203.0.113.10");
+            expect(cname.value).toBe("mail.hustlelaunch.com");
+            expect(dmarc.value).toContain(buildDmarcValue(domain, dmarcPhase));
+
+            if (provider === "route53") {
+              expect(mx.host).toBe(domain);
+              expect(mx.value).toBe(`10 mail.${domain}`);
+              expect(dkim.host).toBe(`hustlemail._domainkey.${domain}`);
+              expect(spf.value.startsWith('"') && spf.value.endsWith('"')).toBe(
+                true
+              );
+              expect(
+                dmarc.value.startsWith('"') && dmarc.value.endsWith('"')
+              ).toBe(true);
+              expect(dkim.value).not.toContain("(");
+              expect(dkim.value).not.toContain(")");
+            } else {
+              expect(mx.host).toBe("@");
+              expect(mx.value).toBe(`mail.${domain}`);
+              expect(dkim.host).toBe("hustlemail._domainkey");
+              expect(spf.value).toBe("v=spf1 include:_spf.resend.com ~all");
+              expect(dmarc.value).toBe(buildDmarcValue(domain, dmarcPhase));
+            }
+
+            if (dkimFormat === "split-255") {
+              expect(dkim.value).toContain('" "');
+              expect(parseQuotedDnsTxtValue(dkim.value)).toBe(
+                DNS_ILLUSTRATIVE_DKIM_VALUE
+              );
+            } else {
+              expect(dkim.value).not.toContain('" "');
+            }
+
+            const zone = buildBindZoneSnippet({
+              provider,
+              domain,
+              dkimFormat,
+              dmarcPhase,
+            });
+            const lines = zone.split("\n");
+            bindLineCounts.add(lines.length);
+            expect(zone).toContain(`$ORIGIN ${domain}.`);
+            expect(zone).toContain(`10 mail.${domain}.`);
+            expect(zone).toContain("mail.hustlelaunch.com.");
+            expect(zone).toContain(
+              `"v=DMARC1; p=${dmarcPhase}; rua=mailto:dmarc@${domain}"`
+            );
+            // BIND master files ALWAYS enforce RFC 1035 §3.3.14 <=255-octet chunks
+            const bindDkimLine = lines.find((l) =>
+              l.startsWith("hustlemail._domainkey")
+            );
+            expect(bindDkimLine).toBeDefined();
+            const bindDkimRdata = bindDkimLine
+              .replace(/^hustlemail\._domainkey\s+IN\s+TXT\s+/, "")
+              .trim();
+            expect(bindDkimRdata).toContain('" "');
+            const bindChunks = [...bindDkimRdata.matchAll(/"([^"]*)"/g)].map(
+              (m) => m[1]
+            );
+            expect(bindChunks.length).toBeGreaterThanOrEqual(2);
+            for (const c of bindChunks) {
+              expect(getUtf8OctetLength(c)).toBeLessThanOrEqual(255);
+            }
+            expect(parseQuotedDnsTxtValue(bindDkimRdata)).toBe(
+              DNS_ILLUSTRATIVE_DKIM_VALUE
+            );
+          }
+        }
+      }
+    }
+
+    expect(totalStates).toBe(72);
+    expect(Array.from(bindLineCounts)).toEqual([10]);
+  });
+
+  test("/docs/dns modules enforce zero network, zero storage, zero URL/hash reads, zero free-text PII, zero @/lib/domains imports, and clean cross-links", () => {
+    const files = [
+      "lib/dns-playbook.ts",
+      "components/marketing/dns-record-formatter.tsx",
+      "app/docs/dns/page.tsx",
+    ];
+    for (const rel of files) {
+      const src = readFileSync(join(WEB_ROOT, rel), "utf8");
+      const codeOnly = src
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      expect(codeOnly).not.toMatch(/\bfetch\s*\(/);
+      expect(codeOnly).not.toMatch(/\bXMLHttpRequest\b/);
+      expect(codeOnly).not.toMatch(/\bWebSocket\b/);
+      expect(codeOnly).not.toMatch(/\bEventSource\b/);
+      expect(codeOnly).not.toMatch(/\bsendBeacon\b/);
+      expect(codeOnly).not.toMatch(/\blocalStorage\b/);
+      expect(codeOnly).not.toMatch(/\bsessionStorage\b/);
+      expect(codeOnly).not.toMatch(/\bindexedDB\b/);
+      expect(codeOnly).not.toMatch(/\bcaches\b/);
+      expect(codeOnly).not.toMatch(/\bdocument\.cookie\b/);
+      expect(codeOnly).not.toMatch(/\bdangerouslySetInnerHTML\b/);
+      expect(codeOnly).not.toMatch(/\bexecCommand\b/);
+      expect(codeOnly).not.toMatch(/\beval\s*\(/);
+      expect(codeOnly).not.toMatch(/\bnew\s+Function\b/);
+      expect(codeOnly).not.toMatch(/\bURLSearchParams\b/);
+      expect(codeOnly).not.toMatch(/\blocation\.search\b/);
+      expect(codeOnly).not.toMatch(/\blocation\.hash\b/);
+      expect(codeOnly).not.toMatch(/\buseSearchParams\b/);
+      expect(codeOnly).not.toMatch(/<textarea\b/i);
+      expect(codeOnly).not.toMatch(/<input\b/i);
+      expect(codeOnly).not.toMatch(/\bcontentEditable\b/i);
+      expect(codeOnly).not.toMatch(/from\s*["']next\/link["']/);
+      expect(codeOnly).not.toMatch(/from\s*["']next\/navigation["']/);
+      expect(codeOnly).not.toMatch(
+        /^\s*(?:import|export)\s+.*["']@hustlemail\/config["']/m
+      );
+      expect(codeOnly).not.toMatch(
+        /^\s*(?:import|export)\s+.*["']\.\.\/\.\.\/packages\//m
+      );
+      expect(codeOnly).not.toMatch(
+        /^\s*(?:import|export)\s+.*["']@\/lib\/domains["']/m
+      );
+    }
+
+    for (const cta of [
+      ...DNS_DOCS_HERO_CTAS,
+      ...DNS_DOCS_BOTTOM_PRIMARY_CTAS,
+      ...DNS_DOCS_BOTTOM_SECONDARY_LINKS,
+      ...DNS_FORMATTER_CTAS,
+    ]) {
+      expect(isSafeHref(cta.href)).toBe(true);
+      expect(cta.external).toBe(cta.href.startsWith("https://"));
+    }
+    for (const anchor of DNS_DOCS_ANCHOR_LINKS) {
+      expect(isSafeHref(anchor.href)).toBe(true);
+      expect(anchor.href.startsWith("#")).toBe(true);
+    }
+
+    // Cross-link presence checks across /docs, /demo, acquisition guides, PublicFooter & homepage footer
+    expect(readFileSync(join(WEB_ROOT, "app/docs/page.tsx"), "utf8")).toContain(
+      'href="/docs/dns#formatter"'
+    );
+    expect(
+      DOCS_BOTTOM_SECONDARY_LINKS.some((link) => link.href === "/docs/dns")
+    ).toBe(true);
+    const demoSrc = readFileSync(join(WEB_ROOT, "app/demo/page.tsx"), "utf8");
+    expect(demoSrc).toContain('href="/docs/dns"');
+    expect(demoSrc).toContain('href="/docs/dns#formatter"');
+    expect(
+      getUseCasePage("agency-multi-domain-email-ops")?.relatedLinks.some(
+        (link) => link.href === "/docs/dns"
+      )
+    ).toBe(true);
+    expect(
+      getComparePage("byo-keys-vs-managed-pro")?.relatedLinks.some(
+        (link) => link.href === "/docs/dns"
+      )
+    ).toBe(true);
+    expect(
+      readFileSync(join(WEB_ROOT, "components/marketing/public-shell.tsx"), "utf8")
+    ).toContain('href="/docs/dns"');
+    expect(
+      readFileSync(join(WEB_ROOT, "components/marketing/landing-page.tsx"), "utf8")
+    ).toContain('href="/docs/dns"');
   });
 });
 
@@ -1558,7 +2008,7 @@ describe("pure-client MailConfigPlayground (@hustlemail/config parity, zero-PII 
 });
 
 describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy", () => {
-  test("llms.txt covers all 18 canonical public URLs, /docs, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
+  test("llms.txt covers all 19 canonical public URLs, /docs, /docs/dns, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
     const llmsPath = join(WEB_ROOT, "public/llms.txt");
     expect(existsSync(llmsPath)).toBe(true);
     const content = readFileSync(llmsPath, "utf8");
@@ -1571,6 +2021,7 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
     for (const entry of sitemap()) {
       expect(content).toContain(`(${entry.url})`);
     }
+    expect(content).toContain(`(${SITE_URL}/docs/dns)`);
     expect(content).toContain(`(${SITE_URL}/sitemap.xml)`);
     expect(content).toContain(`(${GITHUB_REPO_URL})`);
 
@@ -1595,8 +2046,8 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       : [rules.disallow];
 
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
-    expect(urlMatches.length).toBeGreaterThanOrEqual(20);
-    expect(content).toContain("all 18 public HTML URLs");
+    expect(urlMatches.length).toBeGreaterThanOrEqual(21);
+    expect(content).toContain("all 19 public HTML URLs");
     for (const rawUrl of urlMatches) {
       expect(isSafeHref(rawUrl)).toBe(true);
       if (rawUrl.startsWith(SITE_URL)) {
@@ -1627,6 +2078,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
     "app/docs/page.tsx",
     "app/docs/opengraph-image.tsx",
     "app/docs/twitter-image.tsx",
+    "app/docs/dns/page.tsx",
+    "app/docs/dns/opengraph-image.tsx",
+    "app/docs/dns/twitter-image.tsx",
     "app/compare/page.tsx",
     "app/compare/[slug]/page.tsx",
     "app/compare/opengraph-image.tsx",
@@ -1697,7 +2151,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
       /^@\/components\/convex-provider$/,
       /^@\/lib\/billing-server$/,
       /^@\/lib\/convex-api$/,
+      /^@\/lib\/domains$/,
     ];
+    const FORBIDDEN_RESOLVED_FILES = new Set([join(WEB_ROOT, "lib/domains.ts")]);
 
     const visited = new Set();
     const queue = PUBLIC_ENTRYPOINTS.map((rel) => join(WEB_ROOT, rel));
@@ -1715,6 +2171,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
         }
         if (spec.startsWith("@/") || spec.startsWith(".")) {
           const resolved = resolveLocalModule(current, spec);
+          if (resolved) {
+            expect(FORBIDDEN_RESOLVED_FILES.has(resolved)).toBe(false);
+          }
           if (resolved && !visited.has(resolved)) {
             queue.push(resolved);
           }
@@ -1733,6 +2192,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/mailbox-estimator.tsx",
       "components/marketing/domain-readiness-checklist.tsx",
       "components/marketing/mail-config-playground.tsx",
+      "components/marketing/dns-record-formatter.tsx",
       "components/marketing/acquisition-article.tsx",
     ];
 
@@ -1774,6 +2234,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
     const tsxFiles = [
       "app/pricing/page.tsx",
       "app/docs/page.tsx",
+      "app/docs/dns/page.tsx",
       "app/demo/page.tsx",
       "app/compare/page.tsx",
       "app/use-cases/page.tsx",
@@ -1783,6 +2244,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/mailbox-estimator.tsx",
       "components/marketing/domain-readiness-checklist.tsx",
       "components/marketing/mail-config-playground.tsx",
+      "components/marketing/dns-record-formatter.tsx",
       "components/marketing/acquisition-article.tsx",
       "components/marketing/landing-page.tsx",
     ];
@@ -1865,6 +2327,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/mailbox-estimator.tsx",
       "components/marketing/domain-readiness-checklist.tsx",
       "components/marketing/mail-config-playground.tsx",
+      "components/marketing/dns-record-formatter.tsx",
       "components/marketing/acquisition-article.tsx",
       "app/pricing/page.tsx",
       "app/pricing/opengraph-image.tsx",
@@ -1872,6 +2335,8 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "app/docs/page.tsx",
       "app/docs/opengraph-image.tsx",
       "app/docs/twitter-image.tsx",
+      "app/docs/dns/opengraph-image.tsx",
+      "app/docs/dns/twitter-image.tsx",
       "app/compare/page.tsx",
       "app/compare/[slug]/page.tsx",
       "app/compare/opengraph-image.tsx",
@@ -1896,12 +2361,69 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "public/llms.txt",
     ];
 
+    const FORBIDDEN_NON_MIGRATION_COMPETITORS_RE =
+      /\b(?:migadu|zoho\s+mail|proton\s*mail)\b/i;
+    const ALLOWED_DOLLAR_LITERALS = new Set(["$0", "$8", "$80"]);
+    const FORBIDDEN_MIGRATION_PRICING_RE =
+      /\b(?:USD|price|pricing|cost|cheaper|per[- ]seat|per[- ]user|\/mo(?:nth)?|billing)\b|\$/i;
+
     for (const rel of filesToScan) {
       const src = readFileSync(join(WEB_ROOT, rel), "utf8");
       expect(FORBIDDEN_REVENUE_RE.test(src)).toBe(false);
       expect(FORBIDDEN_CLIENTS_RE.test(src)).toBe(false);
       expect(FORBIDDEN_COMPETITORS_RE.test(src)).toBe(false);
     }
+
+    // Scoped /docs/dns migration compliance: zero revenue leaks, excluded clients,
+    // personal names, non-migration competitors, or competitor pricing claims.
+    for (const rel of ["lib/dns-playbook.ts", "app/docs/dns/page.tsx"]) {
+      const src = readFileSync(join(WEB_ROOT, rel), "utf8");
+      expect(FORBIDDEN_REVENUE_RE.test(src)).toBe(false);
+      expect(FORBIDDEN_CLIENTS_RE.test(src)).toBe(false);
+      expect(FORBIDDEN_NON_MIGRATION_COMPETITORS_RE.test(src)).toBe(false);
+      expect(src).not.toMatch(/michael/i);
+      const dollarMatches = src.match(/(?<!\\)\$\d[\d,.]*/g) ?? [];
+      for (const literal of dollarMatches) {
+        expect(ALLOWED_DOLLAR_LITERALS.has(literal)).toBe(true);
+      }
+    }
+
+    // Non-migration /docs/dns metadata, OG card, and FAQs stay 100% provider-neutral
+    for (const payload of [
+      JSON.stringify(DNS_DOCS_OG_CARD),
+      DNS_DOCS_OG_ALT,
+      JSON.stringify(DNS_DOCS_PAGE_META),
+      JSON.stringify(docsDnsPageRoute.metadata),
+      JSON.stringify(DNS_DOCS_FAQS),
+    ]) {
+      expect(FORBIDDEN_REVENUE_RE.test(payload)).toBe(false);
+      expect(FORBIDDEN_CLIENTS_RE.test(payload)).toBe(false);
+      expect(FORBIDDEN_COMPETITORS_RE.test(payload)).toBe(false);
+      expect(payload).not.toMatch(/michael/i);
+    }
+
+    // Zero pricing/cost/seat claims inside migration runbook intro & steps
+    expect(FORBIDDEN_MIGRATION_PRICING_RE.test(DNS_MIGRATION_INTRO)).toBe(false);
+    for (const step of DNS_MIGRATION_STEPS) {
+      expect(FORBIDDEN_MIGRATION_PRICING_RE.test(JSON.stringify(step))).toBe(
+        false
+      );
+    }
+
+    const docsDnsJsonLd = serializeJsonLd(
+      buildTechArticleJsonLd({
+        headline: DNS_DOCS_PAGE_META.headline,
+        description: DNS_DOCS_PAGE_META.description,
+        path: DNS_DOCS_PAGE_META.path,
+        imagePath: DNS_DOCS_PAGE_META.ogImagePath,
+        breadcrumbs: [
+          { name: "Home", path: "/" },
+          { name: "Docs", path: "/docs" },
+          { name: "DNS & Migration", path: "/docs/dns" },
+        ],
+        faqs: DNS_DOCS_FAQS,
+      })
+    );
 
     const serializedSchemas = [
       serializeJsonLd(buildSoftwareApplicationJsonLd("/")),
@@ -1919,6 +2441,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
           faqs: DOCS_FAQS,
         })
       ),
+      docsDnsJsonLd,
       serializeJsonLd(
         buildCollectionPageJsonLd({
           name: COMPARE_HUB_META.title,
@@ -1981,14 +2504,19 @@ describe("public isolation, link hygiene, and content compliance", () => {
       expect(FORBIDDEN_COMPETITORS_RE.test(payload)).toBe(false);
     }
 
-    // Explicit zero-personal-name scan across /docs, playground, JSON-LD, and llms.txt
+    // Explicit zero-personal-name scan across /docs, /docs/dns, playground, formatter, JSON-LD, and llms.txt
     const docsAndLlmsFiles = [
       "app/docs/page.tsx",
       "app/docs/opengraph-image.tsx",
       "app/docs/twitter-image.tsx",
+      "app/docs/dns/page.tsx",
+      "app/docs/dns/opengraph-image.tsx",
+      "app/docs/dns/twitter-image.tsx",
       "lib/docs-content.ts",
       "lib/mail-config-playground.ts",
+      "lib/dns-playbook.ts",
       "components/marketing/mail-config-playground.tsx",
+      "components/marketing/dns-record-formatter.tsx",
       "public/llms.txt",
     ];
     for (const rel of docsAndLlmsFiles) {
@@ -1996,5 +2524,6 @@ describe("public isolation, link hygiene, and content compliance", () => {
       expect(src).not.toMatch(/michael/i);
     }
     expect(serializedSchemas[2]).not.toMatch(/michael/i);
+    expect(docsDnsJsonLd).not.toMatch(/michael/i);
   });
 });

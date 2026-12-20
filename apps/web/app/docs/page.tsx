@@ -498,13 +498,22 @@ export default function DocsPage() {
                   <code className="font-mono text-zinc-100">MX</code> record.
                 </p>
               </div>
-              <a
-                href="/demo#dns-checklist"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-accent-400/40 bg-accent-500/15 hover:bg-accent-500/25 text-xs sm:text-sm font-semibold text-accent-200 transition-colors shrink-0 self-start sm:self-auto"
-              >
-                <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                Open DNS Pre-Flight Checklist
-              </a>
+              <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+                <a
+                  href="/docs/dns#formatter"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-700 text-xs sm:text-sm font-semibold text-white transition-colors"
+                >
+                  DNS Playbook &amp; DKIM Formatter
+                  <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                </a>
+                <a
+                  href="/demo#dns-checklist"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+                >
+                  <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  DNS Pre-Flight Checklist
+                </a>
+              </div>
             </div>
 
             {/* Mobile stacked DNS cards (< md) */}

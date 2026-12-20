@@ -91,6 +91,11 @@ export const DOCS_BOTTOM_PRIMARY_CTAS: readonly DocsCtaLink[] = Object.freeze([
 export const DOCS_BOTTOM_SECONDARY_LINKS: readonly DocsCtaLink[] =
   Object.freeze([
     Object.freeze({
+      label: "DNS Migration Playbook & Formatter",
+      href: "/docs/dns",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,

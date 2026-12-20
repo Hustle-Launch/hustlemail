@@ -478,10 +478,10 @@ export default defineMailConfig({
         href: "/pricing#estimator",
       },
       {
-        title: "Flat-Rate vs Per-Seat Email Pricing",
+        title: "DNS Migration Playbook & DKIM Formatter",
         description:
-          "Break down why domain-level flat pricing beats per-mailbox billing as role addresses grow.",
-        href: "/compare/flat-rate-vs-per-seat-email",
+          "Provider playbooks for Cloudflare, Route 53, Namecheap, and Vercel DNS plus RFC 1035 255-char DKIM splitting.",
+        href: "/docs/dns",
       },
       {
         title: "Agency Multi-Domain Email Ops",
@@ -1117,10 +1117,10 @@ config_sha256=<sha256-of-mail.config.ts>`,
         href: "/pricing#estimator",
       },
       {
-        title: "BYO Keys vs Managed Pro",
+        title: "DNS Migration Playbook & DKIM Formatter",
         description:
-          "Compare operational ownership across Free Forever, Pro, Managed, and Self-Hosted OSS.",
-        href: "/compare/byo-keys-vs-managed-pro",
+          "Zero-downtime MX/SPF/DKIM/DMARC cutover steps, provider gotchas, and a pure-client 255-char DKIM splitter.",
+        href: "/docs/dns",
       },
       {
         title: "DNS Readiness Pre-Flight Checklist",

@@ -158,6 +158,12 @@ export function PublicFooter({
             Docs
           </a>
           <a
+            href="/docs/dns"
+            className="inline-flex items-center min-h-[44px] px-1 hover:text-white transition-colors"
+          >
+            DNS Guide
+          </a>
+          <a
             href="/pricing"
             className="inline-flex items-center min-h-[44px] px-1 hover:text-white transition-colors"
           >
