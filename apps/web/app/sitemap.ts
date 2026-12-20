@@ -14,6 +14,11 @@ const PUBLIC_SITEMAP_ROUTES = [
   { path: "/pricing", changeFrequency: "weekly" as const, priority: 0.9 },
   { path: "/docs", changeFrequency: "weekly" as const, priority: 0.9 },
   { path: "/docs/dns", changeFrequency: "weekly" as const, priority: 0.85 },
+  {
+    path: "/docs/spam-and-routing",
+    changeFrequency: "weekly" as const,
+    priority: 0.85,
+  },
   { path: "/compare", changeFrequency: "weekly" as const, priority: 0.85 },
   ...COMPARE_SLUGS.map((slug) => ({
     path: `/compare/${slug}`,

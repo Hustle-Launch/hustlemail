@@ -484,10 +484,10 @@ export default defineMailConfig({
         href: "/docs/dns",
       },
       {
-        title: "Agency Multi-Domain Email Ops",
+        title: "Spam, Routing & Pro Rules Simulator",
         description:
-          "See how Managed ($80/domain/month) and DNS verification safeguards streamline multi-domain operations.",
-        href: "/use-cases/agency-multi-domain-email-ops",
+          "Compare OpenRouter spam thresholds, allowlist/blocklist precedence, attachment limits, and Pro automation rules live.",
+        href: "/docs/spam-and-routing#simulator",
       },
     ],
   },
@@ -1380,10 +1380,10 @@ export default defineMailConfig({
         href: "/compare/custom-domain-catch-all-vs-routed-inboxes",
       },
       {
-        title: "Founder & Indie Team Mailboxes",
+        title: "Spam, Routing & Pro Rules Simulator",
         description:
-          "Launch founder@, support@, and billing@ on one custom domain for $8/month flat.",
-        href: "/use-cases/founder-and-indie-team-mailboxes",
+          "Trace OpenRouter spam thresholds, shared-box routing, attachment limits, and Pro inbox rules interactively.",
+        href: "/docs/spam-and-routing#simulator",
       },
     ],
   },

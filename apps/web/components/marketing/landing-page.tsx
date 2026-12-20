@@ -1171,9 +1171,15 @@ export const mail = {
               </a>
               <a
                 href="/docs/dns"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
               >
                 DNS Guide
+              </a>
+              <a
+                href="/docs/spam-and-routing"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+              >
+                Spam &amp; Routing
               </a>
               <a
                 href="/pricing"

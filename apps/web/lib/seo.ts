@@ -31,6 +31,7 @@ export type StaticOgRouteSegment =
   | "pricing"
   | "docs"
   | "docs/dns"
+  | "docs/spam-and-routing"
   | "compare"
   | "use-cases"
   | "demo"

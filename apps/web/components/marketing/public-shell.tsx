@@ -143,7 +143,9 @@ export function PublicFooter({
       <div
         className={`${maxWidthClass} mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-zinc-400`}
       >
-        <span>© {new Date().getFullYear()} HustleMail</span>
+        <span className="shrink-0 whitespace-nowrap">
+          © {new Date().getFullYear()} HustleMail
+        </span>
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
           <a
             href="/"
@@ -159,9 +161,15 @@ export function PublicFooter({
           </a>
           <a
             href="/docs/dns"
-            className="inline-flex items-center min-h-[44px] px-1 hover:text-white transition-colors"
+            className="inline-flex items-center min-h-[44px] px-1 whitespace-nowrap hover:text-white transition-colors"
           >
             DNS Guide
+          </a>
+          <a
+            href="/docs/spam-and-routing"
+            className="inline-flex items-center min-h-[44px] px-1 whitespace-nowrap hover:text-white transition-colors"
+          >
+            Spam &amp; Routing
           </a>
           <a
             href="/pricing"

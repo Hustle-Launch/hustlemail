@@ -19,6 +19,15 @@ import {
   MAX_ACTIVATION_RECENT_EVENTS,
   MAX_BULK_DELETE_BATCH,
   MAX_BULK_MESSAGE_BATCH,
+  MAX_INBOUND_ATTACHMENTS,
+  MAX_LABEL_NAME_CHARS,
+  MAX_LABELS_PER_MAILBOX,
+  MAX_LABELS_PER_MESSAGE,
+  MAX_RULE_CONDITION_CHARS,
+  MAX_RULE_LABELS_APPLIED_PER_MESSAGE,
+  MAX_RULE_NAME_CHARS,
+  MAX_RULES_EVALUATED_PER_MESSAGE,
+  MAX_RULES_PER_MAILBOX,
   MAX_THREAD_MESSAGES,
   MAX_UNREAD_SCAN,
   MESSAGE_DELETE_BATCH_SIZE,
@@ -45,10 +54,16 @@ import {
   removeSuppressionHandler,
 } from "../convex/lib/delivery";
 import {
+  MAX_INBOUND_STORED_ATTACHMENTS,
+  MAX_OUTBOUND_ATTACHMENTS,
+  MAX_PENDING_ATTACHMENTS_PER_MAILBOX,
+  MAX_SINGLE_ATTACHMENT_BYTES,
+  MAX_TOTAL_ATTACHMENT_BYTES,
   authorizeMessageAttachmentDownloadHandler,
   buildAttachmentContentDisposition,
   buildHardenedAttachmentDownloadHeaders,
   claimPendingAttachmentForSendHandler,
+  clampEffectiveSingleAttachmentMax,
   deletePendingAttachmentHandler,
   generateAttachmentUploadUrlHandler,
   hasDisallowedActiveContentSignature,
@@ -115,6 +130,7 @@ import {
   verifyProGateToken as webVerifyProGateToken,
 } from "../apps/web/lib/pro-gate";
 import {
+  LABEL_COLORS,
   applyLabelToMessageHandler,
   bulkApplyLabelToMessagesHandler,
   bulkRemoveLabelFromMessagesHandler,
@@ -185,11 +201,40 @@ import {
   processOutboundItemHandler,
 } from "../convex/lib/outbound_worker";
 import {
+  MAX_INBOUND_WEBHOOK_DOMAINS,
+  MAX_INBOUND_WEBHOOK_RECIPIENTS,
   extractEmailHeaders,
   parseInboundAddress,
   processResendInboundEvent,
   resolveInboundTargetsHandler,
 } from "../convex/lib/inbound";
+import {
+  RUNTIME_LABEL_COLORS,
+  RUNTIME_MAX_BULK_MESSAGE_BATCH,
+  RUNTIME_MAX_DOMAIN_ATTACHMENT_BYTES,
+  RUNTIME_MAX_INBOUND_ATTACHMENTS_SCANNED,
+  RUNTIME_MAX_INBOUND_STORED_ATTACHMENTS,
+  RUNTIME_MAX_LABEL_NAME_CHARS,
+  RUNTIME_MAX_LABELS_PER_MAILBOX,
+  RUNTIME_MAX_LABELS_PER_MESSAGE,
+  RUNTIME_MAX_OUTBOUND_ATTACHMENTS,
+  RUNTIME_MAX_PENDING_ATTACHMENTS_PER_MAILBOX,
+  RUNTIME_MAX_RULE_CONDITION_CHARS,
+  RUNTIME_MAX_RULE_LABELS_APPLIED_PER_MESSAGE,
+  RUNTIME_MAX_RULE_NAME_CHARS,
+  RUNTIME_MAX_RULES_EVALUATED_PER_MESSAGE,
+  RUNTIME_MAX_RULES_PER_MAILBOX,
+  RUNTIME_MAX_WEBHOOK_DOMAINS,
+  RUNTIME_MAX_WEBHOOK_RECIPIENTS,
+  RUNTIME_PRO_GATE_TTL_MINUTES,
+  RUNTIME_SINGLE_ATTACHMENT_CAP_BYTES,
+  RUNTIME_TOTAL_ATTACHMENT_CAP_BYTES,
+  SIMULATOR_PRO_RULES,
+  SIMULATOR_SCENARIOS,
+  clampRuntimeSingleAttachmentBytes,
+  evaluateSimulatorInboxRules,
+  matchesSimulatorInboxRule,
+} from "../apps/web/lib/spam-routing-engine";
 import {
   ACTIVITY_LOG_TTL_MS,
   backfillStatsStep,
@@ -11366,3 +11411,111 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(capturedAllowFlag).toBe(true);
   });
 });
+
+describe("public /docs/spam-and-routing simulator parity with live convex/lib runtime", () => {
+  test("mirrors Convex attachment, rule, label, webhook, and Pro gate constants 1:1", () => {
+    expect(RUNTIME_SINGLE_ATTACHMENT_CAP_BYTES).toBe(MAX_SINGLE_ATTACHMENT_BYTES);
+    expect(RUNTIME_TOTAL_ATTACHMENT_CAP_BYTES).toBe(MAX_TOTAL_ATTACHMENT_BYTES);
+    expect(RUNTIME_MAX_INBOUND_STORED_ATTACHMENTS).toBe(
+      MAX_INBOUND_STORED_ATTACHMENTS
+    );
+    expect(RUNTIME_MAX_INBOUND_ATTACHMENTS_SCANNED).toBe(MAX_INBOUND_ATTACHMENTS);
+    expect(RUNTIME_MAX_OUTBOUND_ATTACHMENTS).toBe(MAX_OUTBOUND_ATTACHMENTS);
+    expect(RUNTIME_MAX_PENDING_ATTACHMENTS_PER_MAILBOX).toBe(
+      MAX_PENDING_ATTACHMENTS_PER_MAILBOX
+    );
+    expect(RUNTIME_MAX_WEBHOOK_RECIPIENTS).toBe(MAX_INBOUND_WEBHOOK_RECIPIENTS);
+    expect(RUNTIME_MAX_WEBHOOK_DOMAINS).toBe(MAX_INBOUND_WEBHOOK_DOMAINS);
+    expect(RUNTIME_MAX_RULES_PER_MAILBOX).toBe(MAX_RULES_PER_MAILBOX);
+    expect(RUNTIME_MAX_RULES_EVALUATED_PER_MESSAGE).toBe(
+      MAX_RULES_EVALUATED_PER_MESSAGE
+    );
+    expect(RUNTIME_MAX_RULE_LABELS_APPLIED_PER_MESSAGE).toBe(
+      MAX_RULE_LABELS_APPLIED_PER_MESSAGE
+    );
+    expect(RUNTIME_MAX_RULE_NAME_CHARS).toBe(MAX_RULE_NAME_CHARS);
+    expect(RUNTIME_MAX_RULE_CONDITION_CHARS).toBe(MAX_RULE_CONDITION_CHARS);
+    expect(RUNTIME_MAX_LABELS_PER_MAILBOX).toBe(MAX_LABELS_PER_MAILBOX);
+    expect(RUNTIME_MAX_LABELS_PER_MESSAGE).toBe(MAX_LABELS_PER_MESSAGE);
+    expect(RUNTIME_MAX_LABEL_NAME_CHARS).toBe(MAX_LABEL_NAME_CHARS);
+    expect(RUNTIME_MAX_BULK_MESSAGE_BATCH).toBe(MAX_BULK_MESSAGE_BATCH);
+    expect(RUNTIME_PRO_GATE_TTL_MINUTES * 60 * 1000).toBe(PRO_GATE_TOKEN_TTL_MS);
+    expect([...RUNTIME_LABEL_COLORS]).toEqual([...LABEL_COLORS]);
+
+    const domainsSrc = fs.readFileSync(
+      path.resolve(import.meta.dir, "../convex/lib/domains.ts"),
+      "utf8"
+    );
+    expect(domainsSrc).toContain(
+      "export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;"
+    );
+    expect(RUNTIME_MAX_DOMAIN_ATTACHMENT_BYTES).toBe(50 * 1024 * 1024);
+
+    for (const candidate of [
+      undefined,
+      null,
+      0,
+      -5,
+      Number.NaN,
+      1024,
+      2 * 1024 * 1024,
+      5 * 1024 * 1024,
+      10 * 1024 * 1024,
+      50 * 1024 * 1024,
+    ]) {
+      expect(clampRuntimeSingleAttachmentBytes(candidate)).toBe(
+        clampEffectiveSingleAttachmentMax(candidate)
+      );
+    }
+  });
+
+  test("evaluateSimulatorInboxRules and matchesSimulatorInboxRule match convex/lib/rules.ts 1:1 including anti-spoofing and stopProcessing", () => {
+    for (const scenario of SIMULATOR_SCENARIOS) {
+      const candidateMessage = {
+        from: { name: scenario.fromName, address: scenario.fromAddress },
+        to: [{ address: scenario.toAddress }],
+        subject: scenario.subject,
+        hasAttachment: scenario.attachment !== null,
+      };
+      expect(
+        evaluateSimulatorInboxRules(candidateMessage, SIMULATOR_PRO_RULES)
+      ).toEqual(evaluateInboxRules(candidateMessage, SIMULATOR_PRO_RULES));
+    }
+
+    // Display-name spoofing MUST NOT match fromContains in either evaluator
+    const spoofedMessage = {
+      from: {
+        name: "billing@partner.example.org",
+        address: "attacker@spoof.example.net",
+      },
+      to: [{ name: "sales@example.com", address: "other@example.com" }],
+      subject: "Regular update",
+      hasAttachment: true,
+    };
+    for (const rule of SIMULATOR_PRO_RULES) {
+      expect(matchesSimulatorInboxRule(spoofedMessage, rule)).toBe(
+        matchesInboxRule(spoofedMessage, rule)
+      );
+    }
+    expect(evaluateSimulatorInboxRules(spoofedMessage, SIMULATOR_PRO_RULES)).toEqual(
+      evaluateInboxRules(spoofedMessage, SIMULATOR_PRO_RULES)
+    );
+    expect(
+      evaluateSimulatorInboxRules(spoofedMessage, SIMULATOR_PRO_RULES).matchedRuleIds
+    ).toEqual([]);
+
+    // Disabled and 0-condition rules never vacuously match
+    const emptyRule = {
+      _id: "rule_empty",
+      name: "Empty",
+      enabled: true,
+      priority: 0,
+      matchMode: "all",
+      conditions: {},
+      actions: { star: true },
+    };
+    expect(matchesSimulatorInboxRule(spoofedMessage, emptyRule)).toBe(false);
+    expect(matchesInboxRule(spoofedMessage, emptyRule)).toBe(false);
+  });
+});
+

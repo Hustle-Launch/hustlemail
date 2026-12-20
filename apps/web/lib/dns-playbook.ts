@@ -118,6 +118,11 @@ export const DNS_DOCS_BOTTOM_PRIMARY_CTAS: readonly DnsDocsCtaLink[] =
 export const DNS_DOCS_BOTTOM_SECONDARY_LINKS: readonly DnsDocsCtaLink[] =
   Object.freeze([
     Object.freeze({
+      label: "Spam, Routing & Rules Simulator",
+      href: "/docs/spam-and-routing",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,

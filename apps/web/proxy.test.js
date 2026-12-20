@@ -13,6 +13,8 @@ const STATIC_OG_IMAGE_ROUTES = [
   "/docs/twitter-image",
   "/docs/dns/opengraph-image",
   "/docs/dns/twitter-image",
+  "/docs/spam-and-routing/opengraph-image",
+  "/docs/spam-and-routing/twitter-image",
   "/compare/opengraph-image",
   "/compare/twitter-image",
   "/use-cases/opengraph-image",
@@ -40,14 +42,15 @@ function isDisallowedByRobots(pathname, disallowRules) {
 }
 
 describe("public indexing and private authentication", () => {
-  test("public documents, docs, acquisition routes, llms.txt, and all 36 static OG/Twitter routes never enter the Clerk handshake", () => {
-    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(36);
+  test("public documents, docs, acquisition routes, llms.txt, and all 38 static OG/Twitter routes never enter the Clerk handshake", () => {
+    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(38);
 
     const publicPaths = [
       "/",
       "/pricing",
       "/docs",
       "/docs/dns",
+      "/docs/spam-and-routing",
       "/compare",
       ...COMPARE_SLUGS.map((slug) => `/compare/${slug}`),
       "/use-cases",
@@ -120,12 +123,13 @@ describe("public indexing and private authentication", () => {
     }
   });
 
-  test("the sitemap advertises the exact 19 crawlable public HTML pages", () => {
+  test("the sitemap advertises the exact 20 crawlable public HTML pages", () => {
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://mail.hustlelaunch.com",
       "https://mail.hustlelaunch.com/pricing",
       "https://mail.hustlelaunch.com/docs",
       "https://mail.hustlelaunch.com/docs/dns",
+      "https://mail.hustlelaunch.com/docs/spam-and-routing",
       "https://mail.hustlelaunch.com/compare",
       "https://mail.hustlelaunch.com/compare/flat-rate-vs-per-seat-email",
       "https://mail.hustlelaunch.com/compare/config-as-code-vs-admin-console-email",

@@ -96,6 +96,11 @@ export const DOCS_BOTTOM_SECONDARY_LINKS: readonly DocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "Spam, Routing & Rules Simulator",
+      href: "/docs/spam-and-routing",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,

@@ -353,6 +353,15 @@ export default function DocsPage() {
               <code className="font-mono text-zinc-100">parseMailConfig()</code>
               , making it safe to run before commits and deploys.
             </p>
+            <div className="pt-1 flex flex-wrap items-center gap-3">
+              <a
+                href="/docs/spam-and-routing#simulator"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+              >
+                Spam, Routing &amp; Pro Rules Simulator
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
           </div>
         </section>
 
