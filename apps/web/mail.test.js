@@ -5,6 +5,15 @@ import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+
+// Runtime-generated 2048-bit RSA test public key (zero committed key literals; gitleaks-clean)
+const SHARED_TEST_RSA_2048_PUB = crypto
+  .generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "der" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  })
+  .publicKey.toString("base64");
 import {
   EMAIL_IFRAME_CSP,
   MAX_COMPOSE_ATTACHMENT_BYTES,
@@ -798,13 +807,7 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
     expect(active.spamRatePct).toBe(20);
     expect(active.maxDailyBar).toBe(12);
 
-    const rsaPub = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const rsaPub = SHARED_TEST_RSA_2048_PUB;
 
     const generatingDomain = {
       _id: "d1",
@@ -1614,13 +1617,7 @@ describe("Webmail & Dashboard route fallback render safety + Round-1 regressions
 
     // 4b. ComposeEditor SSR: restored missing attachment renders "Missing — re-attach" with NO Retry button and disables Send,
     //     From locked hint uses aria-describedby="compose-from-locked-hint" prioritizing saved draft, Close vs Discard labels
-    const rsaPubForCompose = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const rsaPubForCompose = SHARED_TEST_RSA_2048_PUB;
     const verifiedDomainForCompose = {
       _id: "dom_1",
       name: "acme.test",
@@ -2955,13 +2952,7 @@ describe("Custom Labels, Inbox Rules APIs, Keyboard-First Triage & SSR UI", () =
   });
 
   test("ComposeSenderIndicator & ComposeEditor SSR render custom-domain verified, fallback, domain blocked, Free pro_required, and isProLoading states accurately", () => {
-    const rsaPub = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const rsaPub = SHARED_TEST_RSA_2048_PUB;
 
     const baseDomain = {
       _id: "dom_cmp_1",

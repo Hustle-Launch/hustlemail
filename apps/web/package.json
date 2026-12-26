@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "echo 'No linter configured'",
-    "test": "bun test",
+    "test": "bun run ../../scripts/test.ts --web-only",
     "test:indexability": "bun test proxy.test.js"
   },
   "dependencies": {

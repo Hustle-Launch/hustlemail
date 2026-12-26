@@ -6,7 +6,7 @@
     "build": "turbo build",
     "lint": "turbo lint",
     "typecheck": "bun run scripts/typecheck.ts",
-    "test": "bun --cwd apps/web test && bun test tests",
+    "test": "bun run scripts/test.ts",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "config:validate": "bun run scripts/validate-mail-config.ts"
   },

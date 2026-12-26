@@ -87,6 +87,15 @@ import MailboxesPage from "./app/(app)/(private)/dashboard/mailboxes/page";
 import UsersPage from "./app/(app)/(private)/dashboard/users/page";
 import SettingsPage from "./app/(app)/(private)/dashboard/settings/page";
 
+// Runtime-generated 2048-bit RSA test public key (zero committed key literals; gitleaks-clean)
+const SHARED_TEST_RSA_2048_PUB = crypto
+  .generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "der" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  })
+  .publicKey.toString("base64");
+
 describe("Client domain & mailbox helpers (apps/web/lib/domains.ts)", () => {
   test("validates and normalizes public RFC 1035 domains and rejects unsafe inputs", () => {
     expect(validateDomainInput("  MyCompany.COM  ")).toEqual({
@@ -161,13 +170,7 @@ describe("Client domain & mailbox helpers (apps/web/lib/domains.ts)", () => {
     expect(getDomainStatusMeta("suspended").tone).toBe("red");
     expect(getDomainStatusMeta("unknown").tone).toBe("red");
 
-    const samplePub = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const samplePub = SHARED_TEST_RSA_2048_PUB;
     expect(
       isDomainSendReady({
         status: "active",
@@ -464,13 +467,7 @@ describe("GET /api/dns/[domain] custom selector, FQDN cap & strict RSA-2048 DKIM
       return Promise.reject(e);
     };
 
-    const rsa2048Pub = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const rsa2048Pub = SHARED_TEST_RSA_2048_PUB;
     const rsa1024Pub = crypto
       .generateKeyPairSync("rsa", {
         modulusLength: 1024,
@@ -705,13 +702,7 @@ describe("Dashboard fallback render safety (SSR)", () => {
     expect(isDomainResendVerified({ resendDomainId: "re_1", resendStatus: "pending" })).toBe(false);
     expect(isDomainResendVerified({ resendDomainId: "", resendStatus: "verified" })).toBe(false);
 
-    const samplePub = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const samplePub = SHARED_TEST_RSA_2048_PUB;
 
     const baseVerifiedDom = {
       _id: "dom_1",
@@ -796,13 +787,7 @@ describe("Dashboard fallback render safety (SSR)", () => {
   });
 
   test("DomainDnsPanelContent SSR covers Free, isProLoading, Pro Not Synced + error, downgraded Free, pending exact Resend records + split TXT + copy aria-labels, verified, failed, not_found, and verify view", () => {
-    const samplePub = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const samplePub = SHARED_TEST_RSA_2048_PUB;
     const longResendDkimVal = `p=${samplePub}`;
 
     const baseDomain = {
@@ -1081,13 +1066,7 @@ describe("Dashboard fallback render safety (SSR)", () => {
   });
 
   test("Compose sender indicator helpers, test-email delivery status resolver, and DomainTestEmailCardContent SSR cover all states", () => {
-    const samplePub = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const samplePub = SHARED_TEST_RSA_2048_PUB;
 
     // 1. isEffectiveResendVerified fails closed on suspended or missing both resendVerified & resendDomainId
     expect(isEffectiveResendVerified({ status: "active", resendVerified: true })).toBe(true);
@@ -1364,13 +1343,7 @@ describe("Dashboard fallback render safety (SSR)", () => {
   });
 
   test("Activation CTAs, fallback readiness nudges, onboarding checklist, analytics helpers, and SSR views cover all entitlement & multi-domain states", async () => {
-    const samplePub = crypto
-      .generateKeyPairSync("rsa", {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: "spki", format: "der" },
-        privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      })
-      .publicKey.toString("base64");
+    const samplePub = SHARED_TEST_RSA_2048_PUB;
 
     // 1. URL builders encode domainId safely
     expect(buildSendTestEmailHref("dom/1?x=2")).toBe(
