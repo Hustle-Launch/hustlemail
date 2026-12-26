@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import dgram from "node:dgram";
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -363,10 +364,17 @@ import {
 import { handleSendPost } from "../apps/web/lib/api/send";
 import { handleDomainsTestEmailPost } from "../apps/web/lib/api/domains-test-email";
 
-// Runtime-generated 2048-bit RSA test keypair (zero committed PEM/key literals; gitleaks-clean)
+// Runtime-generated 2048-bit RSA test keypairs (zero committed PEM/key literals; gitleaks-clean)
 const SHARED_TEST_RSA_KEYPAIR = generateDkimKeyPair(Date.UTC(2026, 11, 14));
+const SHARED_TEST_RSA_KEYPAIR_2 = generateDkimKeyPair(Date.UTC(2026, 11, 14));
 const SHARED_TEST_DKIM_SELECTOR = SHARED_TEST_RSA_KEYPAIR.selector;
 const SHARED_TEST_DKIM_PUBLIC_KEY = SHARED_TEST_RSA_KEYPAIR.publicKeyBase64;
+function reuseTestDkimKeyPair(basePair, timestampMs) {
+  return {
+    ...basePair,
+    selector: generateDkimSelector(timestampMs),
+  };
+}
 const VERIFIED_DKIM_FIELDS = {
   dkimSelector: SHARED_TEST_DKIM_SELECTOR,
   dkimPublicKey: SHARED_TEST_DKIM_PUBLIC_KEY,
@@ -398,12 +406,16 @@ function stripComments(source) {
 }
 
 describe("Convex static egress & security invariants", () => {
-  test("zero .collect() calls remain across convex/**/*.ts and all messages queries are indexed", () => {
+  test("zero .collect() calls remain across convex/**/*.ts and all messages queries are indexed", async () => {
     const files = listTsFiles(CONVEX_DIR);
     expect(files.length).toBeGreaterThan(10);
 
-    for (const file of files) {
-      const code = stripComments(fs.readFileSync(file, "utf8"));
+    const convexSources = await Promise.all(
+      files.map((file) => fs.promises.readFile(file, "utf8"))
+    );
+
+    for (const raw of convexSources) {
+      const code = stripComments(raw);
       expect(code).not.toMatch(/\.collect\s*\(/);
       // Zero public Convex CDN URLs: ctx.storage.getUrl is banned across convex/**/*.ts
       expect(code).not.toMatch(/storage\s*\??\.\s*getUrl\s*\(/);
@@ -425,15 +437,28 @@ describe("Convex static egress & security invariants", () => {
     const walkWeb = (dir) => {
       const out = [];
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (entry.name === "node_modules" || entry.name === ".next") continue;
+        if (
+          entry.name === "node_modules" ||
+          entry.name === ".next" ||
+          entry.name === ".turbo" ||
+          entry.name === "coverage" ||
+          entry.name === "public"
+        ) {
+          continue;
+        }
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) out.push(...walkWeb(full));
         else if (/\.(ts|tsx|js|mjs)$/.test(entry.name)) out.push(full);
       }
       return out;
     };
-    for (const webFile of walkWeb(webDir)) {
-      const code = stripComments(fs.readFileSync(webFile, "utf8"));
+    const webFiles = walkWeb(webDir);
+    const webSources = await Promise.all(
+      webFiles.map((webFile) => fs.promises.readFile(webFile, "utf8"))
+    );
+    for (const raw of webSources) {
+      if (!raw.includes("convex/")) continue;
+      const code = stripComments(raw);
       expect(code).not.toMatch(/from\s+["'](?:\.\.\/)+convex\//);
     }
   });
@@ -2109,7 +2134,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     ).rejects.toThrow("still generating");
 
     // Missing DKIM or mismatched DKIM key MUST fail even when MX & SPF pass
-    const otherPair = generateDkimKeyPair(Date.UTC(2026, 11, 14));
+    const otherPair = SHARED_TEST_RSA_KEYPAIR_2;
     const mismatchCtx = makeCtxWithDomain();
     const mismatchRes = await runVerify(mismatchCtx, { subject: "clerk_alice" }, {
       resolveMx: async () => [{ priority: 10, exchange: "mail.acme.com." }],
@@ -5239,7 +5264,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     expect(dueBeforeKeygen.duePendingIds).toEqual([]);
 
     // Store generated 2048-bit key with CAS nonce check
-    const key1 = generateDkimKeyPair(t0);
+    const key1 = reuseTestDkimKeyPair(SHARED_TEST_RSA_KEYPAIR, t0);
     const enc1 = encryptDkimPrivateKey(
       key1.privateKeyPem,
       buildDkimKeyAad(domId, key1.selector),
@@ -5449,7 +5474,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     });
 
     // 5. Zero-downtime 2-step DKIM key rotation: stage -> verify DNS -> promote -> old retired; plus cancel & 30s cooldown
-    const key2 = generateDkimKeyPair(crashNow + 50_000);
+    const key2 = reuseTestDkimKeyPair(SHARED_TEST_RSA_KEYPAIR_2, crashNow + 50_000);
     const enc2 = encryptDkimPrivateKey(
       key2.privateKeyPem,
       buildDkimKeyAad(domId, key2.selector),
@@ -5738,8 +5763,8 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
   });
 
   test("End-to-end real node:dns/promises wire-protocol verification over loopback UDP DNS server (multi-chunk 2048-bit DKIM, mismatch, NXDOMAIN, SERVFAIL)", async () => {
-    const keyPair = generateDkimKeyPair(Date.UTC(2026, 11, 14));
-    const otherPair = generateDkimKeyPair(Date.UTC(2026, 11, 14));
+    const keyPair = SHARED_TEST_RSA_KEYPAIR;
+    const otherPair = SHARED_TEST_RSA_KEYPAIR_2;
     const testDomain = "dkimwire.example.org";
     const dkimHost = `${keyPair.selector}._domainkey.${testDomain}`;
     const dkimTxtFull = formatDkimTxtValue(keyPair.publicKeyBase64);
@@ -5842,47 +5867,77 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
     await new Promise((resolve) => server.bind(0, "127.0.0.1", resolve));
     const port = server.address().port;
 
-    // Helper driving real Node.js `dns/promises` Resolver (exact Convex/Vercel production runtime;
-    // avoids Bun's known resolveTxt multi-chunk flattening quirk without relaxing RFC 6376 checks)
+    // Helper driving a single persistent Node.js `dns/promises` Resolver child process
+    // (exact Convex/Vercel production runtime; avoids Bun's known resolveTxt multi-chunk
+    // flattening quirk and avoids 20x per-query node subprocess spawns)
     const createNodeDnsResolver = (serverAddr) => {
-      const invokeNodeDns = async (method, host) => {
-        const script = `
-          import dns from "node:dns/promises";
-          const r = new dns.Resolver({ timeout: 2500, tries: 1 });
-          const srv = process.argv[1];
-          if (srv) r.setServers([srv]);
+      const workerScript = `
+        import dns from "node:dns/promises";
+        import readline from "node:readline";
+        const r = new dns.Resolver({ timeout: 2500, tries: 1 });
+        const srv = process.argv[1];
+        if (srv) r.setServers([srv]);
+        const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+        rl.on("line", async (line) => {
+          if (!line) return;
+          const { id, method, host } = JSON.parse(line);
           try {
-            const data = await r[process.argv[2]](process.argv[3]);
-            process.stdout.write(JSON.stringify({ ok: true, data }));
+            const data = await r[method](host);
+            process.stdout.write(JSON.stringify({ id, ok: true, data }) + "\\n");
           } catch (err) {
-            process.stdout.write(JSON.stringify({ ok: false, code: err?.code ?? "UNKNOWN", message: err?.message ?? "" }));
+            process.stdout.write(
+              JSON.stringify({ id, ok: false, code: err?.code ?? "UNKNOWN", message: err?.message ?? "" }) + "\\n"
+            );
           }
-        `;
-        const { stdout } = await execFileAsync(process.execPath.endsWith("node") ? process.execPath : "node", [
-          "--input-type=module",
-          "-e",
-          script,
-          serverAddr ?? "",
-          method,
-          host,
-        ]);
-        const parsed = JSON.parse(stdout);
-        if (!parsed.ok) {
-          const e = new Error(parsed.message || parsed.code);
-          e.code = parsed.code;
-          throw e;
+        });
+      `;
+      const nodeBin = process.execPath.endsWith("node") ? process.execPath : "node";
+      const child = spawn(nodeBin, ["--input-type=module", "-e", workerScript, serverAddr ?? ""], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      const pending = new Map();
+      let nextId = 1;
+      const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+      rl.on("line", (line) => {
+        if (!line) return;
+        const msg = JSON.parse(line);
+        const entry = pending.get(msg.id);
+        if (!entry) return;
+        pending.delete(msg.id);
+        if (!msg.ok) {
+          const e = new Error(msg.message || msg.code);
+          e.code = msg.code;
+          entry.reject(e);
+        } else {
+          entry.resolve(msg.data);
         }
-        return parsed.data;
-      };
+      });
+      child.on("exit", (code) => {
+        for (const [, entry] of pending) {
+          entry.reject(new Error(`Node DNS worker exited unexpectedly with code ${code}`));
+        }
+        pending.clear();
+      });
+      const invokeNodeDns = (method, host) =>
+        new Promise((resolve, reject) => {
+          const id = nextId++;
+          pending.set(id, { resolve, reject });
+          child.stdin.write(JSON.stringify({ id, method, host }) + "\n");
+        });
       return {
         resolveMx: (host) => invokeNodeDns("resolveMx", host),
         resolveTxt: (host) => invokeNodeDns("resolveTxt", host),
         resolveCname: (host) => invokeNodeDns("resolveCname", host),
+        close: () => {
+          rl.close();
+          child.stdin.end();
+          child.kill();
+        },
       };
     };
 
+    const resolver = createNodeDnsResolver(`127.0.0.1:${port}`);
     try {
-      const resolver = createNodeDnsResolver(`127.0.0.1:${port}`);
 
       // 1. Multi-chunk 2048-bit DKIM + MX + SPF passes over real Node wire UDP DNS!
       const passOut = await runDomainDnsChecks({
@@ -5931,6 +5986,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
       expect(servfailOut.verified).toBe(false);
       expect(servfailOut.hadTransientRequiredError).toBe(true);
     } finally {
+      resolver.close();
       server.close();
     }
   });
@@ -9308,7 +9364,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
 
   test("Resend domain sync lifecycle: ownership, per-owner cooldown & 20/day cap, cross-tenant collision, unified CAS locking, cron bounds/crash recovery, projections, and send-path allowlist", async () => {
     const t0 = Date.UTC(2026, 11, 14, 15, 0, 0);
-    const keyA = generateDkimKeyPair(t0);
+    const keyA = reuseTestDkimKeyPair(SHARED_TEST_RSA_KEYPAIR, t0);
     const ctx = createFakeCtx(
       {
         domains: [
@@ -10519,7 +10575,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
 
   test("Activation telemetry (recordActivationEventHandler), writableMailboxCount, post-delivery test-email stamping, MemberSafeDomain stripping, and 90-day activityLog pruning", async () => {
     const t0 = Date.UTC(2026, 11, 15, 10, 0, 0);
-    const kp = generateDkimKeyPair(t0);
+    const kp = reuseTestDkimKeyPair(SHARED_TEST_RSA_KEYPAIR, t0);
     const baseDomain = {
       _id: "dom_act_1",
       name: "launch.example.org",
@@ -10868,7 +10924,7 @@ describe("Convex live domain & mailbox handlers (convex/lib/domains.ts, mailboxe
 
   test("Activation funnel read-out, lifecycle milestones, resendLastVerifiedAt recovery, 4-way surface parity, and POST /api/send test: prefix reservation", async () => {
     const t0 = Date.UTC(2026, 11, 15, 12, 0, 0);
-    const kp = generateDkimKeyPair(t0);
+    const kp = reuseTestDkimKeyPair(SHARED_TEST_RSA_KEYPAIR, t0);
     const repoRoot = path.resolve(import.meta.dir, "..");
 
     // 1. 4-way surface allowlist parity (convex/domains.ts, convex/lib/domains.ts, apps/web/lib/convex-api.ts, apps/web/lib/analytics.ts)
