@@ -131,57 +131,85 @@ export function truncateUtf8Safe(
   maxBytes: number
 ): { value: string; truncated: boolean } {
   const safeMax = Math.max(0, Math.floor(maxBytes));
+  const len = str.length;
   let bytes = 0;
   let out = "";
+  let chunkStart = 0;
+  let endIdx = len;
   let truncated = false;
 
-  for (let i = 0; i < str.length; i++) {
+  for (let i = 0; i < len; i++) {
     const code = str.charCodeAt(i);
-    let charBytes = 0;
-    let piece = "";
 
     if (code <= 0x7f) {
-      charBytes = 1;
-      piece = str[i];
+      if (bytes + 1 > safeMax) {
+        truncated = true;
+        endIdx = i;
+        break;
+      }
+      bytes += 1;
     } else if (code <= 0x7ff) {
-      charBytes = 2;
-      piece = str[i];
+      if (bytes + 2 > safeMax) {
+        truncated = true;
+        endIdx = i;
+        break;
+      }
+      bytes += 2;
     } else if (code >= 0xd800 && code <= 0xdbff) {
-      if (i + 1 < str.length) {
+      if (i + 1 < len) {
         const next = str.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
-          charBytes = 4;
-          piece = str.slice(i, i + 2);
-          if (bytes + charBytes > safeMax) {
+          if (bytes + 4 > safeMax) {
             truncated = true;
+            endIdx = i;
             break;
           }
-          bytes += charBytes;
-          out += piece;
+          bytes += 4;
           i += 1;
           continue;
         }
       }
       // Replace lone high surrogate with U+FFFD
-      charBytes = 3;
-      piece = "\ufffd";
+      if (bytes + 3 > safeMax) {
+        truncated = true;
+        endIdx = i;
+        break;
+      }
+      if (i > chunkStart) out += str.slice(chunkStart, i);
+      out += "\ufffd";
+      chunkStart = i + 1;
+      bytes += 3;
     } else if (code >= 0xdc00 && code <= 0xdfff) {
       // Replace lone low surrogate with U+FFFD
-      charBytes = 3;
-      piece = "\ufffd";
+      if (bytes + 3 > safeMax) {
+        truncated = true;
+        endIdx = i;
+        break;
+      }
+      if (i > chunkStart) out += str.slice(chunkStart, i);
+      out += "\ufffd";
+      chunkStart = i + 1;
+      bytes += 3;
     } else {
-      charBytes = 3;
-      piece = str[i];
+      if (bytes + 3 > safeMax) {
+        truncated = true;
+        endIdx = i;
+        break;
+      }
+      bytes += 3;
     }
-
-    if (bytes + charBytes > safeMax) {
-      truncated = true;
-      break;
-    }
-    bytes += charBytes;
-    out += piece;
   }
 
+  if (chunkStart === 0) {
+    return {
+      value: truncated ? str.slice(0, endIdx) : str,
+      truncated,
+    };
+  }
+
+  if (endIdx > chunkStart) {
+    out += str.slice(chunkStart, endIdx);
+  }
   return { value: out, truncated };
 }
 
