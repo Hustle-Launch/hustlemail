@@ -33,10 +33,77 @@ export interface BrandOgCardInput {
   readonly footerPath: string;
 }
 
-export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
+const MAX_OG_CARD_CACHE_ENTRIES = 64;
+
+interface CachedOgCardEntry {
+  bytes: Uint8Array | null;
+  promise: Promise<Uint8Array>;
+}
+
+// Deterministic, bounded in-process cache keyed by normalized card input so
+// identical opengraph-image + twitter-image pairs share one Satori/Resvg render.
+const ogCardCache = new Map<string, CachedOgCardEntry>();
+
+function buildOgCardHeaders(): Headers {
+  const headers = new Headers();
+  headers.set("content-type", OG_IMAGE_CONTENT_TYPE);
+  headers.set("cache-control", OG_IMAGE_CACHE_CONTROL);
+  headers.set("x-content-type-options", OG_IMAGE_CONTENT_TYPE_OPTIONS);
+  return headers;
+}
+
+function getOgCardCacheKey(
+  input: BrandOgCardInput,
+  visibleBadges: readonly string[]
+): string {
+  return JSON.stringify([
+    input.eyebrow,
+    input.title,
+    input.subtitle,
+    visibleBadges,
+    input.footerPath,
+  ]);
+}
+
+function createPngResponseFromBytes(bytes: Uint8Array): Response {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Response(copy, {
+    status: 200,
+    headers: buildOgCardHeaders(),
+  });
+}
+
+function createPngResponseFromPromise(promise: Promise<Uint8Array>): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        const bytes = await promise;
+        controller.enqueue(bytes);
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: buildOgCardHeaders(),
+  });
+}
+
+export function renderBrandOgCard(input: BrandOgCardInput): Response {
   const titleFontSize = input.title.length > 48 ? "44px" : "54px";
   const footerFontSize = input.footerPath.length > 36 ? "16px" : "18px";
   const visibleBadges = input.badges.slice(0, 3);
+  const cacheKey = getOgCardCacheKey(input, visibleBadges);
+
+  const cached = ogCardCache.get(cacheKey);
+  if (cached) {
+    return cached.bytes
+      ? createPngResponseFromBytes(cached.bytes)
+      : createPngResponseFromPromise(cached.promise);
+  }
 
   const response = new ImageResponse(
     (
@@ -229,5 +296,31 @@ export function renderBrandOgCard(input: BrandOgCardInput): ImageResponse {
 
   response.headers.set("cache-control", OG_IMAGE_CACHE_CONTROL);
   response.headers.set("x-content-type-options", OG_IMAGE_CONTENT_TYPE_OPTIONS);
-  return response;
+
+  const entry: CachedOgCardEntry = {
+    bytes: null,
+    promise: response
+      .arrayBuffer()
+      .then((buf) => {
+        const bytes = new Uint8Array(buf);
+        entry.bytes = bytes;
+        return bytes;
+      })
+      .catch((err) => {
+        if (ogCardCache.get(cacheKey) === entry) {
+          ogCardCache.delete(cacheKey);
+        }
+        throw err;
+      }),
+  };
+
+  if (ogCardCache.size >= MAX_OG_CARD_CACHE_ENTRIES) {
+    const oldestKey = ogCardCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      ogCardCache.delete(oldestKey);
+    }
+  }
+  ogCardCache.set(cacheKey, entry);
+
+  return createPngResponseFromPromise(entry.promise);
 }
