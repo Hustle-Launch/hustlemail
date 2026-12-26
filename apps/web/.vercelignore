@@ -1,0 +1,5 @@
+# Exclude unreferenced 87 MB upscaled source asset and local test/cache files from Vercel uploads
+public/michael_upscayl_4x_high-fidelity-4x.png
+*.test.js
+*.tsbuildinfo
+.turbo
