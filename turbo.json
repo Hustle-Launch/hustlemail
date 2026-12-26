@@ -3,14 +3,34 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": [".next/**", "!.next/cache/**", "dist/**"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!public/michael_upscayl_4x_high-fidelity-4x.png",
+        "!*.tsbuildinfo",
+        "!**/*.test.js",
+        "!**/*.test.ts"
+      ],
+      "outputs": [
+        ".next/**",
+        "!.next/cache/**",
+        "!.next/trace",
+        "!.next/diagnostics/**",
+        "dist/**"
+      ]
     },
     "dev": {
       "cache": false,
       "persistent": true
     },
     "lint": {
-      "dependsOn": ["^build"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!public/michael_upscayl_4x_high-fidelity-4x.png",
+        "!*.tsbuildinfo"
+      ]
+    },
+    "typecheck": {
+      "outputs": []
     }
   }
 }
