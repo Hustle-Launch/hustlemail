@@ -221,6 +221,85 @@ export function validateRuleInput(input: {
   };
 }
 
+interface NormalizedRuleMessageCache {
+  fromAddr?: string;
+  recipientAddrs?: string[];
+  subjectLower?: string;
+  hasAttachment: boolean;
+}
+
+function matchesInboxRuleWithCache(
+  message: InboundRuleCandidateMessage,
+  cache: NormalizedRuleMessageCache,
+  rule: Pick<EvaluatableInboxRule, "enabled" | "matchMode" | "conditions">
+): boolean {
+  if (!rule.enabled) return false;
+
+  const isAny = rule.matchMode === "any";
+  let activeCount = 0;
+
+  const fromNeedle = rule.conditions.fromContains?.trim().toLowerCase();
+  if (fromNeedle) {
+    activeCount++;
+    if (cache.fromAddr === undefined) {
+      cache.fromAddr = (message.from?.address ?? "").trim().toLowerCase();
+    }
+    const matched = cache.fromAddr.includes(fromNeedle);
+    if (isAny ? matched : !matched) return matched;
+  }
+
+  const toNeedle = rule.conditions.toContains?.trim().toLowerCase();
+  if (toNeedle) {
+    activeCount++;
+    if (cache.recipientAddrs === undefined) {
+      const addrs: string[] = [];
+      const toList = message.to;
+      if (toList) {
+        for (let i = 0; i < toList.length; i++) {
+          addrs.push((toList[i]?.address ?? "").trim().toLowerCase());
+        }
+      }
+      const ccList = message.cc;
+      if (ccList) {
+        for (let i = 0; i < ccList.length; i++) {
+          addrs.push((ccList[i]?.address ?? "").trim().toLowerCase());
+        }
+      }
+      cache.recipientAddrs = addrs;
+    }
+    let matched = false;
+    for (let i = 0; i < cache.recipientAddrs.length; i++) {
+      if (cache.recipientAddrs[i].includes(toNeedle)) {
+        matched = true;
+        break;
+      }
+    }
+    if (isAny ? matched : !matched) return matched;
+  }
+
+  const subjectNeedle = rule.conditions.subjectContains?.trim().toLowerCase();
+  if (subjectNeedle) {
+    activeCount++;
+    if (cache.subjectLower === undefined) {
+      cache.subjectLower = (message.subject ?? "").toLowerCase();
+    }
+    const matched = cache.subjectLower.includes(subjectNeedle);
+    if (isAny ? matched : !matched) return matched;
+  }
+
+  if (typeof rule.conditions.hasAttachment === "boolean") {
+    activeCount++;
+    const matched = cache.hasAttachment === rule.conditions.hasAttachment;
+    if (isAny ? matched : !matched) return matched;
+  }
+
+  // Prevent vacuous match ([].every(...) === true) on rules with 0 active conditions
+  if (activeCount === 0) return false;
+
+  // For "any": none matched -> false. For "all": all matched -> true.
+  return !isAny;
+}
+
 /**
  * Pure deterministic matcher for a single inbox rule against an inbound message.
  * - Matches `fromContains` strictly against `from.address` (prevents display-name spoofing).
@@ -231,41 +310,11 @@ export function matchesInboxRule(
   message: InboundRuleCandidateMessage,
   rule: Pick<EvaluatableInboxRule, "enabled" | "matchMode" | "conditions">
 ): boolean {
-  if (!rule.enabled) return false;
-
-  const checks: boolean[] = [];
-
-  const fromNeedle = rule.conditions.fromContains?.trim().toLowerCase();
-  if (fromNeedle) {
-    const fromAddr = (message.from?.address ?? "").trim().toLowerCase();
-    checks.push(fromAddr.includes(fromNeedle));
-  }
-
-  const toNeedle = rule.conditions.toContains?.trim().toLowerCase();
-  if (toNeedle) {
-    const recipients = [...(message.to ?? []), ...(message.cc ?? [])];
-    const matched = recipients.some((r) =>
-      (r?.address ?? "").trim().toLowerCase().includes(toNeedle)
-    );
-    checks.push(matched);
-  }
-
-  const subjectNeedle = rule.conditions.subjectContains?.trim().toLowerCase();
-  if (subjectNeedle) {
-    const subjectLower = (message.subject ?? "").toLowerCase();
-    checks.push(subjectLower.includes(subjectNeedle));
-  }
-
-  if (typeof rule.conditions.hasAttachment === "boolean") {
-    checks.push(Boolean(message.hasAttachment) === rule.conditions.hasAttachment);
-  }
-
-  // Prevent vacuous match ([].every(...) === true) on rules with 0 active conditions
-  if (checks.length === 0) return false;
-
-  return rule.matchMode === "any"
-    ? checks.some(Boolean)
-    : checks.every(Boolean);
+  return matchesInboxRuleWithCache(
+    message,
+    { hasAttachment: Boolean(message.hasAttachment) },
+    rule
+  );
 }
 
 /**
@@ -285,10 +334,14 @@ export function evaluateInboxRules(
   let isRead = false;
   let isStarred = false;
 
-  const bounded = rules.slice(0, MAX_RULES_EVALUATED_PER_MESSAGE);
+  const limit = Math.min(rules.length, MAX_RULES_EVALUATED_PER_MESSAGE);
+  const cache: NormalizedRuleMessageCache = {
+    hasAttachment: Boolean(message.hasAttachment),
+  };
 
-  for (const rule of bounded) {
-    if (!matchesInboxRule(message, rule)) continue;
+  for (let i = 0; i < limit; i++) {
+    const rule = rules[i];
+    if (!matchesInboxRuleWithCache(message, cache, rule)) continue;
 
     matchedRuleIds.push(rule._id);
 
