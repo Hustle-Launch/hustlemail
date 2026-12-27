@@ -741,7 +741,14 @@ export default function DocsSpamAndRoutingPage() {
                 expired
               </code>{" "}
               marks a pending outbound attachment blob whose TTL lapsed before
-              late Sent recording or manual retry.
+              late Sent recording or manual retry.{" "}
+              <a
+                href="/docs/security#attachments-and-routes"
+                className="text-accent-300 underline underline-offset-4 hover:text-white transition-colors"
+              >
+                Inspect attachment SSRF, magic-byte &amp; CSP sandbox headers{" "}
+                <span aria-hidden="true">→</span>
+              </a>
             </p>
           </div>
         </section>

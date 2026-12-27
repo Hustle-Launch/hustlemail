@@ -1152,13 +1152,15 @@ export const mail = {
       <footer className="border-t border-white/5 py-12">
         <div className="max-w-7xl mx-auto px-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center">
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center shrink-0">
                 <Mail className="w-4 h-4 text-white" aria-hidden="true" />
               </div>
-              <span className="text-xl font-bold text-white">HustleMail</span>
+              <span className="text-xl font-bold text-white whitespace-nowrap">
+                HustleMail
+              </span>
             </div>
-            <p className="text-sm text-zinc-400">
+            <p className="text-sm text-zinc-400 shrink-0">
               © {new Date().getFullYear()} HustleMail. Infrastructure for
               founders.
             </p>
@@ -1186,6 +1188,12 @@ export const mail = {
                 className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
               >
                 Deliverability
+              </a>
+              <a
+                href="/docs/security"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+              >
+                Security
               </a>
               <a
                 href="/pricing"

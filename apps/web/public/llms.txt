@@ -10,6 +10,7 @@
 - **Real-Time Storage & Web Mail**: Convex real-time database and live subscriptions power the Next.js Web Mail client with threading, full-text search, keyboard shortcuts, debounced draft auto-save with sanitized offline backup (excluding BCC), custom WCAG-AA labels (up to 50/mailbox on Pro), and inbox automation rules (up to 25/mailbox on Pro).
 - **Outbound Delivery (Resend)**: Outbound mail routes through Resend with fail-closed MX/SPF/DKIM checks, Resend custom-domain verification (safe fallback sender with custom `Reply-To` until verified), self-only test email verification, recipient suppression protection, and HMAC-signed idempotent retries.
 - **Spam & Attachments**: Two-stage spam filtering (blocklist/allowlist + configurable OpenRouter AI spam scoring) and configurable attachment handling (`convex`, `s3`, or `uploadthing`).
+- **Security & Encryption**: Fail-closed WebCrypto Svix HMAC-SHA256 webhook verification (300-second replay tolerance, streaming 512 KiB body cap, constant-time signature checks), Node-only 2048-bit RSA DKIM private keys encrypted at rest with HKDF-SHA256 and AES-256-GCM bound to per-domain AAD, Clerk JWT multi-tenant domain ownership and mailbox RBAC with anti-enumeration consent invitations, and auth-scoped attachment streaming with zero public storage URLs.
 - **Roadmap Boundaries**: Web Mail is live today. IMAP proxy for desktop clients and Managed dedicated IP warming are on the Phase 2 roadmap.
 
 ## Pricing Tiers
@@ -27,6 +28,7 @@
 - [DNS Migration Playbook & 255-Char DKIM Formatter](https://mail.hustlelaunch.com/docs/dns): Provider-specific DNS playbooks for Cloudflare, AWS Route 53, Namecheap, and Vercel DNS, zero-downtime MX/SPF/DKIM/DMARC migration runbook from hosted mail providers, deliverability troubleshooting matrix, and pure-client RFC 1035 255-char DKIM & BIND zone formatter.
 - [Spam Filtering, Routing & Pro Rules Simulator](https://mail.hustlelaunch.com/docs/spam-and-routing): Complete OpenRouter spam threshold and allowlist/blocklist precedence guide, shared-box and catch-all routing reference, attachment offloading and 5 MB Convex runtime limits, Pro inbox automation rules and downgrade-safe cleanup, plus a pure-client RFC 2606 policy simulator.
 - [Outbound Deliverability, Resend Sync & HMAC Retry Playbook](https://mail.hustlelaunch.com/docs/deliverability): Resend custom-domain sync lifecycle and DNS readiness gates, anti-spoofing fallback-to-custom sender promotion, self-only test email verification, bounce/complaint classification and domain-scoped suppressions, 23-hour idempotent HMAC retry safety, and a pure-client RFC 2606 outbound deliverability simulator.
+- [Security Architecture & Webhook Verification Inspector](https://mail.hustlelaunch.com/docs/security): Fail-closed Svix HMAC-SHA256 webhook boundary, Node-only RSA-2048 DKIM key lifecycle encrypted at rest with HKDF-SHA256 and AES-256-GCM, multi-tenant Clerk JWT domain ownership, mailbox RBAC and consent-based invitations, zero-public-URL attachment hardening, public vs authenticated route isolation, and a pure-client RFC 2606 security inspector.
 - [Live Demo & DNS Pre-Flight Checklist](https://mail.hustlelaunch.com/demo): Public read-only founder inbox preview, DNS record reference, and pure-client Custom Domain & DNS Readiness Pre-Flight Checklist (`example.com`).
 
 ## Comparison Guides
@@ -51,6 +53,6 @@
 
 - [Privacy Policy](https://mail.hustlelaunch.com/privacy): How HustleMail handles account, billing, domain configuration, and email data.
 - [Terms of Service](https://mail.hustlelaunch.com/terms): Terms governing HustleMail accounts, Pro subscriptions, and acceptable email use.
-- [XML Sitemap](https://mail.hustlelaunch.com/sitemap.xml): Canonical list of all 21 public HTML URLs.
+- [XML Sitemap](https://mail.hustlelaunch.com/sitemap.xml): Canonical list of all 22 public HTML URLs.
 - [GitHub Repository (MIT)](https://github.com/Hustle-Launch/hustlemail): Full open-source codebase for HustleMail.
 - Contact: `support@hustlelaunch.com`

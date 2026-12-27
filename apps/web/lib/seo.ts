@@ -33,6 +33,7 @@ export type StaticOgRouteSegment =
   | "docs/dns"
   | "docs/spam-and-routing"
   | "docs/deliverability"
+  | "docs/security"
   | "compare"
   | "use-cases"
   | "demo"

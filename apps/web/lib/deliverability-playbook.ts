@@ -157,6 +157,11 @@ export const DELIVERABILITY_BOTTOM_SECONDARY_LINKS: readonly DeliverabilityCtaLi
       external: false,
     }),
     Object.freeze({
+      label: "Security Architecture & Webhook Inspector",
+      href: "/docs/security#security-architecture-inspector",
+      external: false,
+    }),
+    Object.freeze({
       label: "Explore Live Demo",
       href: "/demo",
       external: false,

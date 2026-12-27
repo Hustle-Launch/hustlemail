@@ -364,13 +364,22 @@ export default function DocsDeliverabilityPage() {
                 in-flight re-checks so healthy domains suffer zero outage.
               </p>
             </div>
-            <a
-              href="/docs/dns#formatter"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
-            >
-              DNS &amp; DKIM Formatter
-              <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
-            </a>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+              <a
+                href="/docs/dns#formatter"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              >
+                DNS &amp; DKIM Formatter
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </a>
+              <a
+                href="/docs/security#security-architecture-inspector"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              >
+                Security &amp; Svix Inspector
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
           </aside>
         </section>
 

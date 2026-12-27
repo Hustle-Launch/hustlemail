@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 import {
+  getVerifiedIdentityEmail,
   requireDomainOwnership,
   requireMailboxAccess,
   requireMessageAccess,
@@ -16,16 +17,22 @@ import {
   resolveMailboxAccess,
 } from "../convex/lib/auth";
 import {
+  MAX_ACCESS_RECORDS,
   MAX_ACTIVE_OUTBOUND_PER_MAILBOX,
   MAX_ACTIVATION_EVENTS_PER_ACTION,
   MAX_ACTIVATION_RECENT_EVENTS,
+  MAX_AUTH_HEADERS_BYTES,
   MAX_BUFFERED_DELIVERY_EVENTS,
   MAX_BULK_DELETE_BATCH,
   MAX_BULK_MESSAGE_BATCH,
+  MAX_DOMAINS,
   MAX_INBOUND_ATTACHMENTS,
+  MAX_INVITATIONS_PER_DOMAIN,
   MAX_LABEL_NAME_CHARS,
   MAX_LABELS_PER_MAILBOX,
   MAX_LABELS_PER_MESSAGE,
+  MAX_MAILBOXES_PER_DOMAIN,
+  MAX_MEMBERS_PER_MAILBOX,
   MAX_MESSAGE_BODY_BYTES,
   MAX_OUTBOUND_BATCH_SIZE,
   MAX_RULE_CONDITION_CHARS,
@@ -61,21 +68,30 @@ import {
   transitionSingleRecipientDelivery,
 } from "../convex/lib/delivery";
 import {
+  ALLOWED_ATTACHMENT_MIME_TYPES,
+  BLOCKED_ATTACHMENT_EXTENSIONS,
+  CLAIM_PENDING_EXTEND_MS,
+  EXTENSION_TO_SAFE_MIME,
+  MAX_ATTACHMENT_FILENAME_CHARS,
   MAX_INBOUND_STORED_ATTACHMENTS,
   MAX_OUTBOUND_ATTACHMENTS,
   MAX_PENDING_ATTACHMENTS_PER_MAILBOX,
   MAX_SINGLE_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
+  PENDING_ATTACHMENT_TTL_MS,
+  UPLOAD_REGISTRATION_WINDOW_MS,
   authorizeMessageAttachmentDownloadHandler,
   buildAttachmentContentDisposition,
   buildHardenedAttachmentDownloadHeaders,
   claimPendingAttachmentForSendHandler,
   clampEffectiveSingleAttachmentMax,
   deletePendingAttachmentHandler,
+  extractNormalizedExtension,
   generateAttachmentUploadUrlHandler,
   hasDisallowedActiveContentSignature,
   isSafeAttachmentFetchUrl,
   registerPendingAttachmentHandler,
+  sanitizeAttachmentFilename,
   validateAttachmentPolicy,
 } from "../convex/lib/attachments";
 import {
@@ -122,7 +138,9 @@ import {
   unarchiveMessageHandler,
 } from "../convex/lib/messages";
 import {
+  PRO_GATE_CLOCK_SKEW_MS,
   PRO_GATE_TOKEN_TTL_MS,
+  PRO_GATE_VERSION,
   buildBulkLabelTargetId,
   buildDomainTestEmailTargetId,
   resolveProGateSecret,
@@ -317,7 +335,13 @@ import {
   purgeMailboxDataBatch,
   purgeUserAccessBatch,
 } from "../convex/lib/cleanup";
-import { handleResendWebhookRequest } from "../convex/lib/svix";
+import {
+  MAX_WEBHOOK_BODY_BYTES,
+  constantTimeEqual,
+  handleResendWebhookRequest,
+  verifySvixSignature,
+} from "../convex/lib/svix";
+import * as securityEngine from "../apps/web/lib/security-engine";
 import {
   normalizeIssuerDomain,
   resolveClerkIssuerDomain,
@@ -330,6 +354,7 @@ import {
   MAX_ACTIVATION_EVENTS_PER_OWNER_DAY,
   MAX_ACTIVATION_EVENTS_PER_OWNER_HOUR,
   MAX_DAILY_TEST_EMAILS_PER_OWNER,
+  MAX_DOMAIN_NAME_LEN,
   TEST_EMAIL_COOLDOWN_MS,
   applyDomainVerificationResultHandler,
   applyResendSyncResultHandler,
@@ -363,12 +388,19 @@ import {
   updateDomainConfigHandler,
 } from "../convex/lib/domains";
 import {
+  DKIM_KEY_BITS,
   DNS_VERIFY_LEASE_MS,
+  KEYGEN_RETRY_COOLDOWN_MS,
   MAX_DAILY_RESEND_SYNCS_PER_OWNER,
+  MAX_DKIM_SELECTOR_LEN,
+  MAX_DNS_FQDN_LEN,
+  MAX_KEYGEN_AUTO_ATTEMPTS,
   MAX_RESEND_RECORDS_STORED,
   MAX_SCHEDULED_DNS_RETRIES,
   MAX_SCHEDULED_RESEND_RETRIES,
   RESEND_SYNC_COOLDOWN_MS,
+  ROTATION_PREPARE_COOLDOWN_MS,
+  STALE_KEYGEN_MS,
   evaluateDkimTxtLookup,
   formatDkimTxtValue,
   formatFullDnsHost,
@@ -379,7 +411,9 @@ import {
   isDomainSendReady,
   isValidDkimFqdn,
   isValidDkimPublicKey,
+  normalizeDkimSelector,
   parseDkimTxtRecord,
+  parseRsaSpkiPublicKeyBits,
   sanitizeCopyableDnsField,
   sanitizeDnsText,
   splitDnsTxtChunks,
@@ -409,6 +443,7 @@ import {
   extractFromHeaderDomain,
   generateDkimKeyPair,
   generateDkimSelector,
+  isDomainAligned,
   parseMasterEncryptionKey,
   resolveDkimEncryptionKeys,
   signDkimHeader,
@@ -11905,6 +11940,494 @@ describe("public /docs/deliverability simulator parity with live convex/lib runt
         transitionDeliverabilityRecipientStatus(existing, incoming)
       ).toEqual(transitionSingleRecipientDelivery(existing, incoming));
     }
+  });
+});
+
+describe("SecurityArchitectureInspector pure-engine 1:1 differential parity with live Convex security modules", () => {
+  test("mirrors all exported security constants 1:1 with convex/lib/*", () => {
+    expect(securityEngine.RUNTIME_SVIX_MAX_WEBHOOK_BODY_BYTES).toBe(
+      MAX_WEBHOOK_BODY_BYTES
+    );
+    expect(securityEngine.RUNTIME_DKIM_KEY_BITS).toBe(DKIM_KEY_BITS);
+    expect(securityEngine.RUNTIME_MAX_DKIM_SELECTOR_LEN).toBe(
+      MAX_DKIM_SELECTOR_LEN
+    );
+    expect(securityEngine.RUNTIME_MAX_DNS_FQDN_LEN).toBe(MAX_DNS_FQDN_LEN);
+    expect(securityEngine.RUNTIME_KEYGEN_RETRY_COOLDOWN_MS).toBe(
+      KEYGEN_RETRY_COOLDOWN_MS
+    );
+    expect(securityEngine.RUNTIME_ROTATION_PREPARE_COOLDOWN_MS).toBe(
+      ROTATION_PREPARE_COOLDOWN_MS
+    );
+    expect(securityEngine.RUNTIME_STALE_KEYGEN_MS).toBe(STALE_KEYGEN_MS);
+    expect(securityEngine.RUNTIME_MAX_KEYGEN_AUTO_ATTEMPTS).toBe(
+      MAX_KEYGEN_AUTO_ATTEMPTS
+    );
+    expect(securityEngine.RUNTIME_MAX_DOMAIN_NAME_LEN).toBe(
+      MAX_DOMAIN_NAME_LEN
+    );
+    expect(securityEngine.RUNTIME_MAX_DOMAINS).toBe(MAX_DOMAINS);
+    expect(securityEngine.RUNTIME_MAX_MAILBOXES_PER_DOMAIN).toBe(
+      MAX_MAILBOXES_PER_DOMAIN
+    );
+    expect(securityEngine.RUNTIME_MAX_MEMBERS_PER_MAILBOX).toBe(
+      MAX_MEMBERS_PER_MAILBOX
+    );
+    expect(securityEngine.RUNTIME_MAX_INVITATIONS_PER_DOMAIN).toBe(
+      MAX_INVITATIONS_PER_DOMAIN
+    );
+    expect(securityEngine.RUNTIME_MAX_ACCESS_RECORDS).toBe(MAX_ACCESS_RECORDS);
+    expect(securityEngine.RUNTIME_MAX_AUTH_HEADERS_BYTES).toBe(
+      MAX_AUTH_HEADERS_BYTES
+    );
+    expect(securityEngine.RUNTIME_PRO_GATE_VERSION).toBe(PRO_GATE_VERSION);
+    expect(securityEngine.RUNTIME_PRO_GATE_TOKEN_TTL_MS).toBe(
+      PRO_GATE_TOKEN_TTL_MS
+    );
+    expect(securityEngine.RUNTIME_PRO_GATE_CLOCK_SKEW_MS).toBe(
+      PRO_GATE_CLOCK_SKEW_MS
+    );
+    expect(securityEngine.RUNTIME_MAX_OUTBOUND_ATTACHMENTS).toBe(
+      MAX_OUTBOUND_ATTACHMENTS
+    );
+    expect(securityEngine.RUNTIME_MAX_INBOUND_STORED_ATTACHMENTS).toBe(
+      MAX_INBOUND_STORED_ATTACHMENTS
+    );
+    expect(securityEngine.RUNTIME_MAX_SINGLE_ATTACHMENT_BYTES).toBe(
+      MAX_SINGLE_ATTACHMENT_BYTES
+    );
+    expect(securityEngine.RUNTIME_MAX_TOTAL_ATTACHMENT_BYTES).toBe(
+      MAX_TOTAL_ATTACHMENT_BYTES
+    );
+    expect(securityEngine.RUNTIME_MAX_ATTACHMENT_FILENAME_CHARS).toBe(
+      MAX_ATTACHMENT_FILENAME_CHARS
+    );
+    expect(securityEngine.RUNTIME_MAX_PENDING_ATTACHMENTS_PER_MAILBOX).toBe(
+      MAX_PENDING_ATTACHMENTS_PER_MAILBOX
+    );
+    expect(securityEngine.RUNTIME_PENDING_ATTACHMENT_TTL_MS).toBe(
+      PENDING_ATTACHMENT_TTL_MS
+    );
+    expect(securityEngine.RUNTIME_UPLOAD_REGISTRATION_WINDOW_MS).toBe(
+      UPLOAD_REGISTRATION_WINDOW_MS
+    );
+    expect(securityEngine.RUNTIME_CLAIM_PENDING_EXTEND_MS).toBe(
+      CLAIM_PENDING_EXTEND_MS
+    );
+    expect(securityEngine.RUNTIME_BLOCKED_ATTACHMENT_EXTENSION_COUNT).toBe(
+      BLOCKED_ATTACHMENT_EXTENSIONS.size
+    );
+    expect(securityEngine.RUNTIME_ALLOWED_ATTACHMENT_MIME_COUNT).toBe(
+      ALLOWED_ATTACHMENT_MIME_TYPES.size
+    );
+    expect(securityEngine.RUNTIME_EXTENSION_TO_SAFE_MIME_COUNT).toBe(
+      Object.keys(EXTENSION_TO_SAFE_MIME).length
+    );
+    expect(Array.from(securityEngine.SECURITY_BLOCKED_ATTACHMENT_EXTENSIONS)).toEqual(
+      Array.from(BLOCKED_ATTACHMENT_EXTENSIONS)
+    );
+    expect(Array.from(securityEngine.SECURITY_ALLOWED_ATTACHMENT_MIME_TYPES)).toEqual(
+      Array.from(ALLOWED_ATTACHMENT_MIME_TYPES)
+    );
+    expect(securityEngine.SECURITY_EXTENSION_TO_SAFE_MIME).toEqual(
+      EXTENSION_TO_SAFE_MIME
+    );
+  });
+
+  test("matches live convex/lib/svix.ts WebCrypto verification, constantTimeEqual, HTTP status ordering, trim semantics, and candidate caps 1:1", async () => {
+    const rawSecretB64 = Buffer.from(
+      "hustlemail-parity-svix-key-rfc2606-example.com",
+      "utf8"
+    ).toString("base64");
+    const prefixedSecret = ["wh", "sec", "_"].join("") + rawSecretB64;
+    const nowSec = 1766844000;
+    const rawBody = JSON.stringify({
+      type: "email.received",
+      data: { domain: "example.com" },
+    });
+    const svixId = "msg_parity_01";
+    const svixTimestamp = String(nowSec - 45);
+    const validSig = securityEngine.computeSvixSignatureV1Sync({
+      secret: prefixedSecret,
+      svixId,
+      svixTimestamp,
+      rawBody,
+    });
+
+    // Constant-time equal parity
+    for (const [a, b] of [
+      ["abc", "abc"],
+      ["abc", "abd"],
+      ["abc", "ab"],
+      ["", ""],
+      ["héllo", "héllo"],
+    ]) {
+      expect(securityEngine.constantTimeEqualSecurity(a, b)).toBe(
+        constantTimeEqual(a, b)
+      );
+    }
+
+    // Direct verifySvixSignature differential parity (including exact trim, 300s boundary, 10-candidate cap)
+    const tenBogus = Array.from({ length: 10 }, (_, i) => `v1,bogus${i}`).join(
+      " "
+    );
+    const nineBogusPlusValid = `${Array.from({ length: 9 }, (_, i) => `v1,bogus${i}`).join(" ")} ${validSig}`;
+    const tenBogusPlusValid = `${tenBogus} ${validSig}`;
+
+    const directCases = [
+      { secret: prefixedSecret, svixId, svixTimestamp, svixSignature: validSig, rawBody, nowSeconds: nowSec },
+      { secret: rawSecretB64, svixId, svixTimestamp, svixSignature: `  ${validSig}  `, rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId: ` ${svixId} `, svixTimestamp, svixSignature: validSig, rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId, svixTimestamp: ` ${svixTimestamp}`, svixSignature: validSig, rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId, svixTimestamp: "not-a-number", svixSignature: validSig, rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId, svixTimestamp: String(nowSec - 300), svixSignature: securityEngine.computeSvixSignatureV1Sync({ secret: prefixedSecret, svixId, svixTimestamp: String(nowSec - 300), rawBody }), rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId, svixTimestamp: String(nowSec - 301), svixSignature: securityEngine.computeSvixSignatureV1Sync({ secret: prefixedSecret, svixId, svixTimestamp: String(nowSec - 301), rawBody }), rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId: "a".repeat(257), svixTimestamp, svixSignature: validSig, rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId, svixTimestamp: "1".repeat(21), svixSignature: validSig, rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId, svixTimestamp, svixSignature: "v1," + "a".repeat(2046), rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId, svixTimestamp, svixSignature: nineBogusPlusValid, rawBody, nowSeconds: nowSec },
+      { secret: prefixedSecret, svixId, svixTimestamp, svixSignature: tenBogusPlusValid, rawBody, nowSeconds: nowSec },
+      { secret: "!!!bad-b64!!!", svixId, svixTimestamp, svixSignature: validSig, rawBody, nowSeconds: nowSec },
+      { secret: ["wh", "sec", "_"].join(""), svixId, svixTimestamp, svixSignature: validSig, rawBody, nowSeconds: nowSec },
+      { secret: "", svixId, svixTimestamp, svixSignature: validSig, rawBody, nowSeconds: nowSec },
+    ];
+
+    for (const c of directCases) {
+      const live = await verifySvixSignature(c);
+      const mirrored = securityEngine.verifySecuritySvixSignature(c);
+      expect(mirrored).toEqual(live);
+    }
+
+    // Full HTTP handler differential parity (exact order: 503 -> 400 missing -> 400 invalid headers -> 413 -> 401 -> 400 JSON -> 200)
+    const oversizedBody = "x".repeat(MAX_WEBHOOK_BODY_BYTES + 1);
+    const badJsonBody = "[1,2,3]";
+    const badJsonSig = securityEngine.computeSvixSignatureV1Sync({
+      secret: prefixedSecret,
+      svixId,
+      svixTimestamp,
+      rawBody: badJsonBody,
+    });
+
+    const httpCases = [
+      { secret: undefined, headers: {}, body: rawBody },
+      { secret: prefixedSecret, headers: { "svix-id": svixId }, body: rawBody },
+      { secret: prefixedSecret, headers: { "svix-id": "bad id", "svix-timestamp": svixTimestamp, "svix-signature": validSig }, body: rawBody },
+      { secret: prefixedSecret, headers: { "svix-id": svixId, "svix-timestamp": "not-digits", "svix-signature": validSig }, body: oversizedBody },
+      { secret: prefixedSecret, headers: { "svix-id": svixId, "svix-timestamp": "not-digits", "svix-signature": validSig }, body: rawBody },
+      { secret: prefixedSecret, headers: { "svix-id": svixId, "svix-timestamp": svixTimestamp, "svix-signature": "v1,wrong" }, body: rawBody },
+      { secret: prefixedSecret, headers: { "svix-id": svixId, "svix-timestamp": svixTimestamp, "svix-signature": badJsonSig }, body: badJsonBody },
+      { secret: prefixedSecret, headers: { "svix-id": ` ${svixId} `, "svix-timestamp": ` ${svixTimestamp} `, "svix-signature": ` ${validSig} ` }, body: rawBody },
+    ];
+
+    for (const c of httpCases) {
+      const req = new Request("https://example.convex.site/webhooks/resend", {
+        method: "POST",
+        headers: c.headers,
+        body: c.body,
+      });
+      const liveRes = await handleResendWebhookRequest(req, c.secret, {
+        nowSeconds: nowSec,
+      });
+      const liveJson = await liveRes.json();
+      const mirrored = securityEngine.evaluateSecurityResendWebhook({
+        secret: c.secret,
+        svixId: c.headers["svix-id"],
+        svixTimestamp: c.headers["svix-timestamp"],
+        svixSignature: c.headers["svix-signature"],
+        rawBody: c.body,
+        nowSeconds: nowSec,
+      });
+
+      expect(mirrored.status).toBe(liveRes.status);
+      if (liveRes.status === 200) {
+        expect(mirrored.ok).toBe(true);
+        expect(mirrored.eventType).toBe(liveJson.eventType);
+        expect(mirrored.svixId).toBe(liveJson.svixId);
+      } else {
+        expect(mirrored.ok).toBe(false);
+        expect(mirrored.error).toBe(liveJson.error);
+      }
+    }
+  });
+
+  test("matches live dkim_node, dkim_shared, pro_gate, auth, auth_config, domains, and attachments 1:1", async () => {
+    // 1. DKIM master key parsing (hex before base64 + canonical base64)
+    const hex64 = "ab".repeat(32);
+    const hex48 = "ab".repeat(24); // 192 bits — must NOT fall through to base64
+    const b64Key = Buffer.alloc(32, 0x42).toString("base64");
+    for (const candidate of [hex64, hex48, b64Key, "short", `${b64Key.slice(0, -1)}B`, ""]) {
+      const live = parseMasterEncryptionKey(candidate);
+      const mirrored = securityEngine.parseSecurityMasterEncryptionKey(candidate);
+      expect(mirrored === null ? null : Buffer.from(mirrored)).toEqual(live);
+    }
+
+    // 2. Real encrypted DKIM envelope + real & synthetic RSA-2048 SPKI validation + DNS TXT + From alignment
+    const pair = generateDkimKeyPair(1766844000000);
+    const aad = buildDkimKeyAad("dom_example_01", pair.selector);
+    expect(securityEngine.buildSecurityDkimKeyAad("dom_example_01", pair.selector)).toBe(aad);
+    const realMaster = Buffer.alloc(32, 0x7a);
+    const realEnvelope = encryptDkimPrivateKey(pair.privateKeyPem, aad, realMaster);
+    expect(securityEngine.inspectSecurityDkimEnvelope(realEnvelope).valid).toBe(true);
+    expect(securityEngine.inspectSecurityDkimEnvelope("v1:bad:iv:tag:ct").valid).toBe(false);
+    expect(securityEngine.inspectSecurityDkimEnvelope("-----BEGIN PRIVATE KEY-----").valid).toBe(false);
+
+    // Synthetic RFC-2606 SPKI fixtures in security-engine must pass REAL convex/lib/dkim_shared.ts
+    for (const opt of securityEngine.SECURITY_DOMAIN_OPTIONS) {
+      expect(parseRsaSpkiPublicKeyBits(opt.spkiBase64)).toEqual({
+        valid: true,
+        modulusBits: 2048,
+      });
+      expect(isValidDkimPublicKey(opt.spkiBase64)).toBe(true);
+      expect(securityEngine.parseSecurityRsaSpkiPublicKeyBits(opt.spkiBase64)).toEqual(
+        parseRsaSpkiPublicKeyBits(opt.spkiBase64)
+      );
+      expect(securityEngine.inspectSecurityDkimEnvelope(opt.envelope).valid).toBe(true);
+    }
+    expect(securityEngine.parseSecurityRsaSpkiPublicKeyBits(pair.publicKeyBase64)).toEqual(
+      parseRsaSpkiPublicKeyBits(pair.publicKeyBase64)
+    );
+
+    // Selector length (<= 63) & FQDN (<= 253) parity
+    for (const sel of ["hm202612a1b2c3d4", "a".repeat(22), "a".repeat(63), "a".repeat(64), "-bad", ""]) {
+      expect(securityEngine.normalizeSecurityDkimSelector(sel)).toBe(
+        normalizeDkimSelector(sel)
+      );
+      expect(securityEngine.isValidSecurityDkimFqdn(sel, "example.com")).toBe(
+        isValidDkimFqdn(sel, "example.com")
+      );
+    }
+
+    // isDomainDkimVerified / isDomainSendReady (including in-flight verifying with prev=verified)
+    for (const dom of [
+      { status: "active", dkimStatus: "verified", dnsVerificationState: "verified", dkimSelector: pair.selector, dkimPublicKey: pair.publicKeyBase64 },
+      { status: "active", dkimStatus: "verified", dnsVerificationState: "verifying", dnsVerifyPreviousState: "verified", dkimSelector: pair.selector, dkimPublicKey: pair.publicKeyBase64 },
+      { status: "active", dkimStatus: "verified", dnsVerificationState: "verifying", dnsVerifyPreviousState: "pending", dkimSelector: pair.selector, dkimPublicKey: pair.publicKeyBase64 },
+      { status: "suspended", dkimStatus: "verified", dnsVerificationState: "verified", dkimSelector: pair.selector, dkimPublicKey: pair.publicKeyBase64 },
+    ]) {
+      expect(securityEngine.isSecurityDomainDkimVerified(dom)).toBe(
+        isDomainDkimVerified(dom)
+      );
+      expect(securityEngine.isSecurityDomainSendReady(dom)).toBe(
+        isDomainSendReady(dom)
+      );
+    }
+
+    // parseDkimTxtRecord & evaluateDkimTxtLookup parity (including >32B, >180B, >512B multi-byte UTF-8 truncation)
+    const validTxt = `v=DKIM1; k=rsa; p=${pair.publicKeyBase64}`;
+    const longValidTxtWithNote = `${validTxt}; n=${"é".repeat(120)}${"z".repeat(200)}`;
+    const longInvalidTag = `v=DKIM1; ${"BADTAG_É".repeat(6)}=1; p=${pair.publicKeyBase64}`;
+    const longInvalidTxt = `v=DKIM1; k=ed25519; n=${"漢".repeat(70)}; p=${pair.publicKeyBase64}`;
+    for (const rawTxt of [
+      validTxt,
+      longValidTxtWithNote,
+      longInvalidTag,
+      longInvalidTxt,
+      "v=DKIM1; k=rsa; p=",
+      "V=DKIM1; k=rsa; p=AAAA",
+      `v=DKIM1; k=rsa; p=${pair.publicKeyBase64}; p=`,
+      `v=DKIM1; k=ed25519; p=${pair.publicKeyBase64}`,
+      `v=DKIM1; k=rsa; h=sha1; p=${pair.publicKeyBase64}`,
+    ]) {
+      expect(securityEngine.parseSecurityDkimTxtRecord(rawTxt)).toEqual(
+        parseDkimTxtRecord(rawTxt)
+      );
+    }
+    for (const rrset of [
+      [[validTxt]],
+      [[longValidTxtWithNote]],
+      [[longInvalidTxt]],
+      [[validTxt], ["v=DKIM1; k=rsa; p="]],
+      [],
+      [["v=DKIM1; k=rsa; p=AAAA"]],
+    ]) {
+      expect(
+        securityEngine.evaluateSecurityDkimTxtLookup(rrset, pair.publicKeyBase64)
+      ).toEqual(evaluateDkimTxtLookup(rrset, pair.publicKeyBase64));
+    }
+
+    // RFC 5322 From alignment (separate from public domain validation!)
+    for (const fromHdr of [
+      "security@example.com",
+      "Ops <ops@ops.example.com>",
+      '"user@example.com" <spoof@evil.invalid>',
+      "a@example.com, b@example.com",
+      "bad@example.com\r\nX-Inject: 1",
+    ]) {
+      expect(securityEngine.extractSecurityFromHeaderDomain(fromHdr)).toBe(
+        extractFromHeaderDomain(fromHdr)
+      );
+    }
+    expect(securityEngine.isSecurityDomainAligned("ops.example.com", "example.com")).toBe(
+      isDomainAligned("ops.example.com", "example.com")
+    );
+    expect(securityEngine.isSecurityDomainAligned("evil.test", "evil.test")).toBe(
+      isDomainAligned("evil.test", "evil.test")
+    );
+
+    // 3. Pro Gate bit-for-bit HMAC parity
+    const proSecret = "pro-gate-parity-secret-rfc2606-v1";
+    const proNow = 1766844000000;
+    const proPayload = {
+      userId: "user_rfc2606_01",
+      mailboxId: "mbx_rfc2606_01",
+      action: "domains:resendSync",
+      targetId: buildDomainTestEmailTargetId("dom_01", "Security@Example.com"),
+    };
+    expect(
+      securityEngine.buildSecurityDomainTestEmailTargetId(
+        "dom_01",
+        "Security@Example.com"
+      )
+    ).toBe(proPayload.targetId);
+    expect(
+      securityEngine.buildSecurityBulkLabelTargetId("lbl_1", ["m2", "m1", "m2"])
+    ).toBe(buildBulkLabelTargetId("lbl_1", ["m2", "m1", "m2"]));
+
+    const liveProToken = await signProGateToken({
+      secret: proSecret,
+      payload: proPayload,
+      nowMs: proNow,
+    });
+    const syncProToken = securityEngine.signSecurityProGateTokenSync({
+      secret: proSecret,
+      payload: proPayload,
+      nowMs: proNow,
+    });
+    expect(syncProToken).toBe(liveProToken);
+
+    for (const checkNow of [
+      proNow,
+      proNow + PRO_GATE_TOKEN_TTL_MS + 1,
+      proNow - PRO_GATE_CLOCK_SKEW_MS - 1,
+    ]) {
+      expect(
+        securityEngine.verifySecurityProGateTokenSync({
+          secret: proSecret,
+          token: liveProToken,
+          payload: proPayload,
+          nowMs: checkNow,
+        })
+      ).toEqual(
+        await verifyProGateToken({
+          secret: proSecret,
+          token: liveProToken,
+          payload: proPayload,
+          nowMs: checkNow,
+        })
+      );
+    }
+
+    // 4. Auth, AuthConfig, Public Domain & Attachment Safety parity
+    for (const id of [
+      { email: "Owner@Example.com", emailVerified: true },
+      { email: "Owner@Example.com", emailVerified: false },
+      { email: "  ", emailVerified: true },
+    ]) {
+      expect(securityEngine.getSecurityVerifiedIdentityEmail(id)).toBe(
+        getVerifiedIdentityEmail(id)
+      );
+    }
+    expect(securityEngine.normalizeSecurityClerkIssuerDomain("https://clerk.example.com///")).toBe(
+      normalizeIssuerDomain("https://clerk.example.com///")
+    );
+    expect(
+      securityEngine.resolveSecurityClerkIssuerDomain(
+        () => {
+          throw new Error("missing");
+        },
+        () => "https://fallback.example.com/"
+      )
+    ).toBe(
+      resolveClerkIssuerDomain(
+        () => {
+          throw new Error("missing");
+        },
+        () => "https://fallback.example.com/"
+      )
+    );
+
+    for (const host of [
+      "example.com",
+      "ops.example.com",
+      "acme.internal",
+      "test.example",
+      "127.0.0.1",
+      "localhost",
+      "a".repeat(221) + ".com",
+    ]) {
+      expect(securityEngine.isValidSecurityPublicDomainName(host)).toBe(
+        isValidPublicDomainName(host)
+      );
+    }
+
+    for (const url of [
+      "https://files.example.com/a.pdf",
+      "http://files.example.com/a.pdf",
+      "https://files.example.com:8443/a.pdf",
+      "https://user:pass@files.example.com/a.pdf",
+      "https://metadata.google.internal/computeMetadata/v1/",
+      "https://127.0.0.1.nip.io/secret",
+      "https://nip.io/ok",
+      "https://sub.sslip.io/a",
+    ]) {
+      expect(securityEngine.isSafeSecurityAttachmentFetchUrl(url)).toBe(
+        isSafeAttachmentFetchUrl(url)
+      );
+    }
+
+    for (const policyInput of [
+      { filename: "invoice.pdf", contentType: "application/pdf", size: 1024 },
+      { filename: "evil.exe.", contentType: "application/octet-stream", size: 512 },
+      { filename: "vector.svg", contentType: "image/svg+xml", size: 512 },
+      { filename: "huge.pdf", contentType: "application/pdf", size: 6 * 1024 * 1024 },
+      { filename: "safe.txt", contentType: "application/octet-stream", size: 64 },
+    ]) {
+      expect(securityEngine.validateSecurityAttachmentPolicy(policyInput)).toEqual(
+        validateAttachmentPolicy(policyInput)
+      );
+      expect(securityEngine.extractSecurityNormalizedExtension(policyInput.filename)).toBe(
+        extractNormalizedExtension(policyInput.filename)
+      );
+      expect(securityEngine.sanitizeSecurityAttachmentFilename(policyInput.filename)).toBe(
+        sanitizeAttachmentFilename(policyInput.filename)
+      );
+    }
+
+    expect(securityEngine.clampSecuritySingleAttachmentMax(50 * 1024 * 1024)).toBe(
+      clampEffectiveSingleAttachmentMax(50 * 1024 * 1024)
+    );
+
+    for (const sample of [
+      new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      new Uint8Array([0x4d, 0x5a, 0x90, 0x00]),
+      new Uint8Array([0x7f, 0x45, 0x4c, 0x46]),
+      new Uint8Array([0x23, 0x21, 0x2f, 0x62]),
+      new TextEncoder().encode("  <svg onload=alert(1)>"),
+      new TextEncoder().encode("<?xml version=\"1.0\"?><svg/>"),
+    ]) {
+      expect(securityEngine.hasSecurityActiveContentSignature(sample)).toBe(
+        hasDisallowedActiveContentSignature(sample)
+      );
+    }
+
+    expect(
+      securityEngine.buildSecurityAttachmentContentDisposition("r\u202eport;bad.pdf")
+    ).toBe(buildAttachmentContentDisposition("r\u202eport;bad.pdf"));
+    expect(
+      securityEngine.buildSecurityHardenedDownloadHeaders({
+        filename: "invoice.pdf",
+        contentType: "image/svg+xml",
+        contentLength: 4096,
+        includeVary: true,
+      })
+    ).toEqual(
+      buildHardenedAttachmentDownloadHeaders({
+        filename: "invoice.pdf",
+        contentType: "image/svg+xml",
+        contentLength: 4096,
+        includeVary: true,
+      })
+    );
   });
 });
 

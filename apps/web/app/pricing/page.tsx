@@ -163,7 +163,7 @@ export default function PricingPage() {
           >
             Compare plans &amp; explore deployment guides
           </h2>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <a
               href="/compare/flat-rate-vs-per-seat-email"
               className="group rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors"
@@ -217,6 +217,44 @@ export default function PricingPage() {
               </div>
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-accent-300">
                 Open deliverability simulator
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </a>
+
+            <a
+              href="/docs/security#security-architecture-inspector"
+              className="group rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors"
+            >
+              <div className="space-y-1">
+                <h3 className="text-base font-semibold text-white group-hover:text-accent-300 transition-colors">
+                  Security Architecture &amp; Webhooks
+                </h3>
+                <p className="text-sm text-zinc-400">
+                  Audit Svix HMAC verification, AES-256-GCM RSA-2048 DKIM keys,
+                  Clerk RBAC, and hardened attachments.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-accent-300">
+                Open security inspector
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </a>
+
+            <a
+              href="/docs#playground"
+              className="group rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors"
+            >
+              <div className="space-y-1">
+                <h3 className="text-base font-semibold text-white group-hover:text-accent-300 transition-colors">
+                  mail.config.ts Playground &amp; Docs
+                </h3>
+                <p className="text-sm text-zinc-400">
+                  Test live Zod schemas, route resolution, and RFC 1035 DNS
+                  formatting on RFC 2606 example domains.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-accent-300">
+                Open config playground
                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
             </a>

@@ -13,6 +13,7 @@ const STATIC_OG_SEGMENTS = [
   "docs/dns",
   "docs/spam-and-routing",
   "docs/deliverability",
+  "docs/security",
   "demo",
   "compare",
   "use-cases",
@@ -70,11 +71,16 @@ const nextConfig: NextConfig = {
           },
         ],
       },
-      // Strictly apply public Cache-Control ONLY to the 40 concrete allowlisted OG/Twitter PNG
-      // paths so unknown-slug 404 responses never inherit CDN caching.
+      // Strictly apply explicit image/png Content-Type and public Cache-Control ONLY to the
+      // 42 concrete allowlisted OG/Twitter PNG paths so unknown-slug 404 responses never
+      // inherit image/png or CDN caching.
       ...CONCRETE_OG_IMAGE_PATHS.map((source) => ({
         source,
         headers: [
+          {
+            key: "Content-Type",
+            value: "image/png",
+          },
           {
             key: "X-Content-Type-Options",
             value: "nosniff",

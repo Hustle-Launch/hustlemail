@@ -17,6 +17,8 @@ const STATIC_OG_IMAGE_ROUTES = [
   "/docs/spam-and-routing/twitter-image",
   "/docs/deliverability/opengraph-image",
   "/docs/deliverability/twitter-image",
+  "/docs/security/opengraph-image",
+  "/docs/security/twitter-image",
   "/compare/opengraph-image",
   "/compare/twitter-image",
   "/use-cases/opengraph-image",
@@ -44,8 +46,8 @@ function isDisallowedByRobots(pathname, disallowRules) {
 }
 
 describe("public indexing and private authentication", () => {
-  test("public documents, docs, acquisition routes, llms.txt, and all 40 static OG/Twitter routes never enter the Clerk handshake", () => {
-    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(40);
+  test("public documents, docs, acquisition routes, llms.txt, and all 42 static OG/Twitter routes never enter the Clerk handshake", () => {
+    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(42);
 
     const publicPaths = [
       "/",
@@ -54,6 +56,7 @@ describe("public indexing and private authentication", () => {
       "/docs/dns",
       "/docs/spam-and-routing",
       "/docs/deliverability",
+      "/docs/security",
       "/compare",
       ...COMPARE_SLUGS.map((slug) => `/compare/${slug}`),
       "/use-cases",
@@ -126,7 +129,7 @@ describe("public indexing and private authentication", () => {
     }
   });
 
-  test("the sitemap advertises the exact 21 crawlable public HTML pages", () => {
+  test("the sitemap advertises the exact 22 crawlable public HTML pages", () => {
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://mail.hustlelaunch.com",
       "https://mail.hustlelaunch.com/pricing",
@@ -134,6 +137,7 @@ describe("public indexing and private authentication", () => {
       "https://mail.hustlelaunch.com/docs/dns",
       "https://mail.hustlelaunch.com/docs/spam-and-routing",
       "https://mail.hustlelaunch.com/docs/deliverability",
+      "https://mail.hustlelaunch.com/docs/security",
       "https://mail.hustlelaunch.com/compare",
       "https://mail.hustlelaunch.com/compare/flat-rate-vs-per-seat-email",
       "https://mail.hustlelaunch.com/compare/config-as-code-vs-admin-console-email",

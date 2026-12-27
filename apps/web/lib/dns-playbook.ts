@@ -128,6 +128,11 @@ export const DNS_DOCS_BOTTOM_SECONDARY_LINKS: readonly DnsDocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "Security Architecture & Webhook Inspector",
+      href: "/docs/security",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,
