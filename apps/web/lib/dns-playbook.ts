@@ -123,6 +123,11 @@ export const DNS_DOCS_BOTTOM_SECONDARY_LINKS: readonly DnsDocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "Outbound Deliverability & Retry Simulator",
+      href: "/docs/deliverability",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,

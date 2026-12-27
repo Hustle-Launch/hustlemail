@@ -16,14 +16,18 @@ import {
   resolveMailboxAccess,
 } from "../convex/lib/auth";
 import {
+  MAX_ACTIVE_OUTBOUND_PER_MAILBOX,
   MAX_ACTIVATION_EVENTS_PER_ACTION,
   MAX_ACTIVATION_RECENT_EVENTS,
+  MAX_BUFFERED_DELIVERY_EVENTS,
   MAX_BULK_DELETE_BATCH,
   MAX_BULK_MESSAGE_BATCH,
   MAX_INBOUND_ATTACHMENTS,
   MAX_LABEL_NAME_CHARS,
   MAX_LABELS_PER_MAILBOX,
   MAX_LABELS_PER_MESSAGE,
+  MAX_MESSAGE_BODY_BYTES,
+  MAX_OUTBOUND_BATCH_SIZE,
   MAX_RULE_CONDITION_CHARS,
   MAX_RULE_LABELS_APPLIED_PER_MESSAGE,
   MAX_RULE_NAME_CHARS,
@@ -45,6 +49,7 @@ import {
   utf8ByteLength,
 } from "../convex/lib/limits";
 import {
+  RESEND_DELIVERY_EVENT_MAP,
   applyDeliveryEventToMessage,
   classifyResendBounce,
   extractResendWebhookTags,
@@ -53,6 +58,7 @@ import {
   processResendDeliveryEvent,
   recordDeliveryEventHandler,
   removeSuppressionHandler,
+  transitionSingleRecipientDelivery,
 } from "../convex/lib/delivery";
 import {
   MAX_INBOUND_STORED_ATTACHMENTS,
@@ -157,6 +163,9 @@ import {
   updateRuleHandler,
 } from "../convex/lib/rules";
 import {
+  OUTBOUND_TOKEN_TTL_MS,
+  SENT_RECEIPT_CLOCK_SKEW_MS,
+  SENT_RECEIPT_TTL_MS,
   computeOutboundPayloadHash,
   signOutboundEnqueueToken,
   signOutboundRetryToken,
@@ -181,11 +190,17 @@ import {
   saveDraftHandler,
 } from "../convex/lib/drafts";
 import {
+  MAX_MANUAL_RETRIES,
   MAX_OUTBOUND_ATTEMPTS,
+  OUTBOUND_BASE_DELAY_MS,
   OUTBOUND_IDEMPOTENCY_WINDOW_MS,
   OUTBOUND_LOCK_LEASE_MS,
+  OUTBOUND_MANUAL_NUDGE_COOLDOWN_MS,
+  OUTBOUND_MAX_DELAY_MS,
+  OUTBOUND_MIN_RETRY_AFTER_MS,
   buildResendIdempotencyHeader,
   cancelFailedOutboundHandler,
+  checkOutboundFromAddressAllowed,
   claimOutboundAttemptHandler,
   classifyProviderFailure,
   completeOutboundSendHandler,
@@ -193,11 +208,16 @@ import {
   dispatchDueOutboundBatchHandler,
   enqueueOutboundHandler,
   getOutboundRetryStateHandler,
+  getPlatformFallbackFromAddress,
+  isUncertainWindowExpired,
   listOutboundByMailboxHandler,
+  parseStrictOutboundFromEmail,
   recordOutboundAttemptFailureHandler,
   retryFailedOutboundHandler,
 } from "../convex/lib/outbound";
 import {
+  RESEND_REQUEST_TIMEOUT_MS,
+  WORKER_ATTACHMENT_CONCURRENCY,
   parseRetryAfterMs,
   processOutboundItemHandler,
 } from "../convex/lib/outbound_worker";
@@ -236,6 +256,55 @@ import {
   evaluateSimulatorInboxRules,
   matchesSimulatorInboxRule,
 } from "../apps/web/lib/spam-routing-engine";
+import {
+  DELIVERABILITY_FALLBACK_FROM,
+  RUNTIME_DNS_VERIFY_LEASE_MS,
+  RUNTIME_HMAC_CLOCK_SKEW_MS,
+  RUNTIME_MAX_ACTIVE_OUTBOUND_PER_MAILBOX,
+  RUNTIME_MAX_BUFFERED_DELIVERY_EVENTS,
+  RUNTIME_MAX_DAILY_RESEND_SYNCS_PER_OWNER,
+  RUNTIME_MAX_DAILY_TEST_EMAILS_PER_OWNER,
+  RUNTIME_MAX_MANUAL_RETRIES,
+  RUNTIME_MAX_MESSAGE_BODY_BYTES,
+  RUNTIME_MAX_OUTBOUND_ATTEMPTS,
+  RUNTIME_MAX_OUTBOUND_BATCH_SIZE,
+  RUNTIME_MAX_RESEND_DOMAIN_RESPONSE_BYTES,
+  RUNTIME_MAX_RESEND_LIST_PAGES,
+  RUNTIME_MAX_RESEND_RECORDS_STORED,
+  RUNTIME_MAX_SCHEDULED_DNS_RETRIES,
+  RUNTIME_MAX_SCHEDULED_RESEND_RETRIES,
+  RUNTIME_OUTBOUND_BASE_DELAY_MS,
+  RUNTIME_OUTBOUND_IDEMPOTENCY_WINDOW_MS,
+  RUNTIME_OUTBOUND_LOCK_LEASE_MS,
+  RUNTIME_OUTBOUND_MANUAL_NUDGE_COOLDOWN_MS,
+  RUNTIME_OUTBOUND_MAX_DELAY_MS,
+  RUNTIME_OUTBOUND_MIN_RETRY_AFTER_MS,
+  RUNTIME_OUTBOUND_TOKEN_TTL_MS,
+  RUNTIME_PRO_GATE_TOKEN_TTL_MS,
+  RUNTIME_RESEND_DELIVERY_EVENT_MAP,
+  RUNTIME_RESEND_LIST_PAGE_LIMIT,
+  RUNTIME_RESEND_PER_REQUEST_TIMEOUT_MS,
+  RUNTIME_RESEND_REQUEST_TIMEOUT_MS,
+  RUNTIME_RESEND_RETRY_AFTER_MAX_MS,
+  RUNTIME_RESEND_RETRY_AFTER_MIN_MS,
+  RUNTIME_RESEND_SYNC_COOLDOWN_MS,
+  RUNTIME_RESEND_SYNC_DEADLINE_MS,
+  RUNTIME_RESEND_VERIFY_DEADLINE_MS,
+  RUNTIME_SENT_RECEIPT_TTL_MS,
+  RUNTIME_TEST_EMAIL_COOLDOWN_MS,
+  RUNTIME_WORKER_ATTACHMENT_CONCURRENCY,
+  buildDeliverabilityIdempotencyHeader,
+  checkDeliverabilityFromAddressAllowed,
+  classifyDeliverabilityProviderFailure,
+  classifyDeliverabilityResendBounce,
+  computeDeliverabilityRetryDelayMs,
+  getDeliverabilityFallbackFromAddress,
+  isDeliverabilityResendVerified,
+  isDeliverabilityUncertainExpired,
+  normalizeDeliverabilityResendStatus,
+  parseStrictDeliverabilityFromEmail,
+  transitionDeliverabilityRecipientStatus,
+} from "../apps/web/lib/deliverability-engine";
 import {
   ACTIVITY_LOG_TTL_MS,
   backfillStatsStep,
@@ -294,9 +363,12 @@ import {
   updateDomainConfigHandler,
 } from "../convex/lib/domains";
 import {
+  DNS_VERIFY_LEASE_MS,
   MAX_DAILY_RESEND_SYNCS_PER_OWNER,
+  MAX_RESEND_RECORDS_STORED,
   MAX_SCHEDULED_DNS_RETRIES,
   MAX_SCHEDULED_RESEND_RETRIES,
+  RESEND_SYNC_COOLDOWN_MS,
   evaluateDkimTxtLookup,
   formatDkimTxtValue,
   formatFullDnsHost,
@@ -313,6 +385,14 @@ import {
   splitDnsTxtChunks,
 } from "../convex/lib/dkim_shared";
 import {
+  MAX_RESEND_DOMAIN_RESPONSE_BYTES,
+  MAX_RESEND_LIST_PAGES,
+  RESEND_LIST_PAGE_LIMIT,
+  RESEND_PER_REQUEST_TIMEOUT_MS,
+  RESEND_RETRY_AFTER_MAX_MS,
+  RESEND_RETRY_AFTER_MIN_MS,
+  RESEND_SYNC_DEADLINE_MS,
+  RESEND_VERIFY_DEADLINE_MS,
   createOrLookupResendDomain,
   isReservedPlatformResendDomain,
   normalizeResendDomainStatus,
@@ -320,7 +400,6 @@ import {
   sanitizeResendRecords,
   verifyAndFetchResendDomain,
 } from "../convex/lib/resend_domains";
-import { checkOutboundFromAddressAllowed } from "../convex/lib/outbound";
 import {
   buildDkimKeyAad,
   canonicalizeBodyRelaxed,
@@ -11572,6 +11651,260 @@ describe("public /docs/spam-and-routing simulator parity with live convex/lib ru
     };
     expect(matchesSimulatorInboxRule(spoofedMessage, emptyRule)).toBe(false);
     expect(matchesInboxRule(spoofedMessage, emptyRule)).toBe(false);
+  });
+});
+
+describe("public /docs/deliverability simulator parity with live convex/lib runtime", () => {
+  test("mirrors Convex outbound, worker, delivery, Resend sync, HMAC, and test-email constants 1:1", () => {
+    expect(DELIVERABILITY_FALLBACK_FROM).toBe(getPlatformFallbackFromAddress({}));
+    expect(RUNTIME_MAX_OUTBOUND_ATTEMPTS).toBe(MAX_OUTBOUND_ATTEMPTS);
+    expect(RUNTIME_MAX_MANUAL_RETRIES).toBe(MAX_MANUAL_RETRIES);
+    expect(RUNTIME_OUTBOUND_LOCK_LEASE_MS).toBe(OUTBOUND_LOCK_LEASE_MS);
+    expect(RUNTIME_OUTBOUND_BASE_DELAY_MS).toBe(OUTBOUND_BASE_DELAY_MS);
+    expect(RUNTIME_OUTBOUND_MAX_DELAY_MS).toBe(OUTBOUND_MAX_DELAY_MS);
+    expect(RUNTIME_OUTBOUND_MIN_RETRY_AFTER_MS).toBe(OUTBOUND_MIN_RETRY_AFTER_MS);
+    expect(RUNTIME_OUTBOUND_MANUAL_NUDGE_COOLDOWN_MS).toBe(
+      OUTBOUND_MANUAL_NUDGE_COOLDOWN_MS
+    );
+    expect(RUNTIME_OUTBOUND_IDEMPOTENCY_WINDOW_MS).toBe(
+      OUTBOUND_IDEMPOTENCY_WINDOW_MS
+    );
+    expect(RUNTIME_MAX_ACTIVE_OUTBOUND_PER_MAILBOX).toBe(
+      MAX_ACTIVE_OUTBOUND_PER_MAILBOX
+    );
+    expect(RUNTIME_MAX_OUTBOUND_BATCH_SIZE).toBe(MAX_OUTBOUND_BATCH_SIZE);
+    expect(RUNTIME_MAX_MESSAGE_BODY_BYTES).toBe(MAX_MESSAGE_BODY_BYTES);
+    expect(RUNTIME_MAX_BUFFERED_DELIVERY_EVENTS).toBe(
+      MAX_BUFFERED_DELIVERY_EVENTS
+    );
+    expect(RUNTIME_RESEND_REQUEST_TIMEOUT_MS).toBe(RESEND_REQUEST_TIMEOUT_MS);
+    expect(RUNTIME_WORKER_ATTACHMENT_CONCURRENCY).toBe(
+      WORKER_ATTACHMENT_CONCURRENCY
+    );
+    expect(RUNTIME_SENT_RECEIPT_TTL_MS).toBe(SENT_RECEIPT_TTL_MS);
+    expect(RUNTIME_OUTBOUND_TOKEN_TTL_MS).toBe(OUTBOUND_TOKEN_TTL_MS);
+    expect(RUNTIME_PRO_GATE_TOKEN_TTL_MS).toBe(PRO_GATE_TOKEN_TTL_MS);
+    expect(RUNTIME_HMAC_CLOCK_SKEW_MS).toBe(SENT_RECEIPT_CLOCK_SKEW_MS);
+    expect(RUNTIME_RESEND_SYNC_DEADLINE_MS).toBe(RESEND_SYNC_DEADLINE_MS);
+    expect(RUNTIME_RESEND_VERIFY_DEADLINE_MS).toBe(RESEND_VERIFY_DEADLINE_MS);
+    expect(RUNTIME_RESEND_PER_REQUEST_TIMEOUT_MS).toBe(
+      RESEND_PER_REQUEST_TIMEOUT_MS
+    );
+    expect(RUNTIME_MAX_RESEND_DOMAIN_RESPONSE_BYTES).toBe(
+      MAX_RESEND_DOMAIN_RESPONSE_BYTES
+    );
+    expect(RUNTIME_MAX_RESEND_LIST_PAGES).toBe(MAX_RESEND_LIST_PAGES);
+    expect(RUNTIME_RESEND_LIST_PAGE_LIMIT).toBe(RESEND_LIST_PAGE_LIMIT);
+    expect(RUNTIME_RESEND_RETRY_AFTER_MIN_MS).toBe(RESEND_RETRY_AFTER_MIN_MS);
+    expect(RUNTIME_RESEND_RETRY_AFTER_MAX_MS).toBe(RESEND_RETRY_AFTER_MAX_MS);
+    expect(RUNTIME_RESEND_SYNC_COOLDOWN_MS).toBe(RESEND_SYNC_COOLDOWN_MS);
+    expect(RUNTIME_MAX_DAILY_RESEND_SYNCS_PER_OWNER).toBe(
+      MAX_DAILY_RESEND_SYNCS_PER_OWNER
+    );
+    expect(RUNTIME_MAX_SCHEDULED_RESEND_RETRIES).toBe(
+      MAX_SCHEDULED_RESEND_RETRIES
+    );
+    expect(RUNTIME_MAX_SCHEDULED_DNS_RETRIES).toBe(MAX_SCHEDULED_DNS_RETRIES);
+    expect(RUNTIME_DNS_VERIFY_LEASE_MS).toBe(DNS_VERIFY_LEASE_MS);
+    expect(RUNTIME_MAX_RESEND_RECORDS_STORED).toBe(MAX_RESEND_RECORDS_STORED);
+    expect(RUNTIME_TEST_EMAIL_COOLDOWN_MS).toBe(TEST_EMAIL_COOLDOWN_MS);
+    expect(RUNTIME_MAX_DAILY_TEST_EMAILS_PER_OWNER).toBe(
+      MAX_DAILY_TEST_EMAILS_PER_OWNER
+    );
+    expect(RUNTIME_RESEND_DELIVERY_EVENT_MAP).toEqual(RESEND_DELIVERY_EVENT_MAP);
+  });
+
+  test("pure deliverability-engine functions match convex/lib/{outbound,delivery,resend_domains,dkim_shared}.ts 1:1", () => {
+    // 1. normalizeResendDomainStatus & isDomainResendVerified
+    for (const raw of [
+      "verified",
+      "not_started",
+      "pending",
+      "partially_verified",
+      "temporary_failure",
+      "failed",
+      "partially_failed",
+      "unexpected_state",
+      "",
+      null,
+      undefined,
+    ]) {
+      expect(normalizeDeliverabilityResendStatus(raw)).toEqual(
+        normalizeResendDomainStatus(raw)
+      );
+    }
+
+    for (const dom of [
+      { status: "active", resendDomainId: "dom_123", resendStatus: "verified" },
+      { status: "suspended", resendDomainId: "dom_123", resendStatus: "verified" },
+      { status: "active", resendDomainId: "dom_123", resendStatus: "pending" },
+      { status: "active", resendDomainId: "", resendStatus: "verified" },
+      { status: "active", resendDomainId: null, resendStatus: "verified" },
+    ]) {
+      expect(isDeliverabilityResendVerified(dom)).toBe(
+        isDomainResendVerified(dom)
+      );
+    }
+
+    // 2. parseStrictOutboundFromEmail, getPlatformFallbackFromAddress, checkOutboundFromAddressAllowed
+    for (const candidate of [
+      "founder@example.com",
+      "HustleMail <noreply@mail.hustlelaunch.com>",
+      "Founder <founder@example.com>",
+      "hustlemail <noreply@mail.hustlelaunch.com>",
+      "bad\r\n@example.com",
+      "user@a@example.com",
+      '"spoof@example.com" <evil@example.org>',
+      "",
+    ]) {
+      expect(parseStrictDeliverabilityFromEmail(candidate)).toBe(
+        parseStrictOutboundFromEmail(candidate)
+      );
+    }
+    expect(getDeliverabilityFallbackFromAddress("custom.example.org")).toBe(
+      getPlatformFallbackFromAddress({ HUSTLEMAIL_DOMAIN: "custom.example.org" })
+    );
+
+    const verifiedDom = {
+      name: "example.com",
+      status: "active",
+      resendDomainId: "dom_1",
+      resendStatus: "verified",
+    };
+    const pendingDom = {
+      name: "example.com",
+      status: "active",
+      resendDomainId: "dom_1",
+      resendStatus: "pending",
+    };
+    for (const dom of [verifiedDom, pendingDom]) {
+      for (const fromAddress of [
+        "HustleMail <noreply@mail.hustlelaunch.com>",
+        "hustlemail <noreply@mail.hustlelaunch.com>",
+        "founder@example.com",
+        "Founder <founder@example.com>",
+        "other@example.com",
+        "spoof@evil.example.org",
+      ]) {
+        expect(
+          checkDeliverabilityFromAddressAllowed({
+            fromAddress,
+            mailboxName: "founder",
+            domain: dom,
+          })
+        ).toEqual(
+          checkOutboundFromAddressAllowed({
+            fromAddress,
+            mailboxName: "founder",
+            domain: dom,
+            env: {},
+          })
+        );
+      }
+    }
+
+    // 3. Idempotency header, backoff delay, uncertain window & classifyProviderFailure
+    expect(buildDeliverabilityIdempotencyHeader("mbx-founder", "send-001")).toBe(
+      buildResendIdempotencyHeader("mbx-founder", "send-001")
+    );
+    for (const [attempt, rand, retryAfter] of [
+      [1, 0, undefined],
+      [1, 0.5, 30_000],
+      [3, 1, null],
+      [5, 0.25, 1_000],
+      [6, 0.75, 999_999],
+    ]) {
+      expect(
+        computeDeliverabilityRetryDelayMs(attempt, rand, retryAfter)
+      ).toBe(computeOutboundRetryDelayMs(attempt, rand, retryAfter));
+    }
+
+    const baseTime = 1_700_000_000_000;
+    for (const [uncertain, elapsed] of [
+      [false, 25 * 3600_000],
+      [true, 22 * 3600_000],
+      [true, 23 * 3600_000],
+      [true, 24 * 3600_000],
+    ]) {
+      expect(
+        isDeliverabilityUncertainExpired(
+          { deliveryUncertain: uncertain, firstAttemptAt: baseTime },
+          baseTime + elapsed
+        )
+      ).toBe(
+        isUncertainWindowExpired(
+          { deliveryUncertain: uncertain, firstAttemptAt: baseTime },
+          baseTime + elapsed
+        )
+      );
+    }
+
+    for (const failureInput of [
+      { isNetworkOrTimeout: true, isTimeout: true },
+      { isNetworkOrTimeout: true, isTimeout: false },
+      { statusCode: 409, errorName: "concurrent_idempotent_requests" },
+      { statusCode: 409, errorName: "invalid_idempotent_request" },
+      { statusCode: 429 },
+      { statusCode: 408 },
+      { statusCode: 425 },
+      { statusCode: 503 },
+      { statusCode: 401 },
+      { statusCode: 403 },
+      { statusCode: 400 },
+      { statusCode: 422 },
+      { statusCode: 418 },
+    ]) {
+      expect(classifyDeliverabilityProviderFailure(failureInput)).toEqual(
+        classifyProviderFailure(failureInput)
+      );
+    }
+
+    // 4. classifyResendBounce & transitionSingleRecipientDelivery
+    for (const rawBounce of [
+      null,
+      { type: "Permanent", subType: "General", message: "550 5.1.1 User unknown" },
+      { type: "Temporary", subType: "MailboxFull", message: "452 4.2.2 Full" },
+      { subType: "Greylisted", message: "Try again later" },
+      { message: "421 4.7.0 Deferred" },
+      { message: "554 5.7.1 Rejected" },
+    ]) {
+      expect(classifyDeliverabilityResendBounce(rawBounce)).toEqual(
+        classifyResendBounce(rawBounce)
+      );
+    }
+
+    const transitions = [
+      [undefined, { status: "sent", occurredAt: 100 }],
+      [
+        { status: "sent", updatedAt: 100 },
+        { status: "delivered", occurredAt: 200 },
+      ],
+      [
+        { status: "delivered", updatedAt: 200 },
+        { status: "delayed", occurredAt: 250 },
+      ],
+      [
+        { status: "bounced", bounceType: "soft", updatedAt: 200 },
+        { status: "delivered", occurredAt: 300 },
+      ],
+      [
+        { status: "bounced", bounceType: "hard", updatedAt: 200 },
+        { status: "delivered", occurredAt: 300 },
+      ],
+      [
+        { status: "bounced", bounceType: "hard", updatedAt: 200 },
+        { status: "complained", occurredAt: 300 },
+      ],
+      [
+        { status: "complained", updatedAt: 300 },
+        { status: "delivered", occurredAt: 400 },
+      ],
+    ];
+    for (const [existing, incoming] of transitions) {
+      expect(
+        transitionDeliverabilityRecipientStatus(existing, incoming)
+      ).toEqual(transitionSingleRecipientDelivery(existing, incoming));
+    }
   });
 });
 

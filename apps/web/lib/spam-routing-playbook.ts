@@ -137,6 +137,11 @@ export const SPAM_ROUTING_BOTTOM_SECONDARY_LINKS: readonly SpamRoutingCtaLink[] 
       external: false,
     }),
     Object.freeze({
+      label: "Outbound Deliverability Simulator",
+      href: "/docs/deliverability#outbound-deliverability-simulator",
+      external: false,
+    }),
+    Object.freeze({
       label: "Explore Live Demo",
       href: "/demo",
       external: false,

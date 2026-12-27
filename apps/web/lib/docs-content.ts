@@ -101,6 +101,11 @@ export const DOCS_BOTTOM_SECONDARY_LINKS: readonly DocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "Outbound Deliverability & Retry Simulator",
+      href: "/docs/deliverability",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,

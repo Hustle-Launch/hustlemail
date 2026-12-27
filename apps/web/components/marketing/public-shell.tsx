@@ -172,6 +172,12 @@ export function PublicFooter({
             Spam &amp; Routing
           </a>
           <a
+            href="/docs/deliverability"
+            className="inline-flex items-center min-h-[44px] px-1 whitespace-nowrap hover:text-white transition-colors"
+          >
+            Deliverability
+          </a>
+          <a
             href="/pricing"
             className="inline-flex items-center min-h-[44px] px-1 hover:text-white transition-colors"
           >

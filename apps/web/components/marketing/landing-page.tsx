@@ -1182,6 +1182,12 @@ export const mail = {
                 Spam &amp; Routing
               </a>
               <a
+                href="/docs/deliverability"
+                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+              >
+                Deliverability
+              </a>
+              <a
                 href="/pricing"
                 className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
               >

@@ -361,6 +361,13 @@ export default function DocsPage() {
                 Spam, Routing &amp; Pro Rules Simulator
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
+              <a
+                href="/docs/deliverability#outbound-deliverability-simulator"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+              >
+                Outbound Deliverability Simulator
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </a>
             </div>
           </div>
         </section>

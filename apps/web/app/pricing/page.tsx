@@ -163,7 +163,7 @@ export default function PricingPage() {
           >
             Compare plans &amp; explore deployment guides
           </h2>
-          <div className="grid sm:grid-cols-3 gap-4">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <a
               href="/compare/flat-rate-vs-per-seat-email"
               className="group rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors"
@@ -198,6 +198,25 @@ export default function PricingPage() {
               </div>
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-accent-300">
                 Compare tiers
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </a>
+
+            <a
+              href="/docs/deliverability#outbound-deliverability-simulator"
+              className="group rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors"
+            >
+              <div className="space-y-1">
+                <h3 className="text-base font-semibold text-white group-hover:text-accent-300 transition-colors">
+                  Outbound Deliverability &amp; Retries
+                </h3>
+                <p className="text-sm text-zinc-400">
+                  Inspect Resend custom-domain sync, fallback promotion, bounce
+                  suppressions, and HMAC retries.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-accent-300">
+                Open deliverability simulator
                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
             </a>
