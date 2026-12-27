@@ -162,6 +162,11 @@ export const DELIVERABILITY_BOTTOM_SECONDARY_LINKS: readonly DeliverabilityCtaLi
       external: false,
     }),
     Object.freeze({
+      label: "Self-Hosting Guide & Readiness Planner",
+      href: "/docs/self-hosting#self-hosting-readiness-planner",
+      external: false,
+    }),
+    Object.freeze({
       label: "Explore Live Demo",
       href: "/demo",
       external: false,

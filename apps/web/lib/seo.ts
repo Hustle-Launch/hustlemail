@@ -34,6 +34,7 @@ export type StaticOgRouteSegment =
   | "docs/spam-and-routing"
   | "docs/deliverability"
   | "docs/security"
+  | "docs/self-hosting"
   | "compare"
   | "use-cases"
   | "demo"

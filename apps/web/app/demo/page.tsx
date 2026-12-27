@@ -245,6 +245,12 @@ export default function DemoPage() {
                   Security Inspector
                 </a>
                 <a
+                  href="/docs/self-hosting#self-hosting-readiness-planner"
+                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 text-xs font-medium text-zinc-100 transition-colors"
+                >
+                  Self-Hosting
+                </a>
+                <a
                   href="/docs"
                   className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
                 >
@@ -295,6 +301,12 @@ export default function DemoPage() {
               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
             >
               Security Inspector
+            </a>
+            <a
+              href="/docs/self-hosting#self-hosting-readiness-planner"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+            >
+              Self-Hosting Planner
             </a>
           </div>
         </div>

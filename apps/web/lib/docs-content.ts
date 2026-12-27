@@ -111,6 +111,11 @@ export const DOCS_BOTTOM_SECONDARY_LINKS: readonly DocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "Self-Hosting Guide & Readiness Planner",
+      href: "/docs/self-hosting",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,

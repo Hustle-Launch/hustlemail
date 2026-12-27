@@ -103,6 +103,46 @@ html {
   box-shadow: 0 0 0 2px rgba(9, 9, 11, 0.8);
 }
 
+/* High-contrast range slider for Self-Hosting Readiness & TCO Planner (WCAG 1.4.11 >= 3.69:1) */
+.planner-range {
+  -webkit-appearance: none;
+  appearance: none;
+  color-scheme: dark;
+}
+
+.planner-range::-webkit-slider-runnable-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #71717a;
+}
+
+.planner-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-top: -0.5rem;
+  border-radius: 9999px;
+  background: #818cf8;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 2px rgba(9, 9, 11, 0.85);
+}
+
+.planner-range::-moz-range-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #71717a;
+}
+
+.planner-range::-moz-range-thumb {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 9999px;
+  background: #818cf8;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 2px rgba(9, 9, 11, 0.85);
+}
+
 body {
   background: var(--color-background);
   color: var(--color-foreground);

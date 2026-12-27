@@ -5,7 +5,7 @@
 ## Architecture
 
 - **Config as Code (`mail.config.ts`)**: Typed TypeScript configuration validated by `@hustlemail/config` (`defineMailConfig`, `parseMailConfig`, `validateMailConfig`, `getRouteRecipients`, `normalizeBox`) and `bun run config:validate` (`scripts/validate-mail-config.ts`).
-- **Inbound SMTP Ingress**: Persistent Node.js TCP SMTP server (`smtp-server`, port 25) deployed on persistent hosts with static IPs (managed on Pro/Managed, or Fly.io, VPS, or Docker when self-hosted). Serverless HTTP platforms such as Cloudflare Workers, AWS Lambda, or Vercel Edge Functions do not support port-25 TCP SMTP.
+- **Inbound Delivery & SMTP Roadmap**: Shipped inbound email arrives via Resend Inbound webhooks delivered to Convex (`POST /webhooks/resend`, fail-closed Svix HMAC). Optional standalone port-25 TCP SMTP ingress (requiring persistent VMs with static IPs and configurable PTR records; serverless HTTP platforms such as Cloudflare Workers, AWS Lambda, or Vercel Edge Functions do not support port-25 TCP SMTP) is a roadmap item—`packages/smtp` is not shipped in `packages/` today.
 - **DNS Providers**: Works with Cloudflare DNS, Namecheap, Vercel DNS, Route 53, DNSimple, and GoDaddy for MX, SPF, DKIM (including 255-char split TXT format), DMARC, and optional `app` CNAME records.
 - **Real-Time Storage & Web Mail**: Convex real-time database and live subscriptions power the Next.js Web Mail client with threading, full-text search, keyboard shortcuts, debounced draft auto-save with sanitized offline backup (excluding BCC), custom WCAG-AA labels (up to 50/mailbox on Pro), and inbox automation rules (up to 25/mailbox on Pro).
 - **Outbound Delivery (Resend)**: Outbound mail routes through Resend with fail-closed MX/SPF/DKIM checks, Resend custom-domain verification (safe fallback sender with custom `Reply-To` until verified), self-only test email verification, recipient suppression protection, and HMAC-signed idempotent retries.
@@ -18,7 +18,7 @@
 - **Free Forever ($0/mo — BYO Keys)**: Unlimited mailboxes, unlimited domains, unlimited routes & rules using your own Resend, OpenRouter, Convex, and Uploadthing accounts; community support.
 - **Pro ($8/month — 1 Managed Domain)**: 1 managed domain included, unlimited mailboxes, routes & rules, managed Convex instance, managed SMTP ingress & Web Mail, managed spam AI, managed Resend outbound (shared Resend IP pool; no inbox-placement guarantee), Pro custom labels & inbox rules, and email support.
 - **Managed ($80/domain/month — White Glove)**: Everything in Pro plus 1TB file bandwidth/month, migration & DNS assistance, `mail.config.ts` review, and priority Slack support (dedicated SMTP/IMAP proxy and dedicated IP warming on the Phase 2 roadmap).
-- **Self-Hosted (Free — MIT OSS)**: Full MIT-licensed source code including SMTP ingress server, Web Mail client, spam evaluation pipeline, `@hustlemail/config`, and CLI tooling.
+- **Self-Hosted (Free — MIT OSS)**: Full MIT-licensed source code including the Next.js Web Mail client (`apps/web`), Convex backend & HTTP webhooks (`convex/`), `@hustlemail/config`, and `@hustlemail/cli` workspace tooling (standalone port-25 SMTP server and IMAP proxy are Phase 2 roadmap items).
 
 ## Core Product Pages
 
@@ -29,6 +29,7 @@
 - [Spam Filtering, Routing & Pro Rules Simulator](https://mail.hustlelaunch.com/docs/spam-and-routing): Complete OpenRouter spam threshold and allowlist/blocklist precedence guide, shared-box and catch-all routing reference, attachment offloading and 5 MB Convex runtime limits, Pro inbox automation rules and downgrade-safe cleanup, plus a pure-client RFC 2606 policy simulator.
 - [Outbound Deliverability, Resend Sync & HMAC Retry Playbook](https://mail.hustlelaunch.com/docs/deliverability): Resend custom-domain sync lifecycle and DNS readiness gates, anti-spoofing fallback-to-custom sender promotion, self-only test email verification, bounce/complaint classification and domain-scoped suppressions, 23-hour idempotent HMAC retry safety, and a pure-client RFC 2606 outbound deliverability simulator.
 - [Security Architecture & Webhook Verification Inspector](https://mail.hustlelaunch.com/docs/security): Fail-closed Svix HMAC-SHA256 webhook boundary, Node-only RSA-2048 DKIM key lifecycle encrypted at rest with HKDF-SHA256 and AES-256-GCM, multi-tenant Clerk JWT domain ownership, mailbox RBAC and consent-based invitations, zero-public-URL attachment hardening, public vs authenticated route isolation, and a pure-client RFC 2606 security inspector.
+- [Self-Hosting Operator Guide & Readiness Planner](https://mail.hustlelaunch.com/docs/self-hosting): Verified self-hosting runbook for `apps/web` (Vercel or Node/Bun), Convex (`POST /webhooks/resend`, `GET /attachments/download`, `GET /attachments/pending`), Clerk `convex` JWT template and Svix webhooks, Resend custom domains, Convex-only RSA-2048 DKIM key custody, `mail.config.ts` validation, truthful shipped-vs-roadmap stack notes, and a pure-client zero-PII Readiness & Managed-Pro ($8/mo) TCO Planner with `.env.example`-safe Markdown export.
 - [Live Demo & DNS Pre-Flight Checklist](https://mail.hustlelaunch.com/demo): Public read-only founder inbox preview, DNS record reference, and pure-client Custom Domain & DNS Readiness Pre-Flight Checklist (`example.com`).
 
 ## Comparison Guides
@@ -53,6 +54,6 @@
 
 - [Privacy Policy](https://mail.hustlelaunch.com/privacy): How HustleMail handles account, billing, domain configuration, and email data.
 - [Terms of Service](https://mail.hustlelaunch.com/terms): Terms governing HustleMail accounts, Pro subscriptions, and acceptable email use.
-- [XML Sitemap](https://mail.hustlelaunch.com/sitemap.xml): Canonical list of all 22 public HTML URLs.
+- [XML Sitemap](https://mail.hustlelaunch.com/sitemap.xml): Canonical list of all 23 public HTML URLs.
 - [GitHub Repository (MIT)](https://github.com/Hustle-Launch/hustlemail): Full open-source codebase for HustleMail.
 - Contact: `support@hustlelaunch.com`

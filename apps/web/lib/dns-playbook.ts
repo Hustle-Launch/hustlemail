@@ -133,6 +133,11 @@ export const DNS_DOCS_BOTTOM_SECONDARY_LINKS: readonly DnsDocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "Self-Hosting Guide & Readiness Planner",
+      href: "/docs/self-hosting",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,

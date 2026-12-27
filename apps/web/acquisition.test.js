@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { config as proxyConfig } from "./proxy";
@@ -381,6 +381,48 @@ import {
   normalizeSecurityRoleId,
   normalizeSecurityScenarioId,
 } from "./lib/security-playbook";
+import {
+  ALLOWED_CHECKLIST_ITEM_IDS,
+  ALLOWED_SELF_HOSTING_SURFACE_EVENTS,
+  DEFAULT_SELF_HOSTING_STATE,
+  SELF_HOSTING_ANALYTICS_CUSTOM_EVENT,
+  SELF_HOSTING_ANCHOR_LINKS,
+  SELF_HOSTING_BOTTOM_PRIMARY_CTAS,
+  SELF_HOSTING_BOTTOM_SECONDARY_LINKS,
+  SELF_HOSTING_CHECKLIST_ITEMS,
+  SELF_HOSTING_CLI_ENV_VARS,
+  SELF_HOSTING_CONVEX_ENV_VARS,
+  SELF_HOSTING_FAQS,
+  SELF_HOSTING_FREE_MONTHLY_USD,
+  SELF_HOSTING_HERO_CTAS,
+  SELF_HOSTING_MANAGED_PER_DOMAIN_MONTHLY_USD,
+  SELF_HOSTING_MAX_DOMAINS,
+  SELF_HOSTING_MAX_HOURLY_RATE_USD,
+  SELF_HOSTING_MAX_INFRA_USD,
+  SELF_HOSTING_MAX_MAILBOXES,
+  SELF_HOSTING_MAX_OPS_HOURS,
+  SELF_HOSTING_MIN_DOMAINS,
+  SELF_HOSTING_MIN_HOURLY_RATE_USD,
+  SELF_HOSTING_MIN_INFRA_USD,
+  SELF_HOSTING_MIN_MAILBOXES,
+  SELF_HOSTING_MIN_OPS_HOURS,
+  SELF_HOSTING_OG_ALT,
+  SELF_HOSTING_OG_CARD,
+  SELF_HOSTING_PAGE_META,
+  SELF_HOSTING_PLANNER_ANCHOR_ID,
+  SELF_HOSTING_PRESETS,
+  SELF_HOSTING_PRO_INCLUDED_DOMAINS,
+  SELF_HOSTING_PRO_MONTHLY_USD,
+  SELF_HOSTING_WEB_ENV_VARS,
+  TOTAL_CHECKLIST_ITEMS,
+  buildSelfHostingTelemetryAttributes,
+  emitSelfHostingTelemetryEvent,
+  evaluateSelfHostingPlan,
+  formatSelfHostingChecklistMarkdown,
+  formatSelfHostingUsd,
+  getSelfHostingPreset,
+  isAllowedSelfHostingSurfaceEvent,
+} from "./lib/self-hosting-playbook";
 import nextConfig from "./next.config";
 import robots from "./app/robots";
 import * as pricingPageRoute from "./app/pricing/page";
@@ -389,6 +431,7 @@ import * as docsDnsPageRoute from "./app/docs/dns/page";
 import * as docsSpamRoutingPageRoute from "./app/docs/spam-and-routing/page";
 import * as docsDeliverabilityPageRoute from "./app/docs/deliverability/page";
 import * as docsSecurityPageRoute from "./app/docs/security/page";
+import * as docsSelfHostingPageRoute from "./app/docs/self-hosting/page";
 import * as compareHubRoute from "./app/compare/page";
 import * as compareDetailRoute from "./app/compare/[slug]/page";
 import * as useCasesHubRoute from "./app/use-cases/page";
@@ -408,6 +451,8 @@ import * as docsDeliverabilityOgRoute from "./app/docs/deliverability/opengraph-
 import * as docsDeliverabilityTwitterRoute from "./app/docs/deliverability/twitter-image";
 import * as docsSecurityOgRoute from "./app/docs/security/opengraph-image";
 import * as docsSecurityTwitterRoute from "./app/docs/security/twitter-image";
+import * as docsSelfHostingOgRoute from "./app/docs/self-hosting/opengraph-image";
+import * as docsSelfHostingTwitterRoute from "./app/docs/self-hosting/twitter-image";
 import * as compareOgRoute from "./app/compare/opengraph-image";
 import * as compareTwitterRoute from "./app/compare/twitter-image";
 import * as compareDetailOgRoute from "./app/compare/[slug]/opengraph-image";
@@ -808,14 +853,15 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(normalizeCanonicalPath("/use-cases///")).toBe("/use-cases");
   });
 
-  test("all 22 sitemap URLs match normalized canonical paths cleanly", () => {
+  test("all 23 sitemap URLs match normalized canonical paths cleanly", () => {
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toHaveLength(22);
+    expect(urls).toHaveLength(23);
     expect(urls).toContain(`${SITE_URL}/docs`);
     expect(urls).toContain(`${SITE_URL}/docs/dns`);
     expect(urls).toContain(`${SITE_URL}/docs/spam-and-routing`);
     expect(urls).toContain(`${SITE_URL}/docs/deliverability`);
     expect(urls).toContain(`${SITE_URL}/docs/security`);
+    expect(urls).toContain(`${SITE_URL}/docs/self-hosting`);
     for (const url of urls) {
       const parsed = new URL(url);
       expect(parsed.origin).toBe(SITE_URL);
@@ -825,7 +871,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 21 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+  test("all 22 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
     expect(docsPageRoute.dynamic).toBe("force-static");
     expect(docsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(DOCS_OG_ALT);
     expect(docsOgRoute.alt).toBe(DOCS_OG_ALT);
@@ -858,6 +904,13 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     );
     expect(docsSecurityOgRoute.alt).toBe(SECURITY_OG_ALT);
     expect(docsSecurityTwitterRoute.alt).toBe(SECURITY_OG_ALT);
+
+    expect(docsSelfHostingPageRoute.dynamic).toBe("force-static");
+    expect(docsSelfHostingPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(
+      SELF_HOSTING_OG_ALT
+    );
+    expect(docsSelfHostingOgRoute.alt).toBe(SELF_HOSTING_OG_ALT);
+    expect(docsSelfHostingTwitterRoute.alt).toBe(SELF_HOSTING_OG_ALT);
 
     // SERP & OG title/description character budgets for /docs/dns, /docs/spam-and-routing & /docs/deliverability
     expect(DNS_DOCS_PAGE_META.title.length).toBeLessThanOrEqual(47);
@@ -904,6 +957,19 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(SECURITY_OG_CARD.badges.length).toBeLessThanOrEqual(3);
     expect(SECURITY_OG_CARD.footerPath.length).toBeLessThanOrEqual(36);
 
+    expect(SELF_HOSTING_PAGE_META.title.length).toBeLessThanOrEqual(47);
+    expect(
+      `${SELF_HOSTING_PAGE_META.title} | HustleMail`.length
+    ).toBeLessThanOrEqual(60);
+    expect(SELF_HOSTING_PAGE_META.description.length).toBeGreaterThanOrEqual(
+      120
+    );
+    expect(SELF_HOSTING_PAGE_META.description.length).toBeLessThanOrEqual(160);
+    expect(SELF_HOSTING_PAGE_META.headline.length).toBeLessThanOrEqual(110);
+    expect(SELF_HOSTING_OG_CARD.title.length).toBeLessThanOrEqual(48);
+    expect(SELF_HOSTING_OG_CARD.badges.length).toBeLessThanOrEqual(3);
+    expect(SELF_HOSTING_OG_CARD.footerPath.length).toBeLessThanOrEqual(36);
+
     const staticPages = [
       ["/pricing", pricingPageRoute.metadata],
       ["/docs", docsPageRoute.metadata],
@@ -911,6 +977,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       ["/docs/spam-and-routing", docsSpamRoutingPageRoute.metadata],
       ["/docs/deliverability", docsDeliverabilityPageRoute.metadata],
       ["/docs/security", docsSecurityPageRoute.metadata],
+      ["/docs/self-hosting", docsSelfHostingPageRoute.metadata],
       ["/compare", compareHubRoute.metadata],
       ["/use-cases", useCasesHubRoute.metadata],
       ["/demo", demoPageRoute.metadata],
@@ -966,8 +1033,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       seenTwitterUrls.add(meta.twitter.images[0].url);
     }
 
-    expect(seenOgUrls.size).toBe(21);
-    expect(seenTwitterUrls.size).toBe(21);
+    expect(seenOgUrls.size).toBe(22);
+    expect(seenTwitterUrls.size).toBe(22);
 
     for (const badSlug of ["unknown-slug", "__proto__", "constructor"]) {
       await expectNotFoundThrow(() =>
@@ -983,7 +1050,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 26 force-static OG/Twitter PNG route modules (42 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
+  test("all 28 force-static OG/Twitter PNG route modules (44 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
     const staticOgRoutes = [
       ["app/pricing/opengraph-image.tsx", pricingOgRoute],
       ["app/pricing/twitter-image.tsx", pricingTwitterRoute],
@@ -997,6 +1064,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       ["app/docs/deliverability/twitter-image.tsx", docsDeliverabilityTwitterRoute],
       ["app/docs/security/opengraph-image.tsx", docsSecurityOgRoute],
       ["app/docs/security/twitter-image.tsx", docsSecurityTwitterRoute],
+      ["app/docs/self-hosting/opengraph-image.tsx", docsSelfHostingOgRoute],
+      ["app/docs/self-hosting/twitter-image.tsx", docsSelfHostingTwitterRoute],
       ["app/compare/opengraph-image.tsx", compareOgRoute],
       ["app/compare/twitter-image.tsx", compareTwitterRoute],
       ["app/use-cases/opengraph-image.tsx", useCasesOgRoute],
@@ -1081,7 +1150,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       }
     }
 
-    expect(concreteRenders).toBe(42);
+    expect(concreteRenders).toBe(44);
 
     const cardSrc = stripComments(
       readFileSync(join(WEB_ROOT, "lib/og-card.tsx"), "utf8")
@@ -1091,9 +1160,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(cardSrc).not.toMatch(/https?:\/\/fonts\./i);
   });
 
-  test("next.config.ts headers() configures /llms.txt and all 42 allowlisted OG/Twitter PNG routes (47 total rules) without caching or mislabeling unknown-slug 404s", async () => {
+  test("next.config.ts headers() configures /llms.txt and all 44 allowlisted OG/Twitter PNG routes (49 total rules) without caching or mislabeling unknown-slug 404s", async () => {
     const headerRules = await nextConfig.headers();
-    expect(headerRules).toHaveLength(47);
+    expect(headerRules).toHaveLength(49);
     const bySource = new Map(headerRules.map((rule) => [rule.source, rule.headers]));
 
     const llmsHeaders = new Map(
@@ -1119,6 +1188,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       "/docs/deliverability/twitter-image",
       "/docs/security/opengraph-image",
       "/docs/security/twitter-image",
+      "/docs/self-hosting/opengraph-image",
+      "/docs/self-hosting/twitter-image",
       "/demo/opengraph-image",
       "/demo/twitter-image",
       "/compare/opengraph-image",
@@ -1138,7 +1209,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
         `/use-cases/${slug}/twitter-image`,
       ]),
     ];
-    expect(expectedConcreteOgPaths).toHaveLength(42);
+    expect(expectedConcreteOgPaths).toHaveLength(44);
 
     for (const path of expectedConcreteOgPaths) {
       const hMap = new Map(
@@ -1711,6 +1782,462 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
       }))
     ).toEqual([...SECURITY_FAQS]);
     expect(SECURITY_FAQS).toHaveLength(6);
+  });
+
+  test("TechArticle JSON-LD on /docs/self-hosting links WebPage + TechArticle + 3-level BreadcrumbList + FAQPage with XSS-safe serialization", () => {
+    const rawGraph = buildTechArticleJsonLd({
+      headline: SELF_HOSTING_PAGE_META.headline,
+      description: SELF_HOSTING_PAGE_META.description,
+      path: SELF_HOSTING_PAGE_META.path,
+      imagePath: SELF_HOSTING_PAGE_META.ogImagePath,
+      breadcrumbs: [
+        { name: "Home", path: "/" },
+        { name: "Docs", path: "/docs" },
+        { name: "Self-Hosting", path: "/docs/self-hosting" },
+      ],
+      faqs: SELF_HOSTING_FAQS,
+      proficiencyLevel: "Expert",
+    });
+    const serialized = serializeJsonLd(rawGraph);
+    expect(serialized).not.toMatch(/[<>&\u2028\u2029]/);
+
+    const parsed = JSON.parse(serialized);
+    expect(parsed["@graph"]).toHaveLength(4);
+    const [webPage, article, breadcrumb, faqNode] = parsed["@graph"];
+
+    expect(webPage["@type"]).toBe("WebPage");
+    expect(webPage["@id"]).toBe(`${SITE_URL}/docs/self-hosting#webpage`);
+    expect(webPage.breadcrumb["@id"]).toBe(
+      `${SITE_URL}/docs/self-hosting#breadcrumb`
+    );
+    expect(webPage.mainEntity["@id"]).toBe(
+      `${SITE_URL}/docs/self-hosting#article`
+    );
+
+    expect(article["@type"]).toBe("TechArticle");
+    expect(article.mainEntityOfPage["@id"]).toBe(
+      `${SITE_URL}/docs/self-hosting#webpage`
+    );
+    expect(article.headline.length).toBeLessThanOrEqual(110);
+    expect(article.image).toBe(`${SITE_URL}/docs/self-hosting/opengraph-image`);
+    expect(article.author).toEqual({
+      "@type": "Organization",
+      name: "HustleMail",
+      url: SITE_URL,
+    });
+
+    expect(breadcrumb.itemListElement.map((b) => b.position)).toEqual([1, 2, 3]);
+    expect(breadcrumb.itemListElement.map((b) => b.item)).toEqual([
+      SITE_URL,
+      `${SITE_URL}/docs`,
+      `${SITE_URL}/docs/self-hosting`,
+    ]);
+
+    expect(
+      faqNode.mainEntity.map((q) => ({
+        question: q.name,
+        answer: q.acceptedAnswer.text,
+      }))
+    ).toEqual([...SELF_HOSTING_FAQS]);
+    expect(SELF_HOSTING_FAQS).toHaveLength(6);
+  });
+});
+
+describe("pure-client SelfHostingReadinessPlanner & /docs/self-hosting playbook (env parity, zero-PII & telemetry)", () => {
+  const SELF_HOSTING_SECRET_RE =
+    /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*|sk-or-|Bearer\s+|-----BEGIN/;
+  const FORBIDDEN_SELF_HOSTING_CLAIMS_RE =
+    /\b(?:SOC\s*2|ISO\s*27001|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|E2EE|end-to-end\s+encrypt\w*|zero-knowledge)\b/i;
+
+  function scanRuntimeEnvVars(rootDir, excludedRelPaths = new Set()) {
+    const found = new Set();
+    const stack = [rootDir];
+    const envRefRe =
+      /\b(?:process\.)?env(?:\.([A-Z][A-Z0-9_]+|hustlemail_DOMAIN)|\[["']([A-Z][A-Z0-9_]+|hustlemail_DOMAIN)["']\])/g;
+
+    while (stack.length > 0) {
+      const current = stack.pop();
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        if (
+          entry.name === "node_modules" ||
+          entry.name === ".next" ||
+          entry.name === "dist" ||
+          entry.name === "_generated"
+        ) {
+          continue;
+        }
+        const fullPath = join(current, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(fullPath);
+          continue;
+        }
+        if (
+          !/\.(?:tsx?|jsx?|mjs)$/.test(entry.name) ||
+          entry.name.includes(".test.")
+        ) {
+          continue;
+        }
+        const rel = fullPath.slice(rootDir.length + 1);
+        if (excludedRelPaths.has(rel)) {
+          continue;
+        }
+        const raw = readFileSync(fullPath, "utf8");
+        const stripped = raw
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/\/\/.*$/gm, "");
+        let m;
+        while ((m = envRefRe.exec(stripped)) !== null) {
+          found.add(m[1] ?? m[2]);
+        }
+      }
+    }
+    return found;
+  }
+
+  test("enforces exact 1:1 env var parity across live apps/web/** (13), convex/** (10), and packages/cli/src/** (12) plus pricing-tiers parity", () => {
+    const repoRoot = resolve(WEB_ROOT, "../..");
+
+    const documentedWebVars = new Set(
+      SELF_HOSTING_WEB_ENV_VARS.flatMap((v) => [v.name, ...v.aliases])
+    );
+    const documentedConvexVars = new Set(
+      SELF_HOSTING_CONVEX_ENV_VARS.flatMap((v) => [v.name, ...v.aliases])
+    );
+    const documentedCliVars = new Set(
+      SELF_HOSTING_CLI_ENV_VARS.flatMap((v) => [v.name, ...v.aliases])
+    );
+
+    const liveWebVars = scanRuntimeEnvVars(
+      WEB_ROOT,
+      new Set([
+        "lib/self-hosting-engine.ts",
+        "lib/self-hosting-playbook.ts",
+        "components/marketing/self-hosting-readiness-planner.tsx",
+        "app/docs/self-hosting/page.tsx",
+      ])
+    );
+    const liveConvexVars = scanRuntimeEnvVars(join(repoRoot, "convex"));
+    const liveCliVars = scanRuntimeEnvVars(join(repoRoot, "packages/cli/src"));
+
+    expect(Array.from(documentedWebVars).sort()).toEqual(
+      Array.from(liveWebVars).sort()
+    );
+    expect(documentedWebVars.size).toBe(13);
+
+    expect(Array.from(documentedConvexVars).sort()).toEqual(
+      Array.from(liveConvexVars).sort()
+    );
+    expect(documentedConvexVars.size).toBe(10);
+
+    expect(Array.from(documentedCliVars).sort()).toEqual(
+      Array.from(liveCliVars).sort()
+    );
+    expect(documentedCliVars.size).toBe(12);
+
+    // Dead DEPLOY.md vars must NEVER enter the verified runtime inventories
+    for (const deadVar of [
+      "CONVEX_API_KEY",
+      "WEBHOOK_URL",
+      "WEBHOOK_SECRET",
+      "OPENROUTER_API_KEY",
+      "CODEMAIL_DOMAIN",
+      "CODEMAIL_WEBHOOK_SECRET",
+    ]) {
+      expect(documentedWebVars.has(deadVar)).toBe(false);
+      expect(documentedConvexVars.has(deadVar)).toBe(false);
+    }
+
+    // Strict 1:1 parity against canonical PRICING_TIERS
+    expect(SELF_HOSTING_FREE_MONTHLY_USD).toBe(
+      getPricingTier("free").monthlyPriceUsd
+    );
+    expect(SELF_HOSTING_PRO_MONTHLY_USD).toBe(
+      getPricingTier("pro").monthlyPriceUsd
+    );
+    expect(SELF_HOSTING_PRO_INCLUDED_DOMAINS).toBe(
+      getPricingTier("pro").includedManagedDomains
+    );
+    expect(SELF_HOSTING_MANAGED_PER_DOMAIN_MONTHLY_USD).toBe(
+      getPricingTier("managed").monthlyPriceUsd
+    );
+
+    // Zero imports and zero non-deterministic calls in self-hosting-engine.ts
+    const engineSrc = readFileSync(
+      join(WEB_ROOT, "lib/self-hosting-engine.ts"),
+      "utf8"
+    );
+    const engineCodeOnly = engineSrc
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/.*$/gm, "");
+    expect(engineCodeOnly).not.toMatch(/^\s*import\s/m);
+    expect(engineCodeOnly).not.toMatch(/\bexport\s+[\s\S]*?\bfrom\s+["']/);
+    expect(engineCodeOnly).not.toMatch(/\brequire\s*\(|\bimport\s*\(/);
+    expect(engineCodeOnly).not.toMatch(
+      /\bDate\.now\s*\(|\bnew\s+Date\s*\(|\bMath\.random\s*\(|\bcrypto\./
+    );
+  });
+
+  test("enforces bounded clamping, prototype safety, deterministic TCO math, unquoted gitleaks-clean Markdown export, and closed-allowlist telemetry", () => {
+    expect(SELF_HOSTING_PLANNER_ANCHOR_ID).toBe(
+      "self-hosting-readiness-planner"
+    );
+    expect(SELF_HOSTING_ANALYTICS_CUSTOM_EVENT).toBe("hustlemail:analytics");
+    expect(TOTAL_CHECKLIST_ITEMS).toBe(10);
+    expect(SELF_HOSTING_CHECKLIST_ITEMS).toHaveLength(10);
+
+    // Prototype safety on presets, checklist sanitization & telemetry
+    for (const bad of ["__proto__", "constructor", "toString", "valueOf", ""]) {
+      expect(getSelfHostingPreset(bad)).toBeUndefined();
+      expect(ALLOWED_CHECKLIST_ITEM_IDS.has(bad)).toBe(false);
+      expect(
+        isAllowedSelfHostingSurfaceEvent(bad, "self_hosting_cta_clicked")
+      ).toBe(false);
+      expect(
+        isAllowedSelfHostingSurfaceEvent("docs_self_hosting_planner", bad)
+      ).toBe(false);
+      expect(
+        buildSelfHostingTelemetryAttributes({
+          event: bad,
+          surface: "docs_self_hosting_planner",
+        })
+      ).toEqual({});
+      expect(
+        emitSelfHostingTelemetryEvent({
+          event: bad,
+          surface: "docs_self_hosting_planner",
+        })
+      ).toBe(false);
+    }
+
+    expect(ALLOWED_SELF_HOSTING_SURFACE_EVENTS.docs_self_hosting_page).toEqual([
+      "self_hosting_cta_clicked",
+    ]);
+    expect(
+      isAllowedSelfHostingSurfaceEvent(
+        "docs_self_hosting_page",
+        "self_hosting_planner_reset"
+      )
+    ).toBe(false);
+    expect(
+      buildSelfHostingTelemetryAttributes({
+        event: "self_hosting_cta_clicked",
+        surface: "docs_self_hosting_page",
+      })
+    ).toEqual({
+      "data-analytics-event": "self_hosting_cta_clicked",
+      "data-analytics-surface": "docs_self_hosting_page",
+    });
+
+    // Clamping extremes + NaN + -0 + prototype checklist injection
+    const minEval = evaluateSelfHostingPlan({
+      domains: -10,
+      mailboxes: 0,
+      monthlyInfraUsd: -99,
+      monthlyOpsHours: -5,
+      hourlyOpsRateUsd: -0,
+      completedChecklistIds: ["__proto__", "constructor", "invalid_id"],
+    });
+    expect(minEval.state.domains).toBe(SELF_HOSTING_MIN_DOMAINS);
+    expect(minEval.state.mailboxes).toBe(SELF_HOSTING_MIN_MAILBOXES);
+    expect(minEval.state.monthlyInfraUsd).toBe(SELF_HOSTING_MIN_INFRA_USD);
+    expect(minEval.state.monthlyOpsHours).toBe(SELF_HOSTING_MIN_OPS_HOURS);
+    expect(minEval.state.hourlyOpsRateUsd).toBe(
+      SELF_HOSTING_MIN_HOURLY_RATE_USD
+    );
+    expect(minEval.completedCount).toBe(0);
+    expect(minEval.readinessStatus).toBe("Not Started");
+    expect(Object.is(minEval.selfHostTotalMonthlyUsd, -0)).toBe(false);
+
+    const maxEval = evaluateSelfHostingPlan({
+      domains: 999,
+      mailboxes: 999,
+      monthlyInfraUsd: 999,
+      monthlyOpsHours: 999,
+      hourlyOpsRateUsd: 999,
+      completedChecklistIds: SELF_HOSTING_CHECKLIST_ITEMS.map((i) => i.id),
+    });
+    expect(maxEval.state.domains).toBe(SELF_HOSTING_MAX_DOMAINS);
+    expect(maxEval.state.mailboxes).toBe(SELF_HOSTING_MAX_MAILBOXES);
+    expect(maxEval.state.monthlyInfraUsd).toBe(SELF_HOSTING_MAX_INFRA_USD);
+    expect(maxEval.state.monthlyOpsHours).toBe(SELF_HOSTING_MAX_OPS_HOURS);
+    expect(maxEval.state.hourlyOpsRateUsd).toBe(
+      SELF_HOSTING_MAX_HOURLY_RATE_USD
+    );
+    expect(maxEval.completedCount).toBe(10);
+    expect(maxEval.readinessPercent).toBe(100);
+    expect(maxEval.readinessStatus).toBe("Launch Ready");
+    expect(maxEval.proCoversAllDomains).toBe(false);
+    expect(maxEval.managedMonthlyUsd).toBe(25 * 80);
+    expect(maxEval.selfHostTotalMonthlyUsd).toBe(250 + 40 * 200);
+    expect(formatSelfHostingUsd(maxEval.selfHostTotalMonthlyUsd)).toBe(
+      "$8,250"
+    );
+
+    // All presets + min/max Markdown outputs must be deterministic, unquoted, gitleaks-clean, zero prod slugs
+    const samples = [
+      DEFAULT_SELF_HOSTING_STATE,
+      minEval.state,
+      maxEval.state,
+      ...SELF_HOSTING_PRESETS.map((p) => ({
+        domains: p.domains,
+        mailboxes: p.mailboxes,
+        monthlyInfraUsd: p.monthlyInfraUsd,
+        monthlyOpsHours: p.monthlyOpsHours,
+        hourlyOpsRateUsd: p.hourlyOpsRateUsd,
+        completedChecklistIds: ["web_env_wired", "dkim_master_key_isolated"],
+      })),
+    ];
+
+    for (const sample of samples) {
+      const mdA = formatSelfHostingChecklistMarkdown(sample);
+      const mdB = formatSelfHostingChecklistMarkdown(sample);
+      expect(mdA).toBe(mdB);
+      expect(SELF_HOSTING_SECRET_RE.test(mdA)).toBe(false);
+      expect(FORBIDDEN_SELF_HOSTING_CLAIMS_RE.test(mdA)).toBe(false);
+      expect(mdA).not.toMatch(/rare-swan-648|codemail-web/i);
+      // Every dotenv assignment must be unquoted KEY=<placeholder> (gitleaks 8.30.1 safety)
+      expect(mdA).not.toMatch(/^[A-Z][A-Z0-9_]+="/m);
+      expect(mdA).toContain("DKIM_ENCRYPTION_KEY=<256-bit-hex-or-base64-key>");
+      expect(mdA).toContain(
+        "RESEND_WEBHOOK_SECRET=<resend-svix-signing-secret>"
+      );
+      expect(mdA).toContain("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=<clerk-publishable-key>");
+      expect(mdA).toContain("packages/smtp");
+    }
+  });
+
+  test("/docs/self-hosting modules enforce zero network, zero storage, zero editable free-text PII, 7-to-7 anchor parity, zero private imports, and clean cross-links", () => {
+    const files = [
+      "lib/self-hosting-engine.ts",
+      "lib/self-hosting-playbook.ts",
+      "components/marketing/self-hosting-readiness-planner.tsx",
+      "app/docs/self-hosting/page.tsx",
+      "app/docs/self-hosting/opengraph-image.tsx",
+      "app/docs/self-hosting/twitter-image.tsx",
+    ];
+
+    for (const rel of files) {
+      const src = readFileSync(join(WEB_ROOT, rel), "utf8");
+      expect(FORBIDDEN_SELF_HOSTING_CLAIMS_RE.test(src)).toBe(false);
+      expect(SELF_HOSTING_SECRET_RE.test(src)).toBe(false);
+      expect(src).not.toMatch(/rare-swan-648|codemail-web/i);
+
+      const codeOnly = src
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      expect(codeOnly).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon/);
+      expect(codeOnly).not.toMatch(
+        /localStorage|sessionStorage|document\.cookie|indexedDB|window\.location|window\.history|history\.replaceState/
+      );
+      expect(codeOnly).not.toMatch(/dangerouslySetInnerHTML|execCommand/);
+      expect(codeOnly).not.toMatch(/<form\b|<select\b|contentEditable/i);
+      const transpiler = new Bun.Transpiler({
+        loader: rel.endsWith(".tsx") ? "tsx" : "ts",
+      });
+      const importedSpecs = transpiler
+        .scanImports(src)
+        .map((imp) => imp.path);
+      const FORBIDDEN_IMPORT_RE =
+        /^@clerk\/|^convex(?:\/|$)|^@hustlemail\/config(?:\/|$)|^\.\.\/\.\.\/packages\/|^\.\.\/\.\.\/convex\/|^@\/lib\/domains$|^@\/lib\/api(?:\/|$)|^@\/lib\/billing|^@\/lib\/pro-gate$|^@\/lib\/sent-receipt$|^@\/lib\/resend-transition$|^@\/lib\/analytics$|^@\/lib\/convex-api$|^next\/link$|^next\/navigation$|^next\/headers$|^node:/;
+      for (const spec of importedSpecs) {
+        expect(FORBIDDEN_IMPORT_RE.test(spec)).toBe(false);
+      }
+
+      if (rel === "components/marketing/self-hosting-readiness-planner.tsx") {
+        // Every <input ...> MUST be explicit type="range"; every <textarea ...> MUST be readOnly
+        const inputTags = codeOnly.match(/<input\b[^>]*>/gi) ?? [];
+        expect(inputTags.length).toBeGreaterThanOrEqual(1);
+        for (const tag of inputTags) {
+          expect(tag).toMatch(/\btype\s*=\s*["']range["']/);
+        }
+        const textareaTags = codeOnly.match(/<textarea\b[^>]*>/gi) ?? [];
+        expect(textareaTags.length).toBe(1);
+        for (const tag of textareaTags) {
+          expect(tag).toMatch(/\breadOnly\b/);
+        }
+      } else {
+        expect(codeOnly).not.toMatch(/<input\b|<textarea\b/i);
+      }
+    }
+
+    const selfHostingPageSrc = readFileSync(
+      join(WEB_ROOT, "app/docs/self-hosting/page.tsx"),
+      "utf8"
+    );
+    expect(selfHostingPageSrc).toContain("PRICING_TIERS.map");
+
+    // 7-to-7 anchor parity: every anchor pill has a matching section id in page.tsx (or planner id)
+    expect(SELF_HOSTING_ANCHOR_LINKS).toHaveLength(7);
+    for (const anchor of SELF_HOSTING_ANCHOR_LINKS) {
+      expect(isSafeHref(anchor.href)).toBe(true);
+      expect(anchor.href.startsWith("#")).toBe(true);
+      const targetId = anchor.href.slice(1);
+      if (targetId === SELF_HOSTING_PLANNER_ANCHOR_ID) {
+        expect(selfHostingPageSrc).toContain("SELF_HOSTING_PLANNER_ANCHOR_ID");
+      } else {
+        expect(selfHostingPageSrc).toContain(`id="${targetId}"`);
+      }
+    }
+
+    for (const cta of [
+      ...SELF_HOSTING_HERO_CTAS,
+      ...SELF_HOSTING_BOTTOM_PRIMARY_CTAS,
+      ...SELF_HOSTING_BOTTOM_SECONDARY_LINKS,
+    ]) {
+      expect(isSafeHref(cta.href)).toBe(true);
+      expect(cta.external).toBe(cta.href.startsWith("https://"));
+    }
+
+    // Cross-links from /docs, /docs/security, /docs/deliverability, /docs/dns, /docs/spam-and-routing, /pricing, /demo & both footers
+    expect(readFileSync(join(WEB_ROOT, "app/docs/page.tsx"), "utf8")).toContain(
+      'href="/docs/self-hosting#self-hosting-readiness-planner"'
+    );
+    expect(
+      DOCS_BOTTOM_SECONDARY_LINKS.some(
+        (link) => link.href === "/docs/self-hosting"
+      )
+    ).toBe(true);
+    expect(
+      SECURITY_BOTTOM_SECONDARY_LINKS.some(
+        (link) =>
+          link.href === "/docs/self-hosting#self-hosting-readiness-planner"
+      )
+    ).toBe(true);
+    expect(
+      DELIVERABILITY_BOTTOM_SECONDARY_LINKS.some(
+        (link) =>
+          link.href === "/docs/self-hosting#self-hosting-readiness-planner"
+      )
+    ).toBe(true);
+    expect(
+      DNS_DOCS_BOTTOM_SECONDARY_LINKS.some(
+        (link) => link.href === "/docs/self-hosting"
+      )
+    ).toBe(true);
+    expect(
+      SPAM_ROUTING_BOTTOM_SECONDARY_LINKS.some(
+        (link) =>
+          link.href === "/docs/self-hosting#self-hosting-readiness-planner"
+      )
+    ).toBe(true);
+    expect(
+      readFileSync(join(WEB_ROOT, "app/pricing/page.tsx"), "utf8")
+    ).toContain('href="/docs/self-hosting#self-hosting-readiness-planner"');
+    expect(readFileSync(join(WEB_ROOT, "app/demo/page.tsx"), "utf8")).toContain(
+      'href="/docs/self-hosting#self-hosting-readiness-planner"'
+    );
+    expect(
+      readFileSync(
+        join(WEB_ROOT, "components/marketing/public-shell.tsx"),
+        "utf8"
+      )
+    ).toContain('href="/docs/self-hosting"');
+    expect(
+      readFileSync(
+        join(WEB_ROOT, "components/marketing/landing-page.tsx"),
+        "utf8"
+      )
+    ).toContain('href="/docs/self-hosting"');
   });
 });
 
@@ -3717,7 +4244,7 @@ describe("pure-client MailConfigPlayground (@hustlemail/config parity, zero-PII 
 });
 
 describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy", () => {
-  test("llms.txt covers all 22 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
+  test("llms.txt covers all 23 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
     const llmsPath = join(WEB_ROOT, "public/llms.txt");
     expect(existsSync(llmsPath)).toBe(true);
     const content = readFileSync(llmsPath, "utf8");
@@ -3734,6 +4261,7 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
     expect(content).toContain(`(${SITE_URL}/docs/spam-and-routing)`);
     expect(content).toContain(`(${SITE_URL}/docs/deliverability)`);
     expect(content).toContain(`(${SITE_URL}/docs/security)`);
+    expect(content).toContain(`(${SITE_URL}/docs/self-hosting)`);
     expect(content).toContain(`(${SITE_URL}/sitemap.xml)`);
     expect(content).toContain(`(${GITHUB_REPO_URL})`);
 
@@ -3758,8 +4286,8 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       : [rules.disallow];
 
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
-    expect(urlMatches.length).toBeGreaterThanOrEqual(24);
-    expect(content).toContain("all 22 public HTML URLs");
+    expect(urlMatches.length).toBeGreaterThanOrEqual(25);
+    expect(content).toContain("all 23 public HTML URLs");
     for (const rawUrl of urlMatches) {
       expect(isSafeHref(rawUrl)).toBe(true);
       if (rawUrl.startsWith(SITE_URL)) {
@@ -3802,6 +4330,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
     "app/docs/security/page.tsx",
     "app/docs/security/opengraph-image.tsx",
     "app/docs/security/twitter-image.tsx",
+    "app/docs/self-hosting/page.tsx",
+    "app/docs/self-hosting/opengraph-image.tsx",
+    "app/docs/self-hosting/twitter-image.tsx",
     "app/compare/page.tsx",
     "app/compare/[slug]/page.tsx",
     "app/compare/opengraph-image.tsx",
@@ -3926,6 +4457,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/routing-spam-simulator.tsx",
       "components/marketing/outbound-deliverability-simulator.tsx",
       "components/marketing/security-architecture-inspector.tsx",
+      "components/marketing/self-hosting-readiness-planner.tsx",
       "components/marketing/acquisition-article.tsx",
     ];
 
@@ -3971,6 +4503,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "app/docs/spam-and-routing/page.tsx",
       "app/docs/deliverability/page.tsx",
       "app/docs/security/page.tsx",
+      "app/docs/self-hosting/page.tsx",
       "app/demo/page.tsx",
       "app/compare/page.tsx",
       "app/use-cases/page.tsx",
@@ -3984,6 +4517,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/routing-spam-simulator.tsx",
       "components/marketing/outbound-deliverability-simulator.tsx",
       "components/marketing/security-architecture-inspector.tsx",
+      "components/marketing/self-hosting-readiness-planner.tsx",
       "components/marketing/acquisition-article.tsx",
       "components/marketing/landing-page.tsx",
     ];
@@ -4065,6 +4599,8 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "lib/deliverability-playbook.ts",
       "lib/security-engine.ts",
       "lib/security-playbook.ts",
+      "lib/self-hosting-engine.ts",
+      "lib/self-hosting-playbook.ts",
       "lib/json-ld.ts",
       "lib/seo.ts",
       "lib/og-card.tsx",
@@ -4076,6 +4612,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/routing-spam-simulator.tsx",
       "components/marketing/outbound-deliverability-simulator.tsx",
       "components/marketing/security-architecture-inspector.tsx",
+      "components/marketing/self-hosting-readiness-planner.tsx",
       "components/marketing/acquisition-article.tsx",
       "app/pricing/page.tsx",
       "app/pricing/opengraph-image.tsx",
@@ -4094,6 +4631,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "app/docs/security/page.tsx",
       "app/docs/security/opengraph-image.tsx",
       "app/docs/security/twitter-image.tsx",
+      "app/docs/self-hosting/page.tsx",
+      "app/docs/self-hosting/opengraph-image.tsx",
+      "app/docs/self-hosting/twitter-image.tsx",
       "app/compare/page.tsx",
       "app/compare/[slug]/page.tsx",
       "app/compare/opengraph-image.tsx",
@@ -4147,6 +4687,10 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "lib/security-playbook.ts",
       "components/marketing/security-architecture-inspector.tsx",
       "app/docs/security/page.tsx",
+      "lib/self-hosting-engine.ts",
+      "lib/self-hosting-playbook.ts",
+      "components/marketing/self-hosting-readiness-planner.tsx",
+      "app/docs/self-hosting/page.tsx",
     ]) {
       const src = readFileSync(join(WEB_ROOT, rel), "utf8");
       expect(FORBIDDEN_REVENUE_RE.test(src)).toBe(false);
@@ -4245,6 +4789,25 @@ describe("public isolation, link hygiene, and content compliance", () => {
       /\b(?:SOC\s*2|ISO\s*27001|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|E2EE|end-to-end\s+encrypt\w*|zero-knowledge)\b/i
     );
 
+    const docsSelfHostingJsonLd = serializeJsonLd(
+      buildTechArticleJsonLd({
+        headline: SELF_HOSTING_PAGE_META.headline,
+        description: SELF_HOSTING_PAGE_META.description,
+        path: SELF_HOSTING_PAGE_META.path,
+        imagePath: SELF_HOSTING_PAGE_META.ogImagePath,
+        breadcrumbs: [
+          { name: "Home", path: "/" },
+          { name: "Docs", path: "/docs" },
+          { name: "Self-Hosting", path: "/docs/self-hosting" },
+        ],
+        faqs: SELF_HOSTING_FAQS,
+        proficiencyLevel: "Expert",
+      })
+    );
+    expect(docsSelfHostingJsonLd).not.toMatch(
+      /\b(?:SOC\s*2|ISO\s*27001|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|E2EE|end-to-end\s+encrypt\w*|zero-knowledge)\b/i
+    );
+
     const serializedSchemas = [
       serializeJsonLd(buildSoftwareApplicationJsonLd("/")),
       serializeJsonLd(buildSoftwareApplicationJsonLd("/pricing")),
@@ -4265,6 +4828,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       docsSpamRoutingJsonLd,
       docsDeliverabilityJsonLd,
       docsSecurityJsonLd,
+      docsSelfHostingJsonLd,
       serializeJsonLd(
         buildCollectionPageJsonLd({
           name: COMPARE_HUB_META.title,
@@ -4344,6 +4908,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "app/docs/security/page.tsx",
       "app/docs/security/opengraph-image.tsx",
       "app/docs/security/twitter-image.tsx",
+      "app/docs/self-hosting/page.tsx",
+      "app/docs/self-hosting/opengraph-image.tsx",
+      "app/docs/self-hosting/twitter-image.tsx",
       "lib/docs-content.ts",
       "lib/mail-config-playground.ts",
       "lib/dns-playbook.ts",
@@ -4353,11 +4920,14 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "lib/deliverability-playbook.ts",
       "lib/security-engine.ts",
       "lib/security-playbook.ts",
+      "lib/self-hosting-engine.ts",
+      "lib/self-hosting-playbook.ts",
       "components/marketing/mail-config-playground.tsx",
       "components/marketing/dns-record-formatter.tsx",
       "components/marketing/routing-spam-simulator.tsx",
       "components/marketing/outbound-deliverability-simulator.tsx",
       "components/marketing/security-architecture-inspector.tsx",
+      "components/marketing/self-hosting-readiness-planner.tsx",
       "public/llms.txt",
     ];
     for (const rel of docsAndLlmsFiles) {
@@ -4369,5 +4939,6 @@ describe("public isolation, link hygiene, and content compliance", () => {
     expect(docsSpamRoutingJsonLd).not.toMatch(/michael/i);
     expect(docsDeliverabilityJsonLd).not.toMatch(/michael/i);
     expect(docsSecurityJsonLd).not.toMatch(/michael/i);
+    expect(docsSelfHostingJsonLd).not.toMatch(/michael/i);
   });
 });

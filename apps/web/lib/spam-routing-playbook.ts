@@ -147,6 +147,11 @@ export const SPAM_ROUTING_BOTTOM_SECONDARY_LINKS: readonly SpamRoutingCtaLink[] 
       external: false,
     }),
     Object.freeze({
+      label: "Self-Hosting Guide & Readiness Planner",
+      href: "/docs/self-hosting#self-hosting-readiness-planner",
+      external: false,
+    }),
+    Object.freeze({
       label: "Explore Live Demo",
       href: "/demo",
       external: false,

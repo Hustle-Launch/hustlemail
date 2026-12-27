@@ -19,6 +19,8 @@ const STATIC_OG_IMAGE_ROUTES = [
   "/docs/deliverability/twitter-image",
   "/docs/security/opengraph-image",
   "/docs/security/twitter-image",
+  "/docs/self-hosting/opengraph-image",
+  "/docs/self-hosting/twitter-image",
   "/compare/opengraph-image",
   "/compare/twitter-image",
   "/use-cases/opengraph-image",
@@ -46,8 +48,8 @@ function isDisallowedByRobots(pathname, disallowRules) {
 }
 
 describe("public indexing and private authentication", () => {
-  test("public documents, docs, acquisition routes, llms.txt, and all 42 static OG/Twitter routes never enter the Clerk handshake", () => {
-    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(42);
+  test("public documents, docs, acquisition routes, llms.txt, and all 44 static OG/Twitter routes never enter the Clerk handshake", () => {
+    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(44);
 
     const publicPaths = [
       "/",
@@ -57,6 +59,7 @@ describe("public indexing and private authentication", () => {
       "/docs/spam-and-routing",
       "/docs/deliverability",
       "/docs/security",
+      "/docs/self-hosting",
       "/compare",
       ...COMPARE_SLUGS.map((slug) => `/compare/${slug}`),
       "/use-cases",
@@ -129,7 +132,7 @@ describe("public indexing and private authentication", () => {
     }
   });
 
-  test("the sitemap advertises the exact 22 crawlable public HTML pages", () => {
+  test("the sitemap advertises the exact 23 crawlable public HTML pages", () => {
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://mail.hustlelaunch.com",
       "https://mail.hustlelaunch.com/pricing",
@@ -138,6 +141,7 @@ describe("public indexing and private authentication", () => {
       "https://mail.hustlelaunch.com/docs/spam-and-routing",
       "https://mail.hustlelaunch.com/docs/deliverability",
       "https://mail.hustlelaunch.com/docs/security",
+      "https://mail.hustlelaunch.com/docs/self-hosting",
       "https://mail.hustlelaunch.com/compare",
       "https://mail.hustlelaunch.com/compare/flat-rate-vs-per-seat-email",
       "https://mail.hustlelaunch.com/compare/config-as-code-vs-admin-console-email",
