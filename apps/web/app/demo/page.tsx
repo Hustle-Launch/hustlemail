@@ -257,6 +257,12 @@ export default function DemoPage() {
                   API &amp; Webhooks
                 </a>
                 <a
+                  href="/docs/cli#cli-command-builder"
+                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 text-xs font-medium text-zinc-100 transition-colors"
+                >
+                  CLI Reference
+                </a>
+                <a
                   href="/docs"
                   className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
                 >
@@ -281,14 +287,14 @@ export default function DemoPage() {
 
         <DomainReadinessChecklist id="dns-checklist" headingLevel="h2" />
 
-        <div className="mt-6 rounded-xl border border-white/10 bg-white/[0.02] p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="mt-6 rounded-xl border border-white/10 bg-white/[0.02] p-4 flex flex-col gap-3 min-w-0">
           <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
             Need provider-specific Cloudflare, Route 53, Namecheap, or Vercel
             DNS formatting, RFC 1035 255-char DKIM splits, or a live{" "}
             <code className="font-mono text-zinc-100">@hustlemail/config</code>{" "}
             validator?
           </p>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <a
               href="/docs/dns#formatter"
               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-700 text-xs sm:text-sm font-semibold text-white transition-colors"
@@ -319,6 +325,12 @@ export default function DemoPage() {
               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
             >
               API &amp; Webhook Docs
+            </a>
+            <a
+              href="/docs/cli#cli-command-builder"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+            >
+              CLI &amp; Config Docs
             </a>
           </div>
         </div>

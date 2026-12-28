@@ -459,6 +459,50 @@ import {
   normalizeApiCategory,
   normalizeApiOutputTab,
 } from "./lib/api-reference-playbook";
+import {
+  ALLOWED_CLI_ENV_VAR_NAMES,
+  ALLOWED_CLI_REF_SURFACE_EVENTS,
+  CLI_BIN_ENTRY,
+  CLI_BIN_NAME,
+  CLI_DOCS_ANCHOR_LINKS,
+  CLI_DOCS_BOTTOM_PRIMARY_CTAS,
+  CLI_DOCS_BOTTOM_SECONDARY_LINKS,
+  CLI_DOCS_BUILDER_ANCHOR_ID,
+  CLI_DOCS_FAQS,
+  CLI_DOCS_HERO_CTAS,
+  CLI_DOCS_OG_ALT,
+  CLI_DOCS_OG_CARD,
+  CLI_DOCS_PAGE_META,
+  CLI_OUTPUT_TAB_IDS,
+  CLI_PACKAGE_NAME,
+  CLI_PACKAGE_VERSION,
+  CLI_REFERENCE_COMMANDS,
+  CLI_REF_ANALYTICS_CUSTOM_EVENT,
+  CLI_STAGE_IDS,
+  CLI_VERIFIED_ENV_VARS,
+  DEFAULT_CLI_COMMAND_ID,
+  DEFAULT_CLI_OUTPUT_TAB,
+  DEFAULT_CLI_SCENARIO_ID,
+  DEFAULT_CLI_STAGE,
+  TOTAL_CLI_ENV_VARS,
+  TOTAL_DOCUMENTED_CLI_COMMANDS,
+  TOTAL_STUB_CLI_COMMANDS,
+  TOTAL_WORKING_CLI_COMMANDS,
+  buildCliCommandSnippet,
+  buildCliRefTelemetryAttributes,
+  emitCliRefTelemetryEvent,
+  escapePosixSingleQuote as escapeCliPosixSingleQuote,
+  formatCliCommandSpecMarkdown,
+  formatCliMailConfigTs,
+  getCliCommandById,
+  getCliCommandsByStage,
+  getCliMailConfigObject,
+  getCliScenario,
+  getCliStageCount,
+  isAllowedCliRefSurfaceEvent,
+  normalizeCliOutputTab,
+  normalizeCliStage,
+} from "./lib/cli-reference-playbook";
 import nextConfig from "./next.config";
 import robots from "./app/robots";
 import * as pricingPageRoute from "./app/pricing/page";
@@ -469,6 +513,7 @@ import * as docsDeliverabilityPageRoute from "./app/docs/deliverability/page";
 import * as docsSecurityPageRoute from "./app/docs/security/page";
 import * as docsSelfHostingPageRoute from "./app/docs/self-hosting/page";
 import * as docsApiPageRoute from "./app/docs/api/page";
+import * as docsCliPageRoute from "./app/docs/cli/page";
 import * as compareHubRoute from "./app/compare/page";
 import * as compareDetailRoute from "./app/compare/[slug]/page";
 import * as useCasesHubRoute from "./app/use-cases/page";
@@ -492,6 +537,8 @@ import * as docsSelfHostingOgRoute from "./app/docs/self-hosting/opengraph-image
 import * as docsSelfHostingTwitterRoute from "./app/docs/self-hosting/twitter-image";
 import * as docsApiOgRoute from "./app/docs/api/opengraph-image";
 import * as docsApiTwitterRoute from "./app/docs/api/twitter-image";
+import * as docsCliOgRoute from "./app/docs/cli/opengraph-image";
+import * as docsCliTwitterRoute from "./app/docs/cli/twitter-image";
 import * as compareOgRoute from "./app/compare/opengraph-image";
 import * as compareTwitterRoute from "./app/compare/twitter-image";
 import * as compareDetailOgRoute from "./app/compare/[slug]/opengraph-image";
@@ -892,9 +939,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(normalizeCanonicalPath("/use-cases///")).toBe("/use-cases");
   });
 
-  test("all 24 sitemap URLs match normalized canonical paths cleanly", () => {
+  test("all 25 sitemap URLs match normalized canonical paths cleanly", () => {
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toHaveLength(24);
+    expect(urls).toHaveLength(25);
     expect(urls).toContain(`${SITE_URL}/docs`);
     expect(urls).toContain(`${SITE_URL}/docs/dns`);
     expect(urls).toContain(`${SITE_URL}/docs/spam-and-routing`);
@@ -902,6 +949,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(urls).toContain(`${SITE_URL}/docs/security`);
     expect(urls).toContain(`${SITE_URL}/docs/self-hosting`);
     expect(urls).toContain(`${SITE_URL}/docs/api`);
+    expect(urls).toContain(`${SITE_URL}/docs/cli`);
     for (const url of urls) {
       const parsed = new URL(url);
       expect(parsed.origin).toBe(SITE_URL);
@@ -911,7 +959,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 23 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+  test("all 24 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
     expect(docsPageRoute.dynamic).toBe("force-static");
     expect(docsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(DOCS_OG_ALT);
     expect(docsOgRoute.alt).toBe(DOCS_OG_ALT);
@@ -958,6 +1006,13 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     );
     expect(docsApiOgRoute.alt).toBe(API_DOCS_OG_ALT);
     expect(docsApiTwitterRoute.alt).toBe(API_DOCS_OG_ALT);
+
+    expect(docsCliPageRoute.dynamic).toBe("force-static");
+    expect(docsCliPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(
+      CLI_DOCS_OG_ALT
+    );
+    expect(docsCliOgRoute.alt).toBe(CLI_DOCS_OG_ALT);
+    expect(docsCliTwitterRoute.alt).toBe(CLI_DOCS_OG_ALT);
 
     // SERP & OG title/description character budgets for /docs/dns, /docs/spam-and-routing & /docs/deliverability
     expect(DNS_DOCS_PAGE_META.title.length).toBeLessThanOrEqual(47);
@@ -1028,6 +1083,17 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(API_DOCS_OG_CARD.badges.length).toBeLessThanOrEqual(3);
     expect(API_DOCS_OG_CARD.footerPath.length).toBeLessThanOrEqual(36);
 
+    expect(CLI_DOCS_PAGE_META.title.length).toBeLessThanOrEqual(47);
+    expect(
+      `${CLI_DOCS_PAGE_META.title} | HustleMail`.length
+    ).toBeLessThanOrEqual(60);
+    expect(CLI_DOCS_PAGE_META.description.length).toBeGreaterThanOrEqual(120);
+    expect(CLI_DOCS_PAGE_META.description.length).toBeLessThanOrEqual(160);
+    expect(CLI_DOCS_PAGE_META.headline.length).toBeLessThanOrEqual(110);
+    expect(CLI_DOCS_OG_CARD.title.length).toBeLessThanOrEqual(48);
+    expect(CLI_DOCS_OG_CARD.badges.length).toBeLessThanOrEqual(3);
+    expect(CLI_DOCS_OG_CARD.footerPath.length).toBeLessThanOrEqual(36);
+
     const staticPages = [
       ["/pricing", pricingPageRoute.metadata],
       ["/docs", docsPageRoute.metadata],
@@ -1037,6 +1103,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       ["/docs/security", docsSecurityPageRoute.metadata],
       ["/docs/self-hosting", docsSelfHostingPageRoute.metadata],
       ["/docs/api", docsApiPageRoute.metadata],
+      ["/docs/cli", docsCliPageRoute.metadata],
       ["/compare", compareHubRoute.metadata],
       ["/use-cases", useCasesHubRoute.metadata],
       ["/demo", demoPageRoute.metadata],
@@ -1092,8 +1159,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       seenTwitterUrls.add(meta.twitter.images[0].url);
     }
 
-    expect(seenOgUrls.size).toBe(23);
-    expect(seenTwitterUrls.size).toBe(23);
+    expect(seenOgUrls.size).toBe(24);
+    expect(seenTwitterUrls.size).toBe(24);
 
     for (const badSlug of ["unknown-slug", "__proto__", "constructor"]) {
       await expectNotFoundThrow(() =>
@@ -1109,7 +1176,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 30 force-static OG/Twitter PNG route modules (46 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
+  test("all 32 force-static OG/Twitter PNG route modules (48 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
     const staticOgRoutes = [
       ["app/pricing/opengraph-image.tsx", pricingOgRoute],
       ["app/pricing/twitter-image.tsx", pricingTwitterRoute],
@@ -1127,6 +1194,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       ["app/docs/self-hosting/twitter-image.tsx", docsSelfHostingTwitterRoute],
       ["app/docs/api/opengraph-image.tsx", docsApiOgRoute],
       ["app/docs/api/twitter-image.tsx", docsApiTwitterRoute],
+      ["app/docs/cli/opengraph-image.tsx", docsCliOgRoute],
+      ["app/docs/cli/twitter-image.tsx", docsCliTwitterRoute],
       ["app/compare/opengraph-image.tsx", compareOgRoute],
       ["app/compare/twitter-image.tsx", compareTwitterRoute],
       ["app/use-cases/opengraph-image.tsx", useCasesOgRoute],
@@ -1211,7 +1280,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       }
     }
 
-    expect(concreteRenders).toBe(46);
+    expect(concreteRenders).toBe(48);
 
     const cardSrc = stripComments(
       readFileSync(join(WEB_ROOT, "lib/og-card.tsx"), "utf8")
@@ -1221,9 +1290,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(cardSrc).not.toMatch(/https?:\/\/fonts\./i);
   });
 
-  test("next.config.ts headers() configures /llms.txt and all 46 allowlisted OG/Twitter PNG routes (51 total rules) without caching or mislabeling unknown-slug 404s", async () => {
+  test("next.config.ts headers() configures /llms.txt and all 48 allowlisted OG/Twitter PNG routes (53 total rules) without caching or mislabeling unknown-slug 404s", async () => {
     const headerRules = await nextConfig.headers();
-    expect(headerRules).toHaveLength(51);
+    expect(headerRules).toHaveLength(53);
     const bySource = new Map(headerRules.map((rule) => [rule.source, rule.headers]));
 
     const llmsHeaders = new Map(
@@ -1253,6 +1322,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       "/docs/self-hosting/twitter-image",
       "/docs/api/opengraph-image",
       "/docs/api/twitter-image",
+      "/docs/cli/opengraph-image",
+      "/docs/cli/twitter-image",
       "/demo/opengraph-image",
       "/demo/twitter-image",
       "/compare/opengraph-image",
@@ -1272,7 +1343,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
         `/use-cases/${slug}/twitter-image`,
       ]),
     ];
-    expect(expectedConcreteOgPaths).toHaveLength(46);
+    expect(expectedConcreteOgPaths).toHaveLength(48);
 
     for (const path of expectedConcreteOgPaths) {
       const hMap = new Map(
@@ -1958,6 +2029,485 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
     ).toEqual([...API_DOCS_FAQS]);
     expect(API_DOCS_FAQS).toHaveLength(6);
   });
+
+  test("TechArticle JSON-LD on /docs/cli links WebPage + TechArticle + 3-level BreadcrumbList + FAQPage with XSS-safe serialization", () => {
+    const rawGraph = buildTechArticleJsonLd({
+      headline: CLI_DOCS_PAGE_META.headline,
+      description: CLI_DOCS_PAGE_META.description,
+      path: CLI_DOCS_PAGE_META.path,
+      imagePath: CLI_DOCS_PAGE_META.ogImagePath,
+      breadcrumbs: [
+        { name: "Home", path: "/" },
+        { name: "Docs", path: "/docs" },
+        { name: "CLI Reference", path: "/docs/cli" },
+      ],
+      faqs: CLI_DOCS_FAQS,
+      proficiencyLevel: "Beginner",
+      dependencies:
+        "@hustlemail/cli v0.1.0 (Commander 12, @clack/prompts), @hustlemail/config v0.1.0 (Zod 3), scripts/validate-mail-config.ts, Resend CLI, optional Cloudflare v4 DNS API",
+    });
+    const serialized = serializeJsonLd(rawGraph);
+    expect(serialized).not.toMatch(/[<>&\u2028\u2029]/);
+
+    const parsed = JSON.parse(serialized);
+    expect(parsed["@graph"]).toHaveLength(4);
+    const [webPage, article, breadcrumb, faqNode] = parsed["@graph"];
+
+    expect(webPage["@type"]).toBe("WebPage");
+    expect(webPage["@id"]).toBe(`${SITE_URL}/docs/cli#webpage`);
+    expect(webPage.breadcrumb["@id"]).toBe(`${SITE_URL}/docs/cli#breadcrumb`);
+    expect(webPage.mainEntity["@id"]).toBe(`${SITE_URL}/docs/cli#article`);
+
+    expect(article["@type"]).toBe("TechArticle");
+    expect(article.mainEntityOfPage["@id"]).toBe(`${SITE_URL}/docs/cli#webpage`);
+    expect(article.headline.length).toBeLessThanOrEqual(110);
+    expect(article.image).toBe(`${SITE_URL}/docs/cli/opengraph-image`);
+    expect(article.author).toEqual({
+      "@type": "Organization",
+      name: "HustleMail",
+      url: SITE_URL,
+    });
+
+    expect(breadcrumb.itemListElement.map((b) => b.position)).toEqual([1, 2, 3]);
+    expect(breadcrumb.itemListElement.map((b) => b.item)).toEqual([
+      SITE_URL,
+      `${SITE_URL}/docs`,
+      `${SITE_URL}/docs/cli`,
+    ]);
+
+    expect(
+      faqNode.mainEntity.map((q) => ({
+        question: q.name,
+        answer: q.acceptedAnswer.text,
+      }))
+    ).toEqual([...CLI_DOCS_FAQS]);
+    expect(CLI_DOCS_FAQS).toHaveLength(6);
+  });
+});
+
+describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/cli + packages/config parity, zero-PII & telemetry)", () => {
+  const CLI_SECRET_RE =
+    /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*|sk-or-|-----BEGIN|\beyJ[A-Za-z0-9_-]{8,}\.|\b[a-f0-9]{37}\b|RESEND_API_KEY=(?!['"]?<RESEND_API_KEY>['"]?(?:[\s\\]|$))|(?:CLOUDFLARE_GLOBAL_API_KEY|CLOUDFLARE_API_KEY|CF_API_KEY)=(?!['"]?<CLOUDFLARE_GLOBAL_API_KEY>['"]?(?:[\s\\]|$))|X-Auth-Key:\s*(?!<CLOUDFLARE_GLOBAL_API_KEY>)/;
+  const CLI_PII_AND_STUB_LEAK_RE =
+    /\b(?:alice|bob|carol|smith|johnson|williams|michael)\b|mycompany\.com|yourdomain\.com|gmail\.com|t3\.chat|rare-swan-648|codemail-web/i;
+  const FORBIDDEN_CLI_CLAIMS_RE =
+    /\b(?:SOC\s*2|ISO\s*27001|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|E2EE|end-to-end\s+encrypt\w*|zero-knowledge)\b/i;
+
+  test("enforces exact 1:1 live disk parity against packages/cli/src/index.ts, packages/cli/package.json, and packages/config/src/index.ts", () => {
+    const repoRoot = resolve(WEB_ROOT, "../..");
+    const cliPkg = JSON.parse(
+      readFileSync(join(repoRoot, "packages/cli/package.json"), "utf8")
+    );
+    const cliSrc = readFileSync(
+      join(repoRoot, "packages/cli/src/index.ts"),
+      "utf8"
+    );
+    const cliCode = cliSrc
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/.*$/gm, "");
+    const configSrc = readFileSync(
+      join(repoRoot, "packages/config/src/index.ts"),
+      "utf8"
+    );
+
+    // 1. Package metadata parity
+    expect(cliPkg.name).toBe(CLI_PACKAGE_NAME);
+    expect(cliPkg.version).toBe(CLI_PACKAGE_VERSION);
+    expect(cliPkg.bin[CLI_BIN_NAME]).toBe(CLI_BIN_ENTRY);
+    expect(cliCode).toContain(`.name("${CLI_BIN_NAME}")`);
+    expect(cliCode).toContain(`.version("${CLI_PACKAGE_VERSION}")`);
+
+    // 2. Discover exact Commander runnable leaf commands & options directly from packages/cli/src/index.ts
+    const topCommands = [...cliCode.matchAll(/\bprogram\s*\.\s*command\s*\(\s*["']([^"']+)["']\s*\)/g)].map(
+      (m) => m[1]
+    );
+    const userSubCommands = [...cliCode.matchAll(/\busers\s*\.\s*command\s*\(\s*["']([^"']+)["']\s*\)/g)].map(
+      (m) => `users ${m[1]}`
+    );
+    const liveLeafSignatures = [
+      ...topCommands.filter((sig) => sig !== "users"),
+      ...userSubCommands,
+    ].sort();
+
+    // Documented leaf signatures (matching Commander strings exactly)
+    const documentedLeafSignatures = CLI_REFERENCE_COMMANDS.map((cmd) => {
+      const argOpt = cmd.argsAndOptions.find((a) => a.kind === "argument");
+      return argOpt ? `${cmd.commanderPath} ${argOpt.syntax}` : cmd.commanderPath;
+    }).sort();
+
+    expect(liveLeafSignatures).toEqual([
+      "deploy",
+      "dns",
+      "logs",
+      "setup [domain]",
+      "status",
+      "test <domain>",
+      "users add <email>",
+      "users list",
+    ]);
+    expect(documentedLeafSignatures).toEqual(liveLeafSignatures);
+    expect(TOTAL_DOCUMENTED_CLI_COMMANDS).toBe(8);
+    expect(TOTAL_WORKING_CLI_COMMANDS).toBe(5);
+    expect(TOTAL_STUB_CLI_COMMANDS).toBe(3);
+
+    // 3. Discover exact Commander .option() declarations from packages/cli/src/index.ts
+    const liveOptions = [
+      ...cliCode.matchAll(/\.option\s*\(\s*["']([^"']+)["']/g),
+    ]
+      .map((m) => m[1])
+      .sort();
+    const documentedOptions = CLI_REFERENCE_COMMANDS.flatMap((cmd) =>
+      cmd.argsAndOptions
+        .filter((a) => a.kind === "option")
+        .map((a) => a.syntax)
+    ).sort();
+    expect(liveOptions).toEqual([
+      "--provider <provider>",
+      "-f, --follow",
+      "-n, --name <name>",
+    ]);
+    expect(documentedOptions).toEqual(liveOptions);
+
+    // 4. Exact 12 process.env.* keys in packages/cli/src/index.ts
+    const liveCliEnvVars = Array.from(
+      new Set(
+        [...cliCode.matchAll(/\bprocess\.env\.([A-Z][A-Z0-9_]+)/g)].map(
+          (m) => m[1]
+        )
+      )
+    ).sort();
+    const documentedCliEnvVars = Array.from(ALLOWED_CLI_ENV_VAR_NAMES).sort();
+    expect(liveCliEnvVars).toHaveLength(12);
+    expect(documentedCliEnvVars).toEqual(liveCliEnvVars);
+    expect(TOTAL_CLI_ENV_VARS).toBe(12);
+    expect(CLI_VERIFIED_ENV_VARS).toHaveLength(8);
+
+    // 5. Verify exact sourceLines (Lstart-Lend) against packages/cli/src/index.ts
+    const cliLines = cliSrc.split("\n");
+    for (const cmd of CLI_REFERENCE_COMMANDS) {
+      const m = cmd.sourceLines.match(
+        /^packages\/cli\/src\/index\.ts \(L(\d+)-L(\d+)\)$/
+      );
+      expect(m).not.toBeNull();
+      const startLine = Number(m[1]);
+      const endLine = Number(m[2]);
+      expect(startLine).toBeGreaterThanOrEqual(1);
+      expect(endLine).toBeLessThanOrEqual(cliLines.length);
+      expect(endLine).toBeGreaterThan(startLine);
+      const startText = cliLines[startLine - 1].trim();
+      const endText = cliLines[endLine - 1].trim();
+      expect(startText).toMatch(/^(?:program|const users = program|users)\b/);
+      expect(endText).toBe("});");
+    }
+
+    // 6. Verify @hustlemail/config schema keys exist in packages/config/src/index.ts
+    for (const key of [
+      "domain:",
+      "boxes:",
+      "mailboxes:",
+      "routes:",
+      "users:",
+      "spam:",
+      "attachments:",
+      "outbound:",
+      "catchAll:",
+    ]) {
+      expect(configSrc).toContain(key);
+    }
+
+    // 6. Zero imports and zero non-deterministic calls in cli-reference-engine.ts
+    const engineRaw = readFileSync(
+      join(WEB_ROOT, "lib/cli-reference-engine.ts"),
+      "utf8"
+    );
+    const engineTranspiler = new Bun.Transpiler({ loader: "ts" });
+    expect(engineTranspiler.scanImports(engineRaw)).toEqual([]);
+    const engineCode = engineRaw
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/.*$/gm, "");
+    expect(engineCode).not.toMatch(/^\s*import\s/m);
+    expect(engineCode).not.toMatch(
+      /^\s*export\s+(?:\*|\{[^}]*\})\s+from\s+["']/m
+    );
+    expect(engineCode).not.toMatch(/\brequire\s*\(|\bimport\s*\(/);
+    expect(engineCode).not.toMatch(
+      /\bDate\.now\s*\(|\bnew\s+Date\s*\(|\bMath\.random\s*\(|\bcrypto\./
+    );
+  });
+
+  test("exhaustively verifies POSIX-safe commands, MailConfigSchema + defineMailConfig parity, Markdown runbooks, CLS length budgets, prototype safety & telemetry across all 8 × 3 = 24 scenarios", () => {
+    expect(CLI_DOCS_BUILDER_ANCHOR_ID).toBe("cli-command-builder");
+    expect(CLI_REF_ANALYTICS_CUSTOM_EVENT).toBe("hustlemail:analytics");
+    expect(CLI_STAGE_IDS).toEqual([
+      "all",
+      "bootstrap",
+      "deploy-dns",
+      "diagnostics",
+      "mailboxes",
+    ]);
+    expect(CLI_OUTPUT_TAB_IDS).toEqual(["command", "config", "markdown"]);
+    expect(getCliStageCount("all")).toBe(8);
+    expect(getCliStageCount("bootstrap")).toBe(1);
+    expect(getCliStageCount("deploy-dns")).toBe(2);
+    expect(getCliStageCount("diagnostics")).toBe(3);
+    expect(getCliStageCount("mailboxes")).toBe(2);
+
+    // POSIX single-quote escaping: C0, C1 (\u009b), line separators, BiDi overrides (\u202e/\u200f), quotes
+    expect(escapeCliPosixSingleQuote("plain")).toBe("'plain'");
+    expect(escapeCliPosixSingleQuote("it's")).toBe("'it'\\''s'");
+    expect(
+      escapeCliPosixSingleQuote("a\r\nb\u0000\u009b\u2028\u2029\u202e\u200fc")
+    ).toBe("'abc'");
+
+    // Prototype safety across lookups & telemetry
+    for (const bad of ["__proto__", "constructor", "toString", "valueOf", ""]) {
+      expect(normalizeCliStage(bad)).toBe(DEFAULT_CLI_STAGE);
+      expect(normalizeCliOutputTab(bad)).toBe(DEFAULT_CLI_OUTPUT_TAB);
+      expect(getCliCommandById(bad)).toBeUndefined();
+      expect(getCliScenario(DEFAULT_CLI_COMMAND_ID, bad)).toBeUndefined();
+      expect(getCliCommandsByStage(bad)).toHaveLength(8);
+      expect(isAllowedCliRefSurfaceEvent(bad, "cli_ref_cta_clicked")).toBe(
+        false
+      );
+      expect(isAllowedCliRefSurfaceEvent("docs_cli_builder", bad)).toBe(false);
+      expect(
+        buildCliRefTelemetryAttributes({
+          event: bad,
+          surface: "docs_cli_builder",
+        })
+      ).toEqual({});
+      expect(
+        emitCliRefTelemetryEvent({
+          event: bad,
+          surface: "docs_cli_builder",
+        })
+      ).toBe(false);
+    }
+
+    expect(ALLOWED_CLI_REF_SURFACE_EVENTS.docs_cli_page).toEqual([
+      "cli_ref_cta_clicked",
+    ]);
+    expect(
+      isAllowedCliRefSurfaceEvent("docs_cli_page", "cli_ref_command_copied")
+    ).toBe(false);
+    expect(
+      buildCliRefTelemetryAttributes({
+        event: "cli_ref_cta_clicked",
+        surface: "docs_cli_page",
+      })
+    ).toEqual({
+      "data-analytics-event": "cli_ref_cta_clicked",
+      "data-analytics-surface": "docs_cli_page",
+    });
+
+    let totalScenarios = 0;
+    for (const cmd of CLI_REFERENCE_COMMANDS) {
+      expect(cmd.scenarios).toHaveLength(3);
+      expect(cmd.conversionNote.length).toBeLessThanOrEqual(145);
+      expect(cmd.conversionBadge.length).toBeLessThanOrEqual(32);
+      expect(cmd.summaryStatusLabel.length).toBeLessThanOrEqual(22);
+      expect(cmd.summaryConfigLabel.length).toBeLessThanOrEqual(22);
+      expect(cmd.summaryBehaviorLabel.length).toBeLessThanOrEqual(22);
+
+      for (const sc of cmd.scenarios) {
+        totalScenarios += 1;
+
+        // 1. Validate underlying mail.config.ts object against BOTH MailConfigSchema and defineMailConfig
+        const cfgObj = getCliMailConfigObject(sc.configPresetId);
+        expect(MailConfigSchema.safeParse(cfgObj).success).toBe(true);
+        const defined = defineMailConfig(cfgObj);
+        expect(defined.domain).toBe(cfgObj.domain);
+
+        // 2. Shell command determinism, POSIX single-quoting, zero unsafe shell constructs, zero secrets/PII
+        const cmdA = buildCliCommandSnippet(cmd.id, sc.id);
+        const cmdB = buildCliCommandSnippet(cmd.id, sc.id);
+        expect(cmdA).toBe(cmdB);
+        const nonCommentLines = cmdA
+          .split("\n")
+          .filter((l) => l.trim().length > 0 && !l.trim().startsWith("#"));
+        const execBlock = nonCommentLines.join("\n");
+        expect(execBlock).not.toMatch(/`|\$\(|\beval\b|curl\s+.*(?:-k|--insecure)/);
+        expect(cmdA).not.toContain("bunx hustlemail");
+        // Every env assignment LHS must be an allowlisted CLI env var and RHS single-quoted
+        for (const [k, v] of sc.envAssignments) {
+          expect(ALLOWED_CLI_ENV_VAR_NAMES.has(k)).toBe(true);
+          expect(execBlock).toContain(`${k}=${escapeCliPosixSingleQuote(v)}`);
+        }
+        // Any <PLACEHOLDER> in executable lines MUST be wrapped inside single quotes
+        expect(execBlock).not.toMatch(/(?<!')<[A-Z0-9_]+>(?!')/);
+        expect(CLI_SECRET_RE.test(cmdA)).toBe(false);
+        expect(CLI_PII_AND_STUB_LEAK_RE.test(cmdA)).toBe(false);
+        expect(FORBIDDEN_CLI_CLAIMS_RE.test(cmdA)).toBe(false);
+
+        // 3. Formatted mail.config.ts snippet: RFC-2606 domain, zero apiKey/secrets/PII
+        const configTs = formatCliMailConfigTs(cmd.id, sc.id);
+        expect(configTs).toContain('import { defineMailConfig } from "@hustlemail/config";');
+        expect(configTs).toContain(`domain: ${JSON.stringify(cfgObj.domain)}`);
+        expect(configTs).not.toMatch(/\bapiKey\s*:/);
+        expect(CLI_SECRET_RE.test(configTs)).toBe(false);
+        expect(CLI_PII_AND_STUB_LEAK_RE.test(configTs)).toBe(false);
+
+        // 4. Markdown runbook: fenced bash + ts blocks, zero secrets/PII/forbidden claims
+        const mdStr = formatCliCommandSpecMarkdown(cmd.id, sc.id);
+        expect(mdStr).toContain(`# HustleMail CLI Runbook — \`${cmd.syntax}\``);
+        expect(mdStr).toContain("```bash");
+        expect(mdStr).toContain("```ts");
+        expect(mdStr).toContain("bun run config:validate");
+        expect(CLI_SECRET_RE.test(mdStr)).toBe(false);
+        expect(CLI_PII_AND_STUB_LEAK_RE.test(mdStr)).toBe(false);
+        expect(FORBIDDEN_CLI_CLAIMS_RE.test(mdStr)).toBe(false);
+      }
+    }
+
+    expect(totalScenarios).toBe(24);
+    expect(DEFAULT_CLI_COMMAND_ID).toBe("setup");
+    expect(DEFAULT_CLI_SCENARIO_ID).toBe("setup-example-domain");
+  });
+
+  test("/docs/cli modules enforce zero env reads, zero network, zero storage, zero editable PII inputs, 7-to-7 anchor parity, single readOnly fallback textarea, and full cross-links", () => {
+    const files = [
+      "lib/cli-reference-engine.ts",
+      "lib/cli-reference-playbook.ts",
+      "components/marketing/cli-command-builder.tsx",
+      "app/docs/cli/page.tsx",
+      "app/docs/cli/opengraph-image.tsx",
+      "app/docs/cli/twitter-image.tsx",
+    ];
+
+    for (const rel of files) {
+      const src = readFileSync(join(WEB_ROOT, rel), "utf8");
+      expect(FORBIDDEN_CLI_CLAIMS_RE.test(src)).toBe(false);
+      expect(CLI_SECRET_RE.test(src)).toBe(false);
+      expect(CLI_PII_AND_STUB_LEAK_RE.test(src)).toBe(false);
+      if (
+        rel === "lib/cli-reference-engine.ts" ||
+        rel === "components/marketing/cli-command-builder.tsx" ||
+        rel === "app/docs/cli/page.tsx"
+      ) {
+        expect(src).not.toContain("bunx hustlemail");
+      }
+
+      const codeOnly = src
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      expect(codeOnly).not.toMatch(/\bprocess\.env\b/);
+      expect(codeOnly).not.toMatch(
+        /\bfetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon/
+      );
+      expect(codeOnly).not.toMatch(
+        /localStorage|sessionStorage|document\.cookie|indexedDB|window\.location|window\.history|history\.replaceState/
+      );
+      expect(codeOnly).not.toMatch(/dangerouslySetInnerHTML|execCommand/);
+      expect(codeOnly).not.toMatch(/<form\b|<select\b|<input\b|contentEditable/i);
+      expect(codeOnly).not.toMatch(/\brequire\s*\(|\bimport\s*\(/);
+
+      const transpiler = new Bun.Transpiler({
+        loader: rel.endsWith(".tsx") ? "tsx" : "ts",
+      });
+      const importedSpecs = transpiler
+        .scanImports(src)
+        .map((imp) => imp.path);
+      const FORBIDDEN_IMPORT_RE =
+        /^@clerk\/|^convex(?:\/|$)|^@hustlemail\/config(?:\/|$)|^\.\.\/\.\.\/packages\/|^\.\.\/\.\.\/convex\/|^@\/components\/clerk-provider$|^@\/components\/convex-provider$|^@\/lib\/domains$|^@\/lib\/api(?:\/|$)|^@\/lib\/billing|^@\/lib\/pro-gate$|^@\/lib\/sent-receipt$|^@\/lib\/resend-transition$|^@\/lib\/analytics$|^@\/lib\/convex-api$|^next\/link$|^next\/navigation$|^next\/headers$|^node:/;
+      for (const spec of importedSpecs) {
+        expect(FORBIDDEN_IMPORT_RE.test(spec)).toBe(false);
+      }
+
+      if (rel === "components/marketing/cli-command-builder.tsx") {
+        const textareaTags = codeOnly.match(/<textarea\b[^>]*>/gi) ?? [];
+        expect(textareaTags).toHaveLength(1);
+        expect(textareaTags[0]).toMatch(/\breadOnly\b/);
+        expect(textareaTags[0]).toMatch(/\bspellCheck=\{false\}/);
+      } else {
+        expect(codeOnly).not.toMatch(/<textarea\b/i);
+      }
+    }
+
+    const cliPageSrc = readFileSync(
+      join(WEB_ROOT, "app/docs/cli/page.tsx"),
+      "utf8"
+    );
+    expect(cliPageSrc).toContain("PRICING_TIERS.map");
+
+    // 7-to-7 anchor parity
+    expect(CLI_DOCS_ANCHOR_LINKS).toHaveLength(7);
+    for (const anchor of CLI_DOCS_ANCHOR_LINKS) {
+      expect(isSafeHref(anchor.href)).toBe(true);
+      expect(anchor.href.startsWith("#")).toBe(true);
+      const targetId = anchor.href.slice(1);
+      if (targetId === CLI_DOCS_BUILDER_ANCHOR_ID) {
+        expect(cliPageSrc).toContain("CLI_DOCS_BUILDER_ANCHOR_ID");
+      } else {
+        expect(cliPageSrc).toContain(`id="${targetId}"`);
+      }
+    }
+
+    for (const cta of [
+      ...CLI_DOCS_HERO_CTAS,
+      ...CLI_DOCS_BOTTOM_PRIMARY_CTAS,
+      ...CLI_DOCS_BOTTOM_SECONDARY_LINKS,
+    ]) {
+      expect(isSafeHref(cta.href)).toBe(true);
+      expect(cta.external).toBe(cta.href.startsWith("https://"));
+    }
+
+    // Cross-links from /docs, /docs/api, /docs/self-hosting, /docs/dns, /docs/security, /docs/deliverability, /docs/spam-and-routing, /pricing, /demo & both footers
+    expect(readFileSync(join(WEB_ROOT, "app/docs/page.tsx"), "utf8")).toContain(
+      'href="/docs/cli#cli-command-builder"'
+    );
+    expect(
+      DOCS_BOTTOM_SECONDARY_LINKS.some((link) => link.href === "/docs/cli")
+    ).toBe(true);
+    expect(
+      API_DOCS_BOTTOM_SECONDARY_LINKS.some(
+        (link) => link.href === "/docs/cli#cli-command-builder"
+      )
+    ).toBe(true);
+    expect(
+      readFileSync(join(WEB_ROOT, "app/docs/self-hosting/page.tsx"), "utf8")
+    ).toContain('href="/docs/cli#cli-command-builder"');
+    expect(
+      SELF_HOSTING_BOTTOM_SECONDARY_LINKS.some(
+        (link) => link.href === "/docs/cli#cli-command-builder"
+      )
+    ).toBe(true);
+    expect(
+      DNS_DOCS_BOTTOM_SECONDARY_LINKS.some((link) => link.href === "/docs/cli")
+    ).toBe(true);
+    expect(
+      SECURITY_BOTTOM_SECONDARY_LINKS.some(
+        (link) => link.href === "/docs/cli#cli-command-builder"
+      )
+    ).toBe(true);
+    expect(
+      DELIVERABILITY_BOTTOM_SECONDARY_LINKS.some(
+        (link) => link.href === "/docs/cli#cli-command-builder"
+      )
+    ).toBe(true);
+    expect(
+      SPAM_ROUTING_BOTTOM_SECONDARY_LINKS.some(
+        (link) => link.href === "/docs/cli#cli-command-builder"
+      )
+    ).toBe(true);
+    expect(
+      readFileSync(join(WEB_ROOT, "app/pricing/page.tsx"), "utf8")
+    ).toContain('href="/docs/cli#cli-command-builder"');
+    expect(readFileSync(join(WEB_ROOT, "app/demo/page.tsx"), "utf8")).toContain(
+      'href="/docs/cli#cli-command-builder"'
+    );
+    expect(
+      readFileSync(
+        join(WEB_ROOT, "components/marketing/public-shell.tsx"),
+        "utf8"
+      )
+    ).toContain('href="/docs/cli"');
+    expect(
+      readFileSync(
+        join(WEB_ROOT, "components/marketing/landing-page.tsx"),
+        "utf8"
+      )
+    ).toContain('href="/docs/cli"');
+  });
 });
 
 describe("pure-client ApiWebhookReferenceBuilder & /docs/api playbook (13-endpoint live parity, zero-PII & telemetry)", () => {
@@ -2373,6 +2923,10 @@ describe("pure-client SelfHostingReadinessPlanner & /docs/self-hosting playbook 
         "lib/api-reference-playbook.ts",
         "components/marketing/api-webhook-reference-builder.tsx",
         "app/docs/api/page.tsx",
+        "lib/cli-reference-engine.ts",
+        "lib/cli-reference-playbook.ts",
+        "components/marketing/cli-command-builder.tsx",
+        "app/docs/cli/page.tsx",
       ])
     );
     const liveConvexVars = scanRuntimeEnvVars(join(repoRoot, "convex"));
@@ -4703,7 +5257,7 @@ describe("pure-client MailConfigPlayground (@hustlemail/config parity, zero-PII 
 });
 
 describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy", () => {
-  test("llms.txt covers all 24 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
+  test("llms.txt covers all 25 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
     const llmsPath = join(WEB_ROOT, "public/llms.txt");
     expect(existsSync(llmsPath)).toBe(true);
     const content = readFileSync(llmsPath, "utf8");
@@ -4722,6 +5276,7 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
     expect(content).toContain(`(${SITE_URL}/docs/security)`);
     expect(content).toContain(`(${SITE_URL}/docs/self-hosting)`);
     expect(content).toContain(`(${SITE_URL}/docs/api)`);
+    expect(content).toContain(`(${SITE_URL}/docs/cli)`);
     expect(content).toContain(`(${SITE_URL}/sitemap.xml)`);
     expect(content).toContain(`(${GITHUB_REPO_URL})`);
 
@@ -4746,8 +5301,8 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       : [rules.disallow];
 
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
-    expect(urlMatches.length).toBeGreaterThanOrEqual(26);
-    expect(content).toContain("all 24 public HTML URLs");
+    expect(urlMatches.length).toBeGreaterThanOrEqual(27);
+    expect(content).toContain("all 25 public HTML URLs");
     for (const rawUrl of urlMatches) {
       expect(isSafeHref(rawUrl)).toBe(true);
       if (rawUrl.startsWith(SITE_URL)) {
@@ -4796,6 +5351,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
     "app/docs/api/page.tsx",
     "app/docs/api/opengraph-image.tsx",
     "app/docs/api/twitter-image.tsx",
+    "app/docs/cli/page.tsx",
+    "app/docs/cli/opengraph-image.tsx",
+    "app/docs/cli/twitter-image.tsx",
     "app/compare/page.tsx",
     "app/compare/[slug]/page.tsx",
     "app/compare/opengraph-image.tsx",
@@ -4922,6 +5480,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/security-architecture-inspector.tsx",
       "components/marketing/self-hosting-readiness-planner.tsx",
       "components/marketing/api-webhook-reference-builder.tsx",
+      "components/marketing/cli-command-builder.tsx",
       "components/marketing/acquisition-article.tsx",
     ];
 
@@ -4969,6 +5528,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "app/docs/security/page.tsx",
       "app/docs/self-hosting/page.tsx",
       "app/docs/api/page.tsx",
+      "app/docs/cli/page.tsx",
       "app/demo/page.tsx",
       "app/compare/page.tsx",
       "app/use-cases/page.tsx",
@@ -4984,6 +5544,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/security-architecture-inspector.tsx",
       "components/marketing/self-hosting-readiness-planner.tsx",
       "components/marketing/api-webhook-reference-builder.tsx",
+      "components/marketing/cli-command-builder.tsx",
       "components/marketing/acquisition-article.tsx",
       "components/marketing/landing-page.tsx",
     ];
@@ -5069,6 +5630,8 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "lib/self-hosting-playbook.ts",
       "lib/api-reference-engine.ts",
       "lib/api-reference-playbook.ts",
+      "lib/cli-reference-engine.ts",
+      "lib/cli-reference-playbook.ts",
       "lib/json-ld.ts",
       "lib/seo.ts",
       "lib/og-card.tsx",
@@ -5082,6 +5645,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/security-architecture-inspector.tsx",
       "components/marketing/self-hosting-readiness-planner.tsx",
       "components/marketing/api-webhook-reference-builder.tsx",
+      "components/marketing/cli-command-builder.tsx",
       "components/marketing/acquisition-article.tsx",
       "app/pricing/page.tsx",
       "app/pricing/opengraph-image.tsx",
@@ -5106,6 +5670,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "app/docs/api/page.tsx",
       "app/docs/api/opengraph-image.tsx",
       "app/docs/api/twitter-image.tsx",
+      "app/docs/cli/page.tsx",
+      "app/docs/cli/opengraph-image.tsx",
+      "app/docs/cli/twitter-image.tsx",
       "app/compare/page.tsx",
       "app/compare/[slug]/page.tsx",
       "app/compare/opengraph-image.tsx",
@@ -5167,6 +5734,10 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "lib/api-reference-playbook.ts",
       "components/marketing/api-webhook-reference-builder.tsx",
       "app/docs/api/page.tsx",
+      "lib/cli-reference-engine.ts",
+      "lib/cli-reference-playbook.ts",
+      "components/marketing/cli-command-builder.tsx",
+      "app/docs/cli/page.tsx",
     ]) {
       const src = readFileSync(join(WEB_ROOT, rel), "utf8");
       expect(FORBIDDEN_REVENUE_RE.test(src)).toBe(false);
@@ -5303,6 +5874,25 @@ describe("public isolation, link hygiene, and content compliance", () => {
       /\b(?:SOC\s*2|ISO\s*27001|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|E2EE|end-to-end\s+encrypt\w*|zero-knowledge)\b/i
     );
 
+    const docsCliJsonLd = serializeJsonLd(
+      buildTechArticleJsonLd({
+        headline: CLI_DOCS_PAGE_META.headline,
+        description: CLI_DOCS_PAGE_META.description,
+        path: CLI_DOCS_PAGE_META.path,
+        imagePath: CLI_DOCS_PAGE_META.ogImagePath,
+        breadcrumbs: [
+          { name: "Home", path: "/" },
+          { name: "Docs", path: "/docs" },
+          { name: "CLI Reference", path: "/docs/cli" },
+        ],
+        faqs: CLI_DOCS_FAQS,
+        proficiencyLevel: "Beginner",
+      })
+    );
+    expect(docsCliJsonLd).not.toMatch(
+      /\b(?:SOC\s*2|ISO\s*27001|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|E2EE|end-to-end\s+encrypt\w*|zero-knowledge)\b/i
+    );
+
     const serializedSchemas = [
       serializeJsonLd(buildSoftwareApplicationJsonLd("/")),
       serializeJsonLd(buildSoftwareApplicationJsonLd("/pricing")),
@@ -5325,6 +5915,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       docsSecurityJsonLd,
       docsSelfHostingJsonLd,
       docsApiJsonLd,
+      docsCliJsonLd,
       serializeJsonLd(
         buildCollectionPageJsonLd({
           name: COMPARE_HUB_META.title,
@@ -5410,6 +6001,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "app/docs/api/page.tsx",
       "app/docs/api/opengraph-image.tsx",
       "app/docs/api/twitter-image.tsx",
+      "app/docs/cli/page.tsx",
+      "app/docs/cli/opengraph-image.tsx",
+      "app/docs/cli/twitter-image.tsx",
       "lib/docs-content.ts",
       "lib/mail-config-playground.ts",
       "lib/dns-playbook.ts",
@@ -5423,6 +6017,8 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "lib/self-hosting-playbook.ts",
       "lib/api-reference-engine.ts",
       "lib/api-reference-playbook.ts",
+      "lib/cli-reference-engine.ts",
+      "lib/cli-reference-playbook.ts",
       "components/marketing/mail-config-playground.tsx",
       "components/marketing/dns-record-formatter.tsx",
       "components/marketing/routing-spam-simulator.tsx",
@@ -5430,6 +6026,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       "components/marketing/security-architecture-inspector.tsx",
       "components/marketing/self-hosting-readiness-planner.tsx",
       "components/marketing/api-webhook-reference-builder.tsx",
+      "components/marketing/cli-command-builder.tsx",
       "public/llms.txt",
     ];
     for (const rel of docsAndLlmsFiles) {
@@ -5443,5 +6040,6 @@ describe("public isolation, link hygiene, and content compliance", () => {
     expect(docsSecurityJsonLd).not.toMatch(/michael/i);
     expect(docsSelfHostingJsonLd).not.toMatch(/michael/i);
     expect(docsApiJsonLd).not.toMatch(/michael/i);
+    expect(docsCliJsonLd).not.toMatch(/michael/i);
   });
 });

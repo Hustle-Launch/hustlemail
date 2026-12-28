@@ -168,6 +168,11 @@ export const SECURITY_BOTTOM_SECONDARY_LINKS: readonly SecurityCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "CLI & mail.config.ts Reference & Builder",
+      href: "/docs/cli#cli-command-builder",
+      external: false,
+    }),
+    Object.freeze({
       label: "Explore Live Demo",
       href: "/demo",
       external: false,

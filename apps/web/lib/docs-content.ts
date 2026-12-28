@@ -121,6 +121,11 @@ export const DOCS_BOTTOM_SECONDARY_LINKS: readonly DocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "CLI & mail.config.ts Reference & Builder",
+      href: "/docs/cli",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,

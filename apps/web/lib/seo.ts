@@ -36,6 +36,7 @@ export type StaticOgRouteSegment =
   | "docs/security"
   | "docs/self-hosting"
   | "docs/api"
+  | "docs/cli"
   | "compare"
   | "use-cases"
   | "demo"

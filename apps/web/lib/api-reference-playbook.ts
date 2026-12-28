@@ -154,6 +154,11 @@ export const API_DOCS_BOTTOM_SECONDARY_LINKS: readonly ApiDocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "CLI & mail.config.ts Reference & Builder",
+      href: "/docs/cli#cli-command-builder",
+      external: false,
+    }),
+    Object.freeze({
       label: "DNS Playbook & DKIM Formatter",
       href: "/docs/dns#formatter",
       external: false,

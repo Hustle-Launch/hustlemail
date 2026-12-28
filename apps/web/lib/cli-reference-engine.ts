@@ -1,0 +1,1776 @@
+/**
+ * Pure, zero-import CLI & `mail.config.ts` Command Reference catalog, POSIX
+ * single-quote-safe shell command generator, verified RFC-2606 `mail.config.ts`
+ * snippet generator, Markdown CLI runbook exporter, and closed-allowlist zero-PII
+ * telemetry helpers for `/docs/cli#cli-command-builder`.
+ *
+ * Security, Isolation & Truthfulness invariants:
+ * - ZERO imports or `export ... from` statements of any kind (safe under Vercel
+ *   Root Directory `apps/web` and 1:1 parity-tested against `packages/cli/src/index.ts`,
+ *   `packages/cli/package.json`, and `packages/config/src/index.ts` in `acquisition.test.js`).
+ * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads,
+ *   ZERO `Date.now()` / `new Date(` / `Math.random()` / `crypto.*`.
+ * - Documents strictly the 8 runnable leaf commands across 7 top-level Commander entries
+ *   and 12 environment variables shipped in `packages/cli/src/index.ts` today—honestly
+ *   distinguishing working workflows from local MVP placeholder stubs (`logs`, `users list`,
+ *   `users add`) and unimplemented printed hints (`--skip-resend`, `hustlemail verify`).
+ * - Strictly RFC-2606 example domains (`example.com`, `mail.example.com`,
+ *   `acme-studio.example`, `example.org`), synthetic RFC-2606 role addresses
+ *   (`ops@example.com`, `support@example.com`, `billing@example.com`), and
+ *   angle-bracket placeholder tokens (`<RESEND_API_KEY>`, `<CLOUDFLARE_GLOBAL_API_KEY>`).
+ * - Prototype-key-safe `ReadonlyMap` / `ReadonlySet` lookups everywhere.
+ * @module lib/cli-reference-engine
+ */
+
+/* -------------------------------------------------------------------------- */
+/*  Canonical Package Constants (1:1 Parity-Tested Against packages/*)        */
+/* -------------------------------------------------------------------------- */
+
+export const CLI_PACKAGE_NAME = "@hustlemail/cli" as const;
+export const CLI_PACKAGE_VERSION = "0.1.0" as const;
+export const CLI_BIN_NAME = "hustlemail" as const;
+export const CLI_BIN_ENTRY = "./dist/index.js" as const;
+export const CLI_SOURCE_FILE = "packages/cli/src/index.ts" as const;
+export const CONFIG_PACKAGE_NAME = "@hustlemail/config" as const;
+export const CONFIG_SOURCE_FILE = "packages/config/src/index.ts" as const;
+export const VALIDATE_SCRIPT_FILE = "scripts/validate-mail-config.ts" as const;
+
+export const CLI_DEFAULT_SPAM_MODEL =
+  "meta-llama/llama-3.2-3b-instruct:free" as const;
+export const CLI_DEFAULT_SPAM_THRESHOLD = 0.7 as const;
+export const CLI_DEFAULT_ATTACHMENT_MAX_SIZE = "10mb" as const;
+export const CLI_DEFAULT_INITIAL_BOX = "hello" as const;
+
+/* -------------------------------------------------------------------------- */
+/*  Closed-Allowlist Zero-PII Telemetry (mirrors apps/web/lib/analytics.ts)   */
+/* -------------------------------------------------------------------------- */
+
+export const CLI_REF_ANALYTICS_CUSTOM_EVENT = "hustlemail:analytics" as const;
+
+export const CLI_REF_TELEMETRY_SURFACES = Object.freeze([
+  "docs_cli_builder",
+  "docs_cli_page",
+] as const);
+
+export type CliRefTelemetrySurface =
+  (typeof CLI_REF_TELEMETRY_SURFACES)[number];
+
+export const CLI_REF_TELEMETRY_EVENTS = Object.freeze([
+  "cli_ref_stage_filtered",
+  "cli_ref_command_selected",
+  "cli_ref_scenario_selected",
+  "cli_ref_output_tab_changed",
+  "cli_ref_command_copied",
+  "cli_ref_config_copied",
+  "cli_ref_markdown_copied",
+  "cli_ref_builder_reset",
+  "cli_ref_cta_clicked",
+] as const);
+
+export type CliRefTelemetryEvent = (typeof CLI_REF_TELEMETRY_EVENTS)[number];
+
+export const ALLOWED_CLI_REF_TELEMETRY_SURFACES: ReadonlySet<string> = new Set(
+  CLI_REF_TELEMETRY_SURFACES
+);
+
+export const ALLOWED_CLI_REF_TELEMETRY_EVENTS: ReadonlySet<string> = new Set(
+  CLI_REF_TELEMETRY_EVENTS
+);
+
+export const ALLOWED_CLI_REF_SURFACE_EVENTS: Readonly<
+  Record<CliRefTelemetrySurface, readonly CliRefTelemetryEvent[]>
+> = Object.freeze({
+  docs_cli_builder: Object.freeze([
+    "cli_ref_stage_filtered",
+    "cli_ref_command_selected",
+    "cli_ref_scenario_selected",
+    "cli_ref_output_tab_changed",
+    "cli_ref_command_copied",
+    "cli_ref_config_copied",
+    "cli_ref_markdown_copied",
+    "cli_ref_builder_reset",
+    "cli_ref_cta_clicked",
+  ] as const),
+  docs_cli_page: Object.freeze(["cli_ref_cta_clicked"] as const),
+});
+
+const ALLOWED_CLI_REF_PAIR_SET: ReadonlySet<string> = new Set(
+  Object.entries(ALLOWED_CLI_REF_SURFACE_EVENTS).flatMap(([surface, events]) =>
+    events.map((event) => `${surface}:${event}`)
+  )
+);
+
+const EMPTY_TELEMETRY_ATTRS: Readonly<Record<string, never>> = Object.freeze(
+  {}
+);
+
+export function isAllowedCliRefSurfaceEvent(
+  surface: unknown,
+  event: unknown
+): boolean {
+  if (typeof surface !== "string" || typeof event !== "string") return false;
+  if (
+    !ALLOWED_CLI_REF_TELEMETRY_SURFACES.has(surface) ||
+    !ALLOWED_CLI_REF_TELEMETRY_EVENTS.has(event)
+  ) {
+    return false;
+  }
+  return ALLOWED_CLI_REF_PAIR_SET.has(`${surface}:${event}`);
+}
+
+export function buildCliRefTelemetryAttributes(params: {
+  readonly event: unknown;
+  readonly surface: unknown;
+}):
+  | Readonly<{
+      readonly "data-analytics-event": CliRefTelemetryEvent;
+      readonly "data-analytics-surface": CliRefTelemetrySurface;
+    }>
+  | Readonly<Record<string, never>> {
+  if (
+    !params ||
+    typeof params !== "object" ||
+    !isAllowedCliRefSurfaceEvent(params.surface, params.event)
+  ) {
+    return EMPTY_TELEMETRY_ATTRS;
+  }
+  return Object.freeze({
+    "data-analytics-event": params.event as CliRefTelemetryEvent,
+    "data-analytics-surface": params.surface as CliRefTelemetrySurface,
+  });
+}
+
+export function emitCliRefTelemetryEvent(params: {
+  readonly event: unknown;
+  readonly surface: unknown;
+}): boolean {
+  if (
+    !params ||
+    typeof params !== "object" ||
+    !isAllowedCliRefSurfaceEvent(params.surface, params.event)
+  ) {
+    return false;
+  }
+  if (
+    typeof window === "undefined" ||
+    typeof window.dispatchEvent !== "function" ||
+    typeof CustomEvent !== "function"
+  ) {
+    return false;
+  }
+  const detail = Object.freeze({
+    category: "cli_reference_builder" as const,
+    event: params.event as CliRefTelemetryEvent,
+    surface: params.surface as CliRefTelemetrySurface,
+  });
+  try {
+    window.dispatchEvent(
+      new CustomEvent(CLI_REF_ANALYTICS_CUSTOM_EVENT, { detail })
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Closed Enums, Workflow Stages, Env Var Inventory & Output Tabs            */
+/* -------------------------------------------------------------------------- */
+
+export const CLI_STAGE_IDS = Object.freeze([
+  "all",
+  "bootstrap",
+  "deploy-dns",
+  "diagnostics",
+  "mailboxes",
+] as const);
+
+export type CliStageId = (typeof CLI_STAGE_IDS)[number];
+export type CliCommandStage = Exclude<CliStageId, "all">;
+export type CliRuntimeStatus = "working" | "stub";
+
+export const CLI_OUTPUT_TAB_IDS = Object.freeze([
+  "command",
+  "config",
+  "markdown",
+] as const);
+
+export type CliOutputTabId = (typeof CLI_OUTPUT_TAB_IDS)[number];
+
+export interface CliStageOption {
+  readonly id: CliStageId;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+export const CLI_STAGE_OPTIONS: readonly CliStageOption[] = Object.freeze([
+  Object.freeze({ id: "all" as const, label: "All", shortLabel: "All" }),
+  Object.freeze({
+    id: "bootstrap" as const,
+    label: "Bootstrap & Config",
+    shortLabel: "Bootstrap",
+  }),
+  Object.freeze({
+    id: "deploy-dns" as const,
+    label: "Deploy & DNS",
+    shortLabel: "Deploy & DNS",
+  }),
+  Object.freeze({
+    id: "diagnostics" as const,
+    label: "Diagnostics & Logs",
+    shortLabel: "Diagnostics",
+  }),
+  Object.freeze({
+    id: "mailboxes" as const,
+    label: "Mailboxes",
+    shortLabel: "Mailboxes",
+  }),
+]);
+
+export interface CliEnvVarSpec {
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly commands: readonly string[];
+  readonly scopeLabel: string;
+  readonly placeholder: string;
+  readonly notes: string;
+}
+
+function freezeEnvSpec(spec: CliEnvVarSpec): CliEnvVarSpec {
+  Object.freeze(spec.aliases);
+  Object.freeze(spec.commands);
+  return Object.freeze(spec);
+}
+
+/**
+ * Exact 12 runtime environment variables read in `packages/cli/src/index.ts`
+ * (8 primary entries + 4 fallback aliases). `@hustlemail/cli` has no dotenv
+ * loader—export variables in your shell or CI runner.
+ */
+export const CLI_VERIFIED_ENV_VARS: readonly CliEnvVarSpec[] = Object.freeze([
+  freezeEnvSpec({
+    name: "RESEND_API_KEY",
+    aliases: [],
+    commands: ["deploy", "status", "test"],
+    scopeLabel: "Required in CI deploy",
+    placeholder: "<RESEND_API_KEY>",
+    notes:
+      "Authenticates Resend CLI invocations in deploy (required non-interactively; interactive prompt validates Resend key prefix and appends to local .env if absent), status (optional), and test --provider resend (optional).",
+  }),
+  freezeEnvSpec({
+    name: "HUSTLEMAIL_DNS_PROVIDER",
+    aliases: [],
+    commands: ["deploy"],
+    scopeLabel: "Required in CI deploy",
+    placeholder: "manual",
+    notes:
+      "Selects DNS provider (cloudflare, dnsimple, godaddy, vercel, or manual). Must be set in non-interactive runs because deploy has no non-TTY guard around the provider select prompt. Only cloudflare automates DNS.",
+  }),
+  freezeEnvSpec({
+    name: "CLOUDFLARE_EMAIL",
+    aliases: ["CF_EMAIL"],
+    commands: ["deploy"],
+    scopeLabel: "Cloudflare DNS only",
+    placeholder: "ops@example.com",
+    notes:
+      "Sent as X-Auth-Email when HUSTLEMAIL_DNS_PROVIDER is cloudflare. Non-interactive deploy exits 1 if missing.",
+  }),
+  freezeEnvSpec({
+    name: "CLOUDFLARE_GLOBAL_API_KEY",
+    aliases: ["CLOUDFLARE_API_KEY", "CF_API_KEY"],
+    commands: ["deploy"],
+    scopeLabel: "Cloudflare DNS only",
+    placeholder: "<CLOUDFLARE_GLOBAL_API_KEY>",
+    notes:
+      "Sent as X-Auth-Key via curl to Cloudflare's v4 zones API (scoped Bearer API tokens are NOT wired in packages/cli/src/index.ts today). Non-interactive deploy exits 1 if missing.",
+  }),
+  freezeEnvSpec({
+    name: "CI",
+    aliases: [],
+    commands: ["deploy"],
+    scopeLabel: "Optional (CI mode)",
+    placeholder: "true",
+    notes:
+      'Set CI="true" for consistent non-interactive deploy behavior. Most prompts treat any truthy CI as non-interactive, while the Resend plan-limit handler strictly checks CI === "true" or non-TTY stdin.',
+  }),
+  freezeEnvSpec({
+    name: "MAIL_DOMAIN",
+    aliases: ["DOMAIN"],
+    commands: ["deploy"],
+    scopeLabel: "Interactive setup only",
+    placeholder: "example.com",
+    notes:
+      "Suggested only during interactive deploy when ./mail.config.ts does not exist yet. Ignored once mail.config.ts exists and unreachable in non-interactive mode (which exits 1 when mail.config.ts is missing).",
+  }),
+  freezeEnvSpec({
+    name: "HUSTLEMAIL_WEBMAIL_SUBDOMAIN",
+    aliases: [],
+    commands: ["deploy"],
+    scopeLabel: "Optional override",
+    placeholder: "mail.example.com",
+    notes:
+      "Overrides the default mail.<domain> CNAME label created/printed during deploy (target currently prints/writes hustlemail.app with proxied: false on Cloudflare).",
+  }),
+  freezeEnvSpec({
+    name: "HUSTLEMAIL_INITIAL_BOX",
+    aliases: [],
+    commands: ["deploy"],
+    scopeLabel: "Optional override",
+    placeholder: "hello",
+    notes:
+      'Overrides the default "hello" local-part printed in deploy summary and used as sender/recipient for the optional Resend self-test email. Does not edit mail.config.ts or Convex.',
+  }),
+]);
+
+export const ALLOWED_CLI_ENV_VAR_NAMES: ReadonlySet<string> = new Set(
+  CLI_VERIFIED_ENV_VARS.flatMap((spec) => [spec.name, ...spec.aliases])
+);
+
+/* -------------------------------------------------------------------------- */
+/*  Synthetic RFC-2606 mail.config.ts Presets (1:1 MailConfigSchema Parity)   */
+/* -------------------------------------------------------------------------- */
+
+export type CliConfigDomain =
+  | "example.com"
+  | "acme-studio.example"
+  | "example.org";
+
+export interface CliMailConfigObject {
+  readonly domain: CliConfigDomain;
+  readonly boxes: readonly (
+    | string
+    | {
+        readonly name: string;
+        readonly displayName?: string;
+        readonly type: "personal" | "shared" | "alias";
+        readonly forwardTo?: readonly string[];
+      }
+  )[];
+  readonly routes: Readonly<Record<string, readonly string[]>>;
+  readonly users?: readonly {
+    readonly email: string;
+    readonly name: string;
+    readonly boxes: readonly string[];
+  }[];
+  readonly spam: {
+    readonly provider: "openrouter" | "none";
+    readonly model: string;
+    readonly threshold: number;
+  };
+  readonly attachments: {
+    readonly maxSize: string;
+    readonly largeFileStrategy: "bounce" | "store" | "byo";
+    readonly storageProvider: "convex" | "s3" | "uploadthing";
+  };
+  readonly outbound: {
+    readonly provider: "resend";
+  };
+  readonly catchAll: string;
+}
+
+export type CliConfigPresetId =
+  | "starter-example"
+  | "agency-studio"
+  | "ops-monitoring";
+
+const CLI_CONFIG_PRESET_MAP: ReadonlyMap<CliConfigPresetId, CliMailConfigObject> =
+  new Map<CliConfigPresetId, CliMailConfigObject>([
+    [
+      "starter-example",
+      Object.freeze({
+        domain: "example.com" as const,
+        boxes: Object.freeze([
+          "hello",
+          Object.freeze({
+            name: "support",
+            displayName: "Support Desk",
+            type: "shared" as const,
+          }),
+          Object.freeze({
+            name: "team",
+            displayName: "Team Inbox",
+            type: "shared" as const,
+          }),
+        ]),
+        routes: Object.freeze({
+          support: Object.freeze(["support", "team"]),
+          "*": Object.freeze(["team"]),
+        }),
+        spam: Object.freeze({
+          provider: "openrouter" as const,
+          model: CLI_DEFAULT_SPAM_MODEL,
+          threshold: CLI_DEFAULT_SPAM_THRESHOLD,
+        }),
+        attachments: Object.freeze({
+          maxSize: CLI_DEFAULT_ATTACHMENT_MAX_SIZE,
+          largeFileStrategy: "bounce" as const,
+          storageProvider: "convex" as const,
+        }),
+        outbound: Object.freeze({
+          provider: "resend" as const,
+        }),
+        catchAll: "team",
+      }),
+    ],
+    [
+      "agency-studio",
+      Object.freeze({
+        domain: "acme-studio.example" as const,
+        boxes: Object.freeze([
+          "founder",
+          Object.freeze({
+            name: "support",
+            displayName: "Client Support",
+            type: "shared" as const,
+          }),
+          Object.freeze({
+            name: "billing",
+            displayName: "Billing Ops",
+            type: "shared" as const,
+          }),
+          Object.freeze({
+            name: "hello",
+            type: "alias" as const,
+            forwardTo: Object.freeze(["founder@acme-studio.example"]),
+          }),
+        ]),
+        routes: Object.freeze({
+          support: Object.freeze(["support", "founder"]),
+          billing: Object.freeze(["billing"]),
+          "*": Object.freeze(["support"]),
+        }),
+        users: Object.freeze([
+          Object.freeze({
+            email: "ops@acme-studio.example",
+            name: "Operations Lead",
+            boxes: Object.freeze(["support", "billing"]),
+          }),
+        ]),
+        spam: Object.freeze({
+          provider: "openrouter" as const,
+          model: CLI_DEFAULT_SPAM_MODEL,
+          threshold: 0.65,
+        }),
+        attachments: Object.freeze({
+          maxSize: CLI_DEFAULT_ATTACHMENT_MAX_SIZE,
+          largeFileStrategy: "store" as const,
+          storageProvider: "convex" as const,
+        }),
+        outbound: Object.freeze({
+          provider: "resend" as const,
+        }),
+        catchAll: "support",
+      }),
+    ],
+    [
+      "ops-monitoring",
+      Object.freeze({
+        domain: "example.org" as const,
+        boxes: Object.freeze([
+          "ops",
+          Object.freeze({
+            name: "triage",
+            displayName: "Ops Triage",
+            type: "shared" as const,
+          }),
+          Object.freeze({
+            name: "security",
+            displayName: "Security Desk",
+            type: "shared" as const,
+          }),
+        ]),
+        routes: Object.freeze({
+          security: Object.freeze(["ops", "security"]),
+          "*": Object.freeze(["triage"]),
+        }),
+        spam: Object.freeze({
+          provider: "openrouter" as const,
+          model: CLI_DEFAULT_SPAM_MODEL,
+          threshold: 0.75,
+        }),
+        attachments: Object.freeze({
+          maxSize: "5mb",
+          largeFileStrategy: "bounce" as const,
+          storageProvider: "convex" as const,
+        }),
+        outbound: Object.freeze({
+          provider: "resend" as const,
+        }),
+        catchAll: "triage",
+      }),
+    ],
+  ]);
+
+export function getCliMailConfigObject(
+  presetId: CliConfigPresetId
+): CliMailConfigObject {
+  return (
+    CLI_CONFIG_PRESET_MAP.get(presetId) ??
+    CLI_CONFIG_PRESET_MAP.get("starter-example")!
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  CLI Command & Scenario Specification Structures                           */
+/* -------------------------------------------------------------------------- */
+
+export interface CliArgOrOptionSpec {
+  readonly syntax: string;
+  readonly kind: "argument" | "option";
+  readonly required: boolean;
+  readonly defaultValue: string;
+  readonly rule: string;
+}
+
+export interface CliExitCodeSpec {
+  readonly code: string;
+  readonly meaning: string;
+}
+
+export interface CliScenarioPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly modeBadge: string;
+  readonly description: string;
+  readonly runnerPrefix:
+    | "bun packages/cli/dist/index.js"
+    | "node packages/cli/dist/index.js";
+  readonly subcommandTokens: readonly string[];
+  readonly envAssignments: readonly (readonly [string, string])[];
+  readonly positionalArgs: readonly string[];
+  readonly optionArgs: readonly (readonly [string, string | null])[];
+  readonly configPresetId: CliConfigPresetId;
+  readonly checklistLines: readonly string[];
+}
+
+export interface CliCommandSpec {
+  readonly id: string;
+  readonly commanderPath: string;
+  readonly syntax: string;
+  readonly shortSyntax: string;
+  readonly description: string;
+  readonly stage: CliCommandStage;
+  readonly stageLabel: string;
+  readonly runtimeStatus: CliRuntimeStatus;
+  readonly statusBadge: "Working" | "MVP Stub";
+  readonly summaryStatusLabel: string;
+  readonly summaryConfigLabel: string;
+  readonly summaryBehaviorLabel: string;
+  readonly sourceLines: string;
+  readonly prerequisites: string;
+  readonly summary: string;
+  readonly conversionBadge: string;
+  readonly conversionNote: string;
+  readonly argsAndOptions: readonly CliArgOrOptionSpec[];
+  readonly envVarsUsed: readonly string[];
+  readonly exitCodes: readonly CliExitCodeSpec[];
+  readonly guardrails: readonly string[];
+  readonly scenarios: readonly [
+    CliScenarioPreset,
+    CliScenarioPreset,
+    CliScenarioPreset,
+  ];
+}
+
+function freezeScenario(scenario: CliScenarioPreset): CliScenarioPreset {
+  Object.freeze(scenario.subcommandTokens);
+  scenario.envAssignments.forEach((pair) => Object.freeze(pair));
+  Object.freeze(scenario.envAssignments);
+  Object.freeze(scenario.positionalArgs);
+  scenario.optionArgs.forEach((pair) => Object.freeze(pair));
+  Object.freeze(scenario.optionArgs);
+  Object.freeze(scenario.checklistLines);
+  return Object.freeze(scenario);
+}
+
+function freezeCommand(spec: CliCommandSpec): CliCommandSpec {
+  spec.argsAndOptions.forEach((item) => Object.freeze(item));
+  Object.freeze(spec.argsAndOptions);
+  Object.freeze(spec.envVarsUsed);
+  spec.exitCodes.forEach((item) => Object.freeze(item));
+  Object.freeze(spec.exitCodes);
+  Object.freeze(spec.guardrails);
+  Object.freeze(spec.scenarios);
+  return Object.freeze(spec);
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Canonical 8 Runnable Leaf Commands (1:1 Parity With packages/cli/src)     */
+/* -------------------------------------------------------------------------- */
+
+export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
+  /* 1. hustlemail setup [domain] */
+  freezeCommand({
+    id: "setup",
+    commanderPath: "setup",
+    syntax: "hustlemail setup [domain]",
+    shortSyntax: "hustlemail setup [domain]",
+    description: "Set up email for a domain",
+    stage: "bootstrap",
+    stageLabel: "Bootstrap & Config",
+    runtimeStatus: "working",
+    statusBadge: "Working",
+    summaryStatusLabel: "Working",
+    summaryConfigLabel: "Writes mail.config.ts",
+    summaryBehaviorLabel: "Exit 0 · Local file",
+    sourceLines: "packages/cli/src/index.ts (L27-L105)",
+    prerequisites:
+      "Built workspace CLI; interactive TTY needed only if [domain] is omitted or ./mail.config.ts already exists.",
+    summary:
+      "Scaffolds ./mail.config.ts via generateExampleConfig(domain) from @hustlemail/config and prints 4 starter DNS records (MX, SPF, DKIM placeholder, and CNAME).",
+    conversionBadge: "Working Self-Host Workflow",
+    conversionNote:
+      "Skip manual config scaffolding and DNS edits: Managed Pro ($8/mo) provisions 1 custom domain with unlimited mailboxes in the dashboard.",
+    argsAndOptions: [
+      {
+        syntax: "[domain]",
+        kind: "argument",
+        required: false,
+        defaultValue: "Interactive prompt",
+        rule: "Optional domain argument. Passing [domain] skips interactive regex validation (/^[a-z0-9.-]+\\.[a-z]{2,}$/i) and writes ./mail.config.ts immediately if absent.",
+      },
+    ],
+    envVarsUsed: [],
+    exitCodes: [
+      {
+        code: "0",
+        meaning:
+          "Created ./mail.config.ts and printed DNS note, or user cancelled domain/overwrite prompt cleanly.",
+      },
+      {
+        code: "1",
+        meaning: "Uncaught filesystem write error (e.g., read-only working directory).",
+      },
+    ],
+    guardrails: [
+      "Prompts before overwriting an existing ./mail.config.ts (default initialValue: false).",
+      "Generated starter omits spam.model and attachments.storageProvider: passes bun run config:validate at runtime via parseMailConfig(), while strict TS typechecking of defineMailConfig() expects defaulted nested keys.",
+      "Starter DNS note prints legacy CNAME mail -> hustlemail.app and root SPF include:amazonses.com ~all; verify production DNS targets in /docs/dns before cutover.",
+    ],
+    scenarios: [
+      freezeScenario({
+        id: "setup-example-domain",
+        label: "Scaffold example.com",
+        modeBadge: "Direct Arg",
+        description:
+          "Writes starter ./mail.config.ts for example.com without prompting when no config exists.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["setup"],
+        envAssignments: [],
+        positionalArgs: ["example.com"],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "Writes ./mail.config.ts via generateExampleConfig('example.com') in current directory",
+          "Prints starter MX, root SPF (include:amazonses.com ~all), DKIM placeholder, and CNAME note",
+          "Next: run `bun run config:validate` to verify MailConfigSchema and print config_sha256",
+        ],
+      }),
+      freezeScenario({
+        id: "setup-interactive",
+        label: "Interactive Prompt",
+        modeBadge: "TTY Prompt",
+        description:
+          "Prompts for domain with regex format check and confirms before overwriting existing mail.config.ts.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["setup"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "Prompts for domain interactively with /^[a-z0-9.-]+\\.[a-z]{2,}$/i validation",
+          "If ./mail.config.ts exists, prompts overwrite confirmation (default: No; cancel exits 0)",
+          "Next: commit mail.config.ts without secrets and run `bun run config:validate`",
+        ],
+      }),
+      freezeScenario({
+        id: "setup-agency-domain",
+        label: "Secondary Brand",
+        modeBadge: "Node Bin",
+        description:
+          "Runs the built CJS binary directly for a second RFC-2606 brand domain.",
+        runnerPrefix: "node packages/cli/dist/index.js",
+        subcommandTokens: ["setup"],
+        envAssignments: [],
+        positionalArgs: ["acme-studio.example"],
+        optionArgs: [],
+        configPresetId: "agency-studio",
+        checklistLines: [
+          "Invokes built packages/cli/dist/index.js directly without global npm install",
+          "Creates ./mail.config.ts for acme-studio.example and prints DNS setup note",
+          "Next: inspect mail.config.ts and verify with `bun run config:validate`",
+        ],
+      }),
+    ],
+  }),
+
+  /* 2. hustlemail dns */
+  freezeCommand({
+    id: "dns",
+    commanderPath: "dns",
+    syntax: "hustlemail dns",
+    shortSyntax: "hustlemail dns",
+    description: "Show required DNS records",
+    stage: "deploy-dns",
+    stageLabel: "Deploy & DNS",
+    runtimeStatus: "working",
+    statusBadge: "Working",
+    summaryStatusLabel: "Working",
+    summaryConfigLabel: "Requires config",
+    summaryBehaviorLabel: "Exit 0/1 · Offline",
+    sourceLines: "packages/cli/src/index.ts (L860-L917)",
+    prerequisites:
+      "Requires ./mail.config.ts in process.cwd() (exits 1 if missing). Makes zero network or DNS calls.",
+    summary:
+      "Offline checklist printout showing 7 DNS records for the domain regex-extracted from ./mail.config.ts: DKIM, send SPF MX/TXT, root MX/SPF, DMARC, and webmail CNAME.",
+    conversionBadge: "Working Offline Checklist",
+    conversionNote:
+      "Need live RFC 6376 verification and 255-char DKIM splits? Managed Pro ($8/mo) validates DNS continuously in Settings without CLI setup.",
+    argsAndOptions: [],
+    envVarsUsed: [],
+    exitCodes: [
+      {
+        code: "0",
+        meaning: "Found ./mail.config.ts and printed all 7 DNS records.",
+      },
+      {
+        code: "1",
+        meaning: "./mail.config.ts does not exist in process.cwd().",
+      },
+    ],
+    guardrails: [
+      "Truthfulness note: the final hint mentions `hustlemail verify`, which is NOT implemented in packages/cli/src/index.ts—run `hustlemail test <domain>` or `hustlemail status` instead.",
+      "Reads domain via regex rather than parseMailConfig() (falls back to a placeholder string if no domain property matches).",
+      "Prints root SPF v=spf1 include:amazonses.com ~all (whereas deploy uses include:amazonses.com include:_spf.resend.com ~all) and legacy CNAME mail -> hustlemail.app.",
+    ],
+    scenarios: [
+      freezeScenario({
+        id: "dns-starter-checklist",
+        label: "Print 7 DNS Records",
+        modeBadge: "Offline",
+        description:
+          "Prints DKIM, send SPF MX/TXT, root MX/SPF, DMARC, and webmail CNAME from local mail.config.ts.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["dns"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "Makes zero network calls; fails with exit 1 if ./mail.config.ts is absent",
+          "Prints 7 records: resend._domainkey TXT, send MX/TXT, @ MX/TXT, _dmarc TXT, mail CNAME",
+          "Ignore the printed `hustlemail verify` hint (unimplemented); run `hustlemail test example.com`",
+        ],
+      }),
+      freezeScenario({
+        id: "dns-agency-cutover",
+        label: "Agency Zone Audit",
+        modeBadge: "Node Bin",
+        description:
+          "Prints DNS table via built CJS binary before opening Cloudflare or Route 53.",
+        runnerPrefix: "node packages/cli/dist/index.js",
+        subcommandTokens: ["dns"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "agency-studio",
+        checklistLines: [
+          "Extracts domain from ./mail.config.ts via regex (run `bun run config:validate` for Zod checks)",
+          "Cross-check 255-char Route 53/BIND DKIM formatting in /docs/dns#formatter",
+          "Verify live propagation afterward with `hustlemail test acme-studio.example`",
+        ],
+      }),
+      freezeScenario({
+        id: "dns-ops-preflight",
+        label: "Ops Pre-Flight",
+        modeBadge: "Zero Secrets",
+        description:
+          "Zero-credential offline DNS reference before wiring Resend receiving and DMARC.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["dns"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "ops-monitoring",
+        checklistLines: [
+          "Zero env vars or API keys required; safe to run in air-gapped terminals",
+          "Root SPF output omits include:_spf.resend.com compared to `hustlemail deploy`",
+          "Use Dashboard Settings or /docs/dns for production mail.hustlelaunch.com CNAME targets",
+        ],
+      }),
+    ],
+  }),
+
+  /* 3. hustlemail deploy */
+  freezeCommand({
+    id: "deploy",
+    commanderPath: "deploy",
+    syntax: "hustlemail deploy",
+    shortSyntax: "hustlemail deploy",
+    description: "Deploy mail configuration changes",
+    stage: "deploy-dns",
+    stageLabel: "Deploy & DNS",
+    runtimeStatus: "working",
+    statusBadge: "Working",
+    summaryStatusLabel: "Working",
+    summaryConfigLabel: "Reads or creates",
+    summaryBehaviorLabel: "Exit 0/1 · Resend+CF",
+    sourceLines: "packages/cli/src/index.ts (L205-L772)",
+    prerequisites:
+      "Non-interactive CI requires: ./mail.config.ts, HUSTLEMAIL_DNS_PROVIDER, RESEND_API_KEY, pre-installed `resend` CLI on PATH (plus CLOUDFLARE_EMAIL, CLOUDFLARE_GLOBAL_API_KEY, and `curl` on PATH when provider=cloudflare).",
+    summary:
+      "Orchestrates Resend domain creation (--region us-east-1 --receiving), optional Cloudflare Global API Key DNS creation (manual printout for dnsimple/godaddy/vercel/manual), verification trigger, and self-test email.",
+    conversionBadge: "Skip Global API Keys",
+    conversionNote:
+      "Avoid Cloudflare Global API Keys, Resend CLI setup, and .env handling: Managed Pro ($8/mo) handles 1 custom domain with unlimited mailboxes.",
+    argsAndOptions: [],
+    envVarsUsed: [
+      "CI",
+      "RESEND_API_KEY",
+      "HUSTLEMAIL_DNS_PROVIDER",
+      "CLOUDFLARE_EMAIL",
+      "CF_EMAIL",
+      "CLOUDFLARE_GLOBAL_API_KEY",
+      "CLOUDFLARE_API_KEY",
+      "CF_API_KEY",
+      "MAIL_DOMAIN",
+      "DOMAIN",
+      "HUSTLEMAIL_WEBMAIL_SUBDOMAIN",
+      "HUSTLEMAIL_INITIAL_BOX",
+    ],
+    exitCodes: [
+      {
+        code: "0",
+        meaning:
+          "Completed flow to outro (note: exits 0 even if Cloudflare record creation, Resend verify, or self-test email fails), or user cancelled an interactive prompt.",
+      },
+      {
+        code: "1",
+        meaning:
+          "Unparseable ./mail.config.ts in any mode, missing ./mail.config.ts or RESEND_API_KEY or Cloudflare creds/zone in non-interactive mode, or declining interactive config creation, manual DNS fallback, or Resend plan-limit prompts.",
+      },
+    ],
+    guardrails: [
+      "No CLI flags exist on deploy: the Resend plan-limit console hint mentions `--skip-resend`, which is NOT registered in Commander.",
+      "Security warning: deploy interpolates env vars, regex-extracted domain from mail.config.ts, and remote API IDs into execSync shell strings (`curl` / `resend`), uses unmasked prompts, and can expose keys in ps or failed error output—never run on untrusted repos.",
+      "Cloudflare mode sends X-Auth-Email + X-Auth-Key (Global API Key), NOT scoped Bearer API tokens. Interactive mode appends RESEND_API_KEY to ./.env with default umask without checking .gitignore.",
+    ],
+    scenarios: [
+      freezeScenario({
+        id: "deploy-ci-manual-dns",
+        label: "CI + Manual DNS",
+        modeBadge: "Recommended",
+        description:
+          "Non-interactive Resend domain deploy with manual DNS output (avoids Cloudflare Global API Key exposure).",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["deploy"],
+        envAssignments: [
+          ["CI", "true"],
+          ["HUSTLEMAIL_DNS_PROVIDER", "manual"],
+          ["RESEND_API_KEY", "<RESEND_API_KEY>"],
+          ["HUSTLEMAIL_WEBMAIL_SUBDOMAIN", "mail.example.com"],
+          ["HUSTLEMAIL_INITIAL_BOX", "hello"],
+        ],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "Requires existing ./mail.config.ts and pre-installed `resend` CLI on PATH (no auto-install in CI)",
+          "Creates/fetches Resend domain (--region us-east-1 --receiving) and prints 6 DNS records + CNAME",
+          "Triggers `resend domains verify` and attempts self-test email; verify live DNS via `hustlemail test example.com`",
+        ],
+      }),
+      freezeScenario({
+        id: "deploy-ci-cloudflare",
+        label: "CI + Cloudflare DNS",
+        modeBadge: "Global Key",
+        description:
+          "Non-interactive Cloudflare DNS creation using Global API Key (X-Auth-Email + X-Auth-Key) and curl.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["deploy"],
+        envAssignments: [
+          ["CI", "true"],
+          ["HUSTLEMAIL_DNS_PROVIDER", "cloudflare"],
+          ["CLOUDFLARE_EMAIL", "ops@example.com"],
+          ["CLOUDFLARE_GLOBAL_API_KEY", "<CLOUDFLARE_GLOBAL_API_KEY>"],
+          ["RESEND_API_KEY", "<RESEND_API_KEY>"],
+        ],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "agency-studio",
+        checklistLines: [
+          "Requires `curl` and `resend` CLI on PATH plus ./mail.config.ts; exits 1 if Cloudflare zone auth fails",
+          "Uses Cloudflare Global API Key headers (X-Auth-Email / X-Auth-Key), NOT scoped Bearer tokens",
+          "Creates 6 DNS records + proxied:false webmail CNAME; inspect CI logs to avoid leaking secrets on error",
+        ],
+      }),
+      freezeScenario({
+        id: "deploy-interactive-local",
+        label: "Interactive Local",
+        modeBadge: "TTY Prompts",
+        description:
+          "Interactive terminal deploy reading MAIL_DOMAIN if mail.config.ts is absent and prompting DNS provider.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["deploy"],
+        envAssignments: [
+          ["MAIL_DOMAIN", "example.org"],
+          ["HUSTLEMAIL_WEBMAIL_SUBDOMAIN", "mail.example.org"],
+          ["HUSTLEMAIL_INITIAL_BOX", "ops"],
+        ],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "ops-monitoring",
+        checklistLines: [
+          "MAIL_DOMAIN is used only interactively when ./mail.config.ts is missing; ignored if file exists",
+          "If RESEND_API_KEY is unset, prompts via unmasked input and appends RESEND_API_KEY to local .env",
+          "Confirm .env is gitignored; HUSTLEMAIL_INITIAL_BOX does not write mailboxes to Convex",
+        ],
+      }),
+    ],
+  }),
+
+  /* 4. hustlemail test <domain> [--provider <provider>] */
+  freezeCommand({
+    id: "test",
+    commanderPath: "test",
+    syntax: "hustlemail test <domain> [--provider <provider>]",
+    shortSyntax: "hustlemail test <domain>",
+    description: "Run DNS + email provider checks for a domain",
+    stage: "diagnostics",
+    stageLabel: "Diagnostics & Logs",
+    runtimeStatus: "working",
+    statusBadge: "Working",
+    summaryStatusLabel: "Working",
+    summaryConfigLabel: "No config needed",
+    summaryBehaviorLabel: "Exit 0/1 · CI Gate",
+    sourceLines: "packages/cli/src/index.ts (L922-L1051)",
+    prerequisites:
+      "Does NOT require ./mail.config.ts. Optional RESEND_API_KEY + `resend` CLI on PATH enables live Resend verification check.",
+    summary:
+      "CI-ready live check verifying MX, SPF (amazonses.com / _spf.resend.com / resend.com), DKIM (resend._domainkey then hustlemail._domainkey), DMARC (warning only), and optional Resend verification.",
+    conversionBadge: "CI-Ready DNS Verifier",
+    conversionNote:
+      "HustleMail Pro ($8/mo) runs stepped MX, SPF, 2048-bit RSA DKIM, and Resend checks automatically with zero scripts to maintain.",
+    argsAndOptions: [
+      {
+        syntax: "<domain>",
+        kind: "argument",
+        required: true,
+        defaultValue: "—",
+        rule: "Required target domain for live dns.promises lookups and optional Resend domain list matching.",
+      },
+      {
+        syntax: "--provider <provider>",
+        kind: "option",
+        required: false,
+        defaultValue: '"resend"',
+        rule: 'Email provider check mode. Only exact "resend" triggers Resend CLI lookup when RESEND_API_KEY is set; any other value skips the provider API check.',
+      },
+    ],
+    envVarsUsed: ["RESEND_API_KEY"],
+    exitCodes: [
+      {
+        code: "0",
+        meaning:
+          "Zero failures (MX, SPF, DKIM, and optional Resend check passed; warnings like missing DMARC still exit 0).",
+      },
+      {
+        code: "1",
+        meaning:
+          "One or more failures: missing MX, missing SPF, missing DKIM at both selectors, or unverified/missing Resend domain when RESEND_API_KEY is set.",
+      },
+    ],
+    guardrails: [
+      "Joins multi-segment TXT records before inspecting SPF and checks both resend._domainkey and hustlemail._domainkey case-insensitively (/DKIM1/i or p=).",
+      "When RESEND_API_KEY is set with --provider resend: non-verified or absent domain fails (exit 1), while a Resend CLI execution error records a warning (exit 0 if DNS passes).",
+      "Note: packages/cli/src/index.ts defines an unused checkTcpPort() helper; SMTP port probing is intentionally skipped for Resend.",
+    ],
+    scenarios: [
+      freezeScenario({
+        id: "test-dns-and-resend",
+        label: "DNS + Resend Gate",
+        modeBadge: "Exit 0/1",
+        description:
+          "Runs full live MX/SPF/DKIM/DMARC lookups plus Resend domain verification check via RESEND_API_KEY.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["test"],
+        envAssignments: [["RESEND_API_KEY", "<RESEND_API_KEY>"]],
+        positionalArgs: ["example.com"],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "Requires `resend` CLI on PATH when RESEND_API_KEY is set; no ./mail.config.ts required",
+          "Checks MX, SPF, DKIM (resend._domainkey then hustlemail._domainkey), DMARC, and Resend status",
+          "Exits 1 if MX/SPF/DKIM fail or Resend status !== 'verified'; exits 0 on pass or warnings-only",
+        ],
+      }),
+      freezeScenario({
+        id: "test-dns-only",
+        label: "DNS-Only Check",
+        modeBadge: "Zero Secrets",
+        description:
+          "Runs live MX, SPF, DKIM, and DMARC checks with zero API keys by omitting RESEND_API_KEY.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["test"],
+        envAssignments: [],
+        positionalArgs: ["example.com"],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "Zero credentials needed; skips Resend API check and prints '(SMTP port check skipped)'",
+          "Warns (exit 0) if DMARC is absent or SPF lacks amazonses.com / _spf.resend.com / resend.com",
+          "Fails (exit 1) if MX, SPF, or both DKIM selectors are missing",
+        ],
+      }),
+      freezeScenario({
+        id: "test-explicit-provider",
+        label: "Explicit --provider",
+        modeBadge: "CI Flag",
+        description:
+          "Passes explicit --provider resend for a secondary domain using the workspace CJS binary.",
+        runnerPrefix: "node packages/cli/dist/index.js",
+        subcommandTokens: ["test"],
+        envAssignments: [["RESEND_API_KEY", "<RESEND_API_KEY>"]],
+        positionalArgs: ["acme-studio.example"],
+        optionArgs: [["--provider", "resend"]],
+        configPresetId: "agency-studio",
+        checklistLines: [
+          "Default --provider value is 'resend'; passing any other string skips the Resend API check",
+          "Matches domainInfo.name === 'acme-studio.example' from `resend domains list --json`",
+          "Safe CI verification gate replacing the unimplemented `hustlemail verify` hint from `dns`",
+        ],
+      }),
+    ],
+  }),
+
+  /* 5. hustlemail status */
+  freezeCommand({
+    id: "status",
+    commanderPath: "status",
+    syntax: "hustlemail status",
+    shortSyntax: "hustlemail status",
+    description: "Check domain status and health",
+    stage: "diagnostics",
+    stageLabel: "Diagnostics & Logs",
+    runtimeStatus: "working",
+    statusBadge: "Working",
+    summaryStatusLabel: "Working",
+    summaryConfigLabel: "Requires config",
+    summaryBehaviorLabel: "Exit 0/1 · DNS+API",
+    sourceLines: "packages/cli/src/index.ts (L777-L855)",
+    prerequisites:
+      "Requires ./mail.config.ts in process.cwd() (exits 1 if missing). Optional RESEND_API_KEY + `resend` CLI on PATH queries Resend status.",
+    summary:
+      "Reads domain from ./mail.config.ts, optionally fetches Resend domain status via `resend domains list --json`, and runs quick DNS checks for MX, SPF, DKIM (resend._domainkey), and DMARC.",
+    conversionBadge: "Quick Local Snapshot",
+    conversionNote:
+      "Want continuous live DNS & Resend readiness badges without CLI polling? Managed Pro ($8/mo) surfaces live domain health in /dashboard.",
+    argsAndOptions: [],
+    envVarsUsed: ["RESEND_API_KEY"],
+    exitCodes: [
+      {
+        code: "0",
+        meaning:
+          "Found ./mail.config.ts and printed status summary (exits 0 even when DNS records or Resend verification are missing).",
+      },
+      {
+        code: "1",
+        meaning: "./mail.config.ts does not exist in process.cwd().",
+      },
+    ],
+    guardrails: [
+      "Unlike `hustlemail test <domain>`, `status` always exits 0 once ./mail.config.ts exists—do not rely on `status` exit codes in CI.",
+      "SPF accepts any TXT starting with v=spf1, and DKIM checks resend._domainkey ONLY (case-sensitive 'DKIM1' or startsWith('p=') over flattened TXT chunks).",
+      "Without RESEND_API_KEY (or if `resend` CLI errors), prints Status: unknown non-fatally and still runs all 4 DNS checks.",
+    ],
+    scenarios: [
+      freezeScenario({
+        id: "status-with-resend",
+        label: "DNS + Resend Status",
+        modeBadge: "Full Check",
+        description:
+          "Queries Resend domain status via RESEND_API_KEY plus MX, SPF, DKIM, and DMARC.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["status"],
+        envAssignments: [["RESEND_API_KEY", "<RESEND_API_KEY>"]],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "Exits 1 if ./mail.config.ts is missing; requires `resend` CLI on PATH for Resend status",
+          "Checks MX, SPF (any v=spf1), DKIM (resend._domainkey only), and DMARC via dns.promises",
+          "Always exits 0 once mail.config.ts exists—use `hustlemail test example.com` for CI fail gates",
+        ],
+      }),
+      freezeScenario({
+        id: "status-dns-only",
+        label: "DNS-Only Snapshot",
+        modeBadge: "Zero Secrets",
+        description:
+          "Runs quick local DNS checks without RESEND_API_KEY (Resend status prints as unknown).",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["status"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "Prints Status: unknown when RESEND_API_KEY is unset and continues to DNS checks",
+          "Extracts domain from ./mail.config.ts via regex (falls back to 'unknown' if unmatched)",
+          "DKIM check inspects resend._domainkey only (run `test` to also check hustlemail._domainkey)",
+        ],
+      }),
+      freezeScenario({
+        id: "status-agency-recheck",
+        label: "Post-Cutover Recheck",
+        modeBadge: "Node Bin",
+        description:
+          "Checks DNS and Resend state for a studio domain right after DNS propagation.",
+        runnerPrefix: "node packages/cli/dist/index.js",
+        subcommandTokens: ["status"],
+        envAssignments: [["RESEND_API_KEY", "<RESEND_API_KEY>"]],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "agency-studio",
+        checklistLines: [
+          "Confirms Resend status transitions from pending to verified after DNS propagation",
+          "Non-fatal if `resend` CLI fails; prints status icon and 4 DNS indicator rows",
+          "Follow with `hustlemail test acme-studio.example` for strict pass/fail exit code",
+        ],
+      }),
+    ],
+  }),
+
+  /* 6. hustlemail logs [-f|--follow] */
+  freezeCommand({
+    id: "logs",
+    commanderPath: "logs",
+    syntax: "hustlemail logs [-f|--follow]",
+    shortSyntax: "hustlemail logs [-f]",
+    description: "Stream real-time logs",
+    stage: "diagnostics",
+    stageLabel: "Diagnostics & Logs",
+    runtimeStatus: "stub",
+    statusBadge: "MVP Stub",
+    summaryStatusLabel: "MVP Stub (Demo)",
+    summaryConfigLabel: "No config needed",
+    summaryBehaviorLabel: "Exit 0 · Local stub",
+    sourceLines: "packages/cli/src/index.ts (L1056-L1082)",
+    prerequisites:
+      "None—local MVP placeholder stub only. For real runtime logs, use `bunx convex logs` and the Resend Dashboard.",
+    summary:
+      "MVP placeholder stub that prints 5 hardcoded demo log lines with 200ms sleeps and exits immediately—even when `-f` / `--follow` is supplied. Connects to zero backend services.",
+    conversionBadge: "MVP Stub — Use Live Web App",
+    conversionNote:
+      "CLI logs currently print simulated demo lines only. Inspect live delivery status and bounces in Managed Pro ($8/mo) or `bunx convex logs`.",
+    argsAndOptions: [
+      {
+        syntax: "-f, --follow",
+        kind: "option",
+        required: false,
+        defaultValue: "false",
+        rule: 'Prints a trailing "Waiting for new logs... (Ctrl+C to exit)" message after the 5 demo lines and then exits 0 without opening a stream.',
+      },
+    ],
+    envVarsUsed: [],
+    exitCodes: [
+      {
+        code: "0",
+        meaning: "Printed 5 simulated MVP demo lines and exited cleanly.",
+      },
+    ],
+    guardrails: [
+      "Truthfulness note: makes ZERO network calls and reads neither Convex nor Resend.",
+      "For real self-hosted backend logs, run `bunx convex logs` against your Convex deployment and monitor webhook deliveries in the Resend Dashboard.",
+      "Do not wire `hustlemail logs` into alerting, SIEM pipelines, or incident runbooks.",
+    ],
+    scenarios: [
+      freezeScenario({
+        id: "logs-default-stub",
+        label: "Default Stub Output",
+        modeBadge: "Simulated",
+        description:
+          "Prints 5 hardcoded MVP demo lines spaced 200ms apart and exits 0 (zero live telemetry).",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["logs"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: outputs 5 hardcoded sample lines only—zero live Convex or Resend data",
+          "Makes zero network requests and does not read ./mail.config.ts or env vars",
+          "Production alternative: run `bunx convex logs` and check delivery events in Resend Dashboard",
+        ],
+      }),
+      freezeScenario({
+        id: "logs-short-follow",
+        label: "Short -f Flag",
+        modeBadge: "Simulated",
+        description:
+          "Demonstrates the `-f` option; prints waiting notice after sample lines and exits immediately.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["logs"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [["-f", null]],
+        configPresetId: "ops-monitoring",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: `-f` prints a static waiting notice and still exits 0 without streaming",
+          "Use `bunx convex logs` (or `bunx convex logs --history 50`) for real Convex function logs",
+          "Hosted Pro ($8/mo) surfaces per-message delivery & bounce states directly in Web Mail",
+        ],
+      }),
+      freezeScenario({
+        id: "logs-long-follow",
+        label: "Long --follow Flag",
+        modeBadge: "Node Bin",
+        description:
+          "Invokes `--follow` via the built workspace binary; identical simulated MVP behavior.",
+        runnerPrefix: "node packages/cli/dist/index.js",
+        subcommandTokens: ["logs"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [["--follow", null]],
+        configPresetId: "agency-studio",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: identical demo output to `-f` with zero live socket or polling",
+          "Do not automate monitoring around `hustlemail logs`",
+          "Use Convex Dashboard / `bunx convex logs` for live webhook and outbound worker diagnostics",
+        ],
+      }),
+    ],
+  }),
+
+  /* 7. hustlemail users list */
+  freezeCommand({
+    id: "users-list",
+    commanderPath: "users list",
+    syntax: "hustlemail users list",
+    shortSyntax: "hustlemail users list",
+    description: "List all users",
+    stage: "mailboxes",
+    stageLabel: "Mailboxes",
+    runtimeStatus: "stub",
+    statusBadge: "MVP Stub",
+    summaryStatusLabel: "MVP Stub (Demo)",
+    summaryConfigLabel: "No config needed",
+    summaryBehaviorLabel: "Exit 0 · Local stub",
+    sourceLines: "packages/cli/src/index.ts (L1085-L1101)",
+    prerequisites:
+      "None—local MVP placeholder stub only. Manage real team members and mailbox RBAC in the Web Dashboard.",
+    summary:
+      "MVP placeholder stub under the `users` command group that prints 3 hardcoded sample user rows to stdout without reading ./mail.config.ts, Clerk, or Convex.",
+    conversionBadge: "MVP Stub — Use Web Dashboard",
+    conversionNote:
+      "CLI user listing prints static demo rows only. Manage real owner, member, and readonly mailbox roles live in Pro ($8/mo) or Free ($0).",
+    argsAndOptions: [],
+    envVarsUsed: [],
+    exitCodes: [
+      {
+        code: "0",
+        meaning: "Printed 3 hardcoded sample user lines and exited cleanly.",
+      },
+    ],
+    guardrails: [
+      "Truthfulness note: does NOT read mail.config.ts `users[]`, Clerk users, or Convex `mailboxAccess` records.",
+      "Live multi-tenant mailbox access uses verified-email consent invitations (`owner`, `member`, `readonly`) managed exclusively in the Web Dashboard.",
+      "Use `mail.config.ts` `users[]` only as declarative repo documentation validated by `bun run config:validate`.",
+    ],
+    scenarios: [
+      freezeScenario({
+        id: "users-list-stub",
+        label: "Default Stub Output",
+        modeBadge: "Simulated",
+        description:
+          "Prints 3 static sample rows via `bun packages/cli/dist/index.js users list` without querying any backend.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["users", "list"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: prints 3 hardcoded sample users only—ignores mail.config.ts & Convex",
+          "Makes zero network calls and requires zero credentials",
+          "Production alternative: inspect live mailbox members and pending invites in Web Dashboard",
+        ],
+      }),
+      freezeScenario({
+        id: "users-list-node-bin",
+        label: "Workspace CJS Binary",
+        modeBadge: "Node Bin",
+        description:
+          "Runs `users list` via the built packages/cli/dist/index.js binary; identical static stub output.",
+        runnerPrefix: "node packages/cli/dist/index.js",
+        subcommandTokens: ["users", "list"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "agency-studio",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: verifies Commander `users` subcommand group registration only",
+          "Does NOT reflect real Clerk identities or Convex `mailboxAccess` rows",
+          "See /docs/security#tenant-isolation for verified-email RBAC & consent invitation architecture",
+        ],
+      }),
+      freezeScenario({
+        id: "users-list-ops-audit",
+        label: "RBAC Audit Reminder",
+        modeBadge: "Read-Only",
+        description:
+          "Reference invocation reminding operators to audit live team permissions in Dashboard, not CLI.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["users", "list"],
+        envAssignments: [],
+        positionalArgs: [],
+        optionArgs: [],
+        configPresetId: "ops-monitoring",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: output never changes regardless of repo or workspace state",
+          "Validate declared `users[]` schema syntax locally with `bun run config:validate`",
+          "Audit real `owner` / `member` / `readonly` assignments in HustleMail Web Dashboard",
+        ],
+      }),
+    ],
+  }),
+
+  /* 8. hustlemail users add <email> [-n|--name <name>] */
+  freezeCommand({
+    id: "users-add",
+    commanderPath: "users add",
+    syntax: "hustlemail users add <email> [-n|--name <name>]",
+    shortSyntax: "hustlemail users add <email>",
+    description: "Add a new user",
+    stage: "mailboxes",
+    stageLabel: "Mailboxes",
+    runtimeStatus: "stub",
+    statusBadge: "MVP Stub",
+    summaryStatusLabel: "MVP Stub (Demo)",
+    summaryConfigLabel: "No config needed",
+    summaryBehaviorLabel: "Exit 0 · Local echo",
+    sourceLines: "packages/cli/src/index.ts (L1106-L1113)",
+    prerequisites:
+      "None—local MVP placeholder stub only. Invite real team members through the Web Dashboard consent flow.",
+    summary:
+      "MVP placeholder stub under `users` that echoes `✓ Added user: <name> <<email>>` to stdout (defaulting name to the local-part before `@`) without modifying mail.config.ts, Clerk, or Convex.",
+    conversionBadge: "MVP Stub — Use Web Dashboard",
+    conversionNote:
+      "CLI `users add` only echoes locally with zero backend write. Send verified consent invitations in the hosted Web Mail app ($0 Free / $8/mo Pro).",
+    argsAndOptions: [
+      {
+        syntax: "<email>",
+        kind: "argument",
+        required: true,
+        defaultValue: "—",
+        rule: "Required email string echoed to stdout; no email regex validation or backend write is performed.",
+      },
+      {
+        syntax: "-n, --name <name>",
+        kind: "option",
+        required: false,
+        defaultValue: 'email.split("@")[0]',
+        rule: "Optional display name echoed alongside <email>; falls back to the local-part before '@' when omitted.",
+      },
+    ],
+    envVarsUsed: [],
+    exitCodes: [
+      {
+        code: "0",
+        meaning: "Echoed local confirmation line without writing any file or database.",
+      },
+    ],
+    guardrails: [
+      "Truthfulness note: does NOT edit ./mail.config.ts, does NOT create Clerk accounts, and does NOT send Convex mailbox invitations.",
+      "Live HustleMail enforces anti-enumeration consent-based invitations with verified Clerk email matching in the Web Dashboard (up to 25 members/mailbox, 100 pending invites/domain).",
+      "Use strictly RFC-2606 example addresses when testing the local CLI stub.",
+    ],
+    scenarios: [
+      freezeScenario({
+        id: "users-add-short-flag",
+        label: "With -n Display Name",
+        modeBadge: "Local Echo",
+        description:
+          "Passes required RFC-2606 email and short `-n` display name; echoes locally with zero DB write.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["users", "add"],
+        envAssignments: [],
+        positionalArgs: ["ops@example.com"],
+        optionArgs: [["-n", "Operations Lead"]],
+        configPresetId: "starter-example",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: prints `✓ Added user: Operations Lead <ops@example.com>` locally only",
+          "Writes zero changes to ./mail.config.ts, Clerk, or Convex",
+          "Production alternative: send consent-based mailbox invitations in the Web Dashboard",
+        ],
+      }),
+      freezeScenario({
+        id: "users-add-long-flag",
+        label: "With --name Flag",
+        modeBadge: "Local Echo",
+        description:
+          "Passes explicit `--name` long option using POSIX single quotes around multi-word display names.",
+        runnerPrefix: "bun packages/cli/dist/index.js",
+        subcommandTokens: ["users", "add"],
+        envAssignments: [],
+        positionalArgs: ["support@acme-studio.example"],
+        optionArgs: [["--name", "Support Desk"]],
+        configPresetId: "agency-studio",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: single-quoted `--name 'Support Desk'` is echoed locally only",
+          "Does not validate email format or mutate team access",
+          "Add real teammates with verified Clerk email consent in Dashboard Mailbox Settings",
+        ],
+      }),
+      freezeScenario({
+        id: "users-add-default-name",
+        label: "Default Local-Part",
+        modeBadge: "Omit -n",
+        description:
+          "Omits `-n`/`--name` so the stub falls back to `email.split('@')[0]` ('billing').",
+        runnerPrefix: "node packages/cli/dist/index.js",
+        subcommandTokens: ["users", "add"],
+        envAssignments: [],
+        positionalArgs: ["billing@example.org"],
+        optionArgs: [],
+        configPresetId: "ops-monitoring",
+        checklistLines: [
+          "MVP PLACEHOLDER STUB: omits `-n`, falling back to local-part 'billing' in stdout echo",
+          "Zero filesystem, Clerk, or Convex side effects",
+          "To declare team metadata in git, edit mail.config.ts `users[]` and run `bun run config:validate`",
+        ],
+      }),
+    ],
+  }),
+]);
+
+export const TOTAL_DOCUMENTED_CLI_COMMANDS = CLI_REFERENCE_COMMANDS.length;
+export const TOTAL_WORKING_CLI_COMMANDS = CLI_REFERENCE_COMMANDS.filter(
+  (cmd) => cmd.runtimeStatus === "working"
+).length;
+export const TOTAL_STUB_CLI_COMMANDS = CLI_REFERENCE_COMMANDS.filter(
+  (cmd) => cmd.runtimeStatus === "stub"
+).length;
+export const TOTAL_CLI_ENV_VARS = ALLOWED_CLI_ENV_VAR_NAMES.size;
+
+/* -------------------------------------------------------------------------- */
+/*  Prototype-Safe Lookups & Filtering                                        */
+/* -------------------------------------------------------------------------- */
+
+const CLI_STAGE_SET: ReadonlySet<string> = new Set(CLI_STAGE_IDS);
+const CLI_OUTPUT_TAB_SET: ReadonlySet<string> = new Set(CLI_OUTPUT_TAB_IDS);
+
+const CLI_COMMAND_MAP: ReadonlyMap<string, CliCommandSpec> = new Map(
+  CLI_REFERENCE_COMMANDS.map((cmd) => [cmd.id, cmd])
+);
+
+const CLI_SCENARIO_MAP_BY_COMMAND: ReadonlyMap<
+  string,
+  ReadonlyMap<string, CliScenarioPreset>
+> = new Map(
+  CLI_REFERENCE_COMMANDS.map((cmd) => [
+    cmd.id,
+    new Map(cmd.scenarios.map((sc) => [sc.id, sc])),
+  ])
+);
+
+export const DEFAULT_CLI_STAGE: CliStageId = "all";
+export const DEFAULT_CLI_COMMAND_ID: string = CLI_REFERENCE_COMMANDS[0].id;
+export const DEFAULT_CLI_SCENARIO_ID: string =
+  CLI_REFERENCE_COMMANDS[0].scenarios[0].id;
+export const DEFAULT_CLI_OUTPUT_TAB: CliOutputTabId = "command";
+
+export function normalizeCliStage(input: unknown): CliStageId {
+  if (typeof input === "string" && CLI_STAGE_SET.has(input)) {
+    return input as CliStageId;
+  }
+  return DEFAULT_CLI_STAGE;
+}
+
+export function normalizeCliOutputTab(input: unknown): CliOutputTabId {
+  if (typeof input === "string" && CLI_OUTPUT_TAB_SET.has(input)) {
+    return input as CliOutputTabId;
+  }
+  return DEFAULT_CLI_OUTPUT_TAB;
+}
+
+export function getCliCommandById(id: unknown): CliCommandSpec | undefined {
+  if (typeof id !== "string") return undefined;
+  return CLI_COMMAND_MAP.get(id);
+}
+
+export function resolveCliCommand(id: unknown): CliCommandSpec {
+  return getCliCommandById(id) ?? CLI_REFERENCE_COMMANDS[0];
+}
+
+export function getCliCommandsByStage(
+  stage: unknown
+): readonly CliCommandSpec[] {
+  const safeStage = normalizeCliStage(stage);
+  if (safeStage === "all") return CLI_REFERENCE_COMMANDS;
+  return CLI_REFERENCE_COMMANDS.filter((cmd) => cmd.stage === safeStage);
+}
+
+export function getCliStageCount(stage: unknown): number {
+  return getCliCommandsByStage(stage).length;
+}
+
+export function getCliScenario(
+  commandId: unknown,
+  scenarioId: unknown
+): CliScenarioPreset | undefined {
+  if (typeof commandId !== "string" || typeof scenarioId !== "string") {
+    return undefined;
+  }
+  return CLI_SCENARIO_MAP_BY_COMMAND.get(commandId)?.get(scenarioId);
+}
+
+export function resolveCliCommandAndScenario(
+  commandId: unknown,
+  scenarioId: unknown
+): {
+  readonly command: CliCommandSpec;
+  readonly scenario: CliScenarioPreset;
+} {
+  const command = resolveCliCommand(commandId);
+  const scenario =
+    (typeof scenarioId === "string"
+      ? CLI_SCENARIO_MAP_BY_COMMAND.get(command.id)?.get(scenarioId)
+      : undefined) ?? command.scenarios[0];
+  return { command, scenario };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  POSIX Single-Quote-Safe Command, mail.config.ts & Markdown Exporters      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Strips C0 control chars, DEL, C1 control chars (`\u0080-\u009f`, e.g., 8-bit CSI),
+ * JS line separators (`\u2028-\u2029`), and Unicode BiDi override/isolate controls
+ * against terminal copy-paste spoofing.
+ */
+const UNSAFE_SHELL_CONTROL_RE =
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Strips terminal/BiDi control characters, escapes embedded single quotes via
+ * POSIX `'\''`, and wraps the result in single quotes so shell expansions
+ * (`$()`, backticks, variables, `<` / `>` redirections) can never execute.
+ */
+export function escapePosixSingleQuote(raw: string): string {
+  const clean = String(raw).replace(UNSAFE_SHELL_CONTROL_RE, "");
+  return `'${clean.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Generates a deterministic, POSIX single-quote-safe shell invocation + expected
+ * terminal verification checklist using strictly RFC-2606 example domains and
+ * single-quoted `<UPPER_SNAKE_CASE>` placeholders.
+ */
+export function buildCliCommandSnippet(
+  commandId: unknown,
+  scenarioId?: unknown
+): string {
+  const { command, scenario } = resolveCliCommandAndScenario(
+    commandId,
+    scenarioId
+  );
+
+  const lines: string[] = [
+    `# ${command.syntax} — ${scenario.label} (${command.statusBadge})`,
+    `# Source: ${command.sourceLines}`,
+  ];
+
+  const envLines: string[] = [];
+  for (const [envKey, envVal] of scenario.envAssignments) {
+    if (!ALLOWED_CLI_ENV_VAR_NAMES.has(envKey)) continue;
+    envLines.push(`${envKey}=${escapePosixSingleQuote(envVal)} \\`);
+  }
+
+  const parts: string[] = [
+    scenario.runnerPrefix,
+    ...scenario.subcommandTokens,
+  ];
+  for (const arg of scenario.positionalArgs) {
+    parts.push(escapePosixSingleQuote(arg));
+  }
+  for (const [flag, flagVal] of scenario.optionArgs) {
+    if (flagVal === null) {
+      parts.push(flag);
+    } else {
+      parts.push(`${flag} ${escapePosixSingleQuote(flagVal)}`);
+    }
+  }
+
+  if (envLines.length > 0) {
+    lines.push(...envLines);
+    lines.push(`  ${parts.join(" ")}`);
+  } else {
+    lines.push(parts.join(" "));
+  }
+
+  lines.push("");
+  lines.push("# Expected terminal behavior & verification checklist:");
+  for (const note of scenario.checklistLines) {
+    lines.push(`# - ${note}`);
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Formats a deterministic, zero-secret, strictly typed `mail.config.ts` file
+ * matching BOTH `MailConfigSchema.safeParse()` and `defineMailConfig()` in
+ * `packages/config/src/index.ts` (never embedding `outbound.apiKey`).
+ */
+export function formatCliMailConfigTs(
+  commandId: unknown,
+  scenarioId?: unknown
+): string {
+  const { scenario } = resolveCliCommandAndScenario(commandId, scenarioId);
+  const cfg = getCliMailConfigObject(scenario.configPresetId);
+
+  const boxLines = cfg.boxes.map((box) => {
+    if (typeof box === "string") {
+      return `    ${JSON.stringify(box)},`;
+    }
+    const fields: string[] = [
+      `name: ${JSON.stringify(box.name)}`,
+      ...(box.displayName
+        ? [`displayName: ${JSON.stringify(box.displayName)}`]
+        : []),
+      `type: ${JSON.stringify(box.type)}`,
+      ...(box.forwardTo
+        ? [`forwardTo: [${box.forwardTo.map((f) => JSON.stringify(f)).join(", ")}]`]
+        : []),
+    ];
+    return `    { ${fields.join(", ")} },`;
+  });
+
+  const routeLines = Object.entries(cfg.routes).map(([key, targets]) => {
+    const safeKey = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key)
+      ? key
+      : JSON.stringify(key);
+    const list = targets.map((t) => JSON.stringify(t)).join(", ");
+    return `    ${safeKey}: [${list}],`;
+  });
+
+  const userBlock = cfg.users
+    ? [
+        "  users: [",
+        ...cfg.users.map(
+          (u) =>
+            `    { email: ${JSON.stringify(u.email)}, name: ${JSON.stringify(u.name)}, boxes: [${u.boxes.map((b) => JSON.stringify(b)).join(", ")}] },`
+        ),
+        "  ],",
+      ]
+    : [];
+
+  return [
+    'import { defineMailConfig } from "@hustlemail/config";',
+    "",
+    "export default defineMailConfig({",
+    `  domain: ${JSON.stringify(cfg.domain)},`,
+    "  boxes: [",
+    ...boxLines,
+    "  ],",
+    "  routes: {",
+    ...routeLines,
+    "  },",
+    ...userBlock,
+    "  spam: {",
+    `    provider: ${JSON.stringify(cfg.spam.provider)},`,
+    `    model: ${JSON.stringify(cfg.spam.model)},`,
+    `    threshold: ${cfg.spam.threshold},`,
+    "  },",
+    "  attachments: {",
+    `    maxSize: ${JSON.stringify(cfg.attachments.maxSize)},`,
+    `    largeFileStrategy: ${JSON.stringify(cfg.attachments.largeFileStrategy)},`,
+    `    storageProvider: ${JSON.stringify(cfg.attachments.storageProvider)},`,
+    "  },",
+    "  // Supply RESEND_API_KEY via runtime env only (never commit apiKey)",
+    "  outbound: {",
+    `    provider: ${JSON.stringify(cfg.outbound.provider)},`,
+    "  },",
+    `  catchAll: ${JSON.stringify(cfg.catchAll)},`,
+    "});",
+  ].join("\n");
+}
+
+/**
+ * Generates a complete, zero-PII Markdown CLI runbook for the selected command
+ * and RFC-2606 scenario, including verified flags, env vars, exit codes, POSIX-safe
+ * command block, typed `mail.config.ts` block, and security/truthfulness notes.
+ */
+export function formatCliCommandSpecMarkdown(
+  commandId: unknown,
+  scenarioId?: unknown
+): string {
+  const { command, scenario } = resolveCliCommandAndScenario(
+    commandId,
+    scenarioId
+  );
+
+  const cmdSnippet = buildCliCommandSnippet(command.id, scenario.id);
+  const configSnippet = formatCliMailConfigTs(command.id, scenario.id);
+
+  const argLines =
+    command.argsAndOptions.length > 0
+      ? command.argsAndOptions.map(
+          (item) =>
+            `- \`${item.syntax}\` (${item.kind}, ${item.required ? "required" : "optional"}, default: ${item.defaultValue}): ${item.rule}`
+        )
+      : ["- None (standard Commander `-h, --help` only)."];
+
+  const envLines =
+    command.envVarsUsed.length > 0
+      ? command.envVarsUsed.map((name) => `- \`${name}\``)
+      : ["- None."];
+
+  const exitLines = command.exitCodes.map(
+    (e) => `- **Exit ${e.code}**: ${e.meaning}`
+  );
+  const guardrailLines = command.guardrails.map((g) => `- ${g}`);
+
+  return [
+    `# HustleMail CLI Runbook — \`${command.syntax}\``,
+    "",
+    `- **Package**: \`${CLI_PACKAGE_NAME}@${CLI_PACKAGE_VERSION}\` (monorepo workspace bin \`${CLI_BIN_NAME}\` -> \`${CLI_BIN_ENTRY}\`)`,
+    `- **Source**: \`${command.sourceLines}\``,
+    `- **Workflow Stage**: ${command.stageLabel}`,
+    `- **Runtime Status**: ${command.statusBadge} (${command.summaryStatusLabel})`,
+    `- **Selected Scenario**: ${scenario.label} (${scenario.modeBadge})`,
+    `- **Prerequisites**: ${command.prerequisites}`,
+    "",
+    "## Summary",
+    command.summary,
+    "",
+    "## Arguments & Options",
+    ...argLines,
+    "",
+    "## Environment Variables Read",
+    ...envLines,
+    "",
+    "## Exit Codes",
+    ...exitLines,
+    "",
+    "## Verified Guardrails & Truthfulness Notes",
+    ...guardrailLines,
+    "",
+    "## Single-Quote-Safe CLI Command (Placeholder Credentials Only)",
+    "```bash",
+    cmdSnippet,
+    "```",
+    "",
+    "## Verified `mail.config.ts` Reference (RFC-2606 · Zero Secrets)",
+    "```ts",
+    configSnippet,
+    "```",
+    "",
+    "## Pre-Deploy Config Validation",
+    "```bash",
+    "bun run config:validate",
+    "```",
+  ].join("\n");
+}

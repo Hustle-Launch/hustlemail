@@ -143,6 +143,11 @@ export const SELF_HOSTING_BOTTOM_SECONDARY_LINKS: readonly SelfHostingCtaLink[] 
       external: false,
     }),
     Object.freeze({
+      label: "CLI & mail.config.ts Reference & Builder",
+      href: "/docs/cli#cli-command-builder",
+      external: false,
+    }),
+    Object.freeze({
       label: "Outbound Deliverability Simulator",
       href: "/docs/deliverability#outbound-deliverability-simulator",
       external: false,

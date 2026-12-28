@@ -671,6 +671,13 @@ export default function DocsSelfHostingPage() {
               mail.config.ts Playground
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
+            <a
+              href="/docs/cli#cli-command-builder"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+            >
+              CLI Command &amp; Runbook Builder
+              <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+            </a>
           </div>
         </section>
 
