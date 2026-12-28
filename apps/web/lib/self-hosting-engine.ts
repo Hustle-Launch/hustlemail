@@ -419,7 +419,7 @@ export const SELF_HOSTING_CONVEX_ENV_VARS: readonly VerifiedEnvVarDoc[] =
   ]);
 
 /**
- * Exact 12 local/CI env keys read in `packages/cli/src/index.ts`.
+ * Exact 14 local/CI env keys read across `packages/cli/src/**` (9 primary + 5 aliases).
  */
 export const SELF_HOSTING_CLI_ENV_VARS: readonly VerifiedEnvVarDoc[] =
   Object.freeze([
@@ -430,9 +430,9 @@ export const SELF_HOSTING_CLI_ENV_VARS: readonly VerifiedEnvVarDoc[] =
       requirement: "Optional",
       placeholder: "<resend-api-key>",
       includeInEnvTemplate: false,
-      sourceFiles: "packages/cli/src/index.ts",
+      sourceFiles: "packages/cli/src/index.ts · packages/cli/src/helpers.ts",
       purpose:
-        "Used by hustlemail deploy, status, and test <domain> when invoking the Resend CLI.",
+        "Passed via subprocess env to Resend CLI (execFileSync) by hustlemail deploy, status, and test <domain>.",
     }),
     freezeEnvVar({
       name: "MAIL_DOMAIN",
@@ -443,7 +443,7 @@ export const SELF_HOSTING_CLI_ENV_VARS: readonly VerifiedEnvVarDoc[] =
       includeInEnvTemplate: false,
       sourceFiles: "packages/cli/src/index.ts",
       purpose:
-        "Pre-populates the target domain when running hustlemail deploy without an existing mail.config.ts.",
+        "Pre-populates and validates the target domain when running interactive hustlemail deploy without an existing mail.config.ts.",
     }),
     freezeEnvVar({
       name: "HUSTLEMAIL_DNS_PROVIDER",
@@ -464,7 +464,7 @@ export const SELF_HOSTING_CLI_ENV_VARS: readonly VerifiedEnvVarDoc[] =
       placeholder: "mail.example.com",
       includeInEnvTemplate: false,
       sourceFiles: "packages/cli/src/index.ts",
-      purpose: "Overrides the default mail.<domain> webmail subdomain prompt.",
+      purpose: "Overrides and validates the default mail.<domain> webmail subdomain prompt.",
     }),
     freezeEnvVar({
       name: "HUSTLEMAIL_INITIAL_BOX",
@@ -474,7 +474,18 @@ export const SELF_HOSTING_CLI_ENV_VARS: readonly VerifiedEnvVarDoc[] =
       placeholder: "hello",
       includeInEnvTemplate: false,
       sourceFiles: "packages/cli/src/index.ts",
-      purpose: "Sets the initial mailbox local-part used by hustlemail deploy.",
+      purpose: "Sets and validates the initial mailbox local-part used by hustlemail deploy.",
+    }),
+    freezeEnvVar({
+      name: "CLOUDFLARE_API_TOKEN",
+      aliases: ["CF_API_TOKEN"],
+      plane: "cli",
+      requirement: "Optional",
+      placeholder: "<cloudflare-api-token>",
+      includeInEnvTemplate: false,
+      sourceFiles: "packages/cli/src/helpers.ts",
+      purpose:
+        "Preferred scoped Cloudflare API token (Zone:Read + DNS:Edit) used by hustlemail deploy via native fetch without Global API Keys.",
     }),
     freezeEnvVar({
       name: "CLOUDFLARE_EMAIL",
@@ -483,9 +494,9 @@ export const SELF_HOSTING_CLI_ENV_VARS: readonly VerifiedEnvVarDoc[] =
       requirement: "Optional",
       placeholder: "ops@example.com",
       includeInEnvTemplate: false,
-      sourceFiles: "packages/cli/src/index.ts",
+      sourceFiles: "packages/cli/src/helpers.ts",
       purpose:
-        "Cloudflare account email when automating Cloudflare DNS records via hustlemail deploy.",
+        "Legacy fallback Cloudflare account email read only when CLOUDFLARE_API_TOKEN is unset.",
     }),
     freezeEnvVar({
       name: "CLOUDFLARE_GLOBAL_API_KEY",
@@ -494,9 +505,9 @@ export const SELF_HOSTING_CLI_ENV_VARS: readonly VerifiedEnvVarDoc[] =
       requirement: "Optional",
       placeholder: "<cloudflare-api-key>",
       includeInEnvTemplate: false,
-      sourceFiles: "packages/cli/src/index.ts",
+      sourceFiles: "packages/cli/src/helpers.ts",
       purpose:
-        "Cloudflare API key read by hustlemail deploy for automated zone lookup and record creation.",
+        "Legacy fallback Cloudflare Global API Key read only when CLOUDFLARE_API_TOKEN is unset; prefer scoped CLOUDFLARE_API_TOKEN.",
     }),
     freezeEnvVar({
       name: "CI",
@@ -505,9 +516,9 @@ export const SELF_HOSTING_CLI_ENV_VARS: readonly VerifiedEnvVarDoc[] =
       requirement: "Optional",
       placeholder: "true",
       includeInEnvTemplate: false,
-      sourceFiles: "packages/cli/src/index.ts",
+      sourceFiles: "packages/cli/src/helpers.ts",
       purpose:
-        "Forces non-interactive mode in hustlemail deploy so missing prompts fail fast instead of hanging.",
+        "Forces non-interactive mode in hustlemail setup and deploy so missing prompts fail fast instead of hanging.",
     }),
   ]);
 

@@ -10,8 +10,35 @@ import chalk from "chalk";
 import { writeFileSync, existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { promises as dns } from "dns";
-import * as net from "net";
-import { generateExampleConfig, parseMailConfig } from "@hustlemail/config";
+import { generateExampleConfig } from "@hustlemail/config";
+import {
+  appendSecretToEnvFile,
+  createCloudflareRecord,
+  extractDomainFromMailConfig,
+  findResendDomain,
+  getCloudflareZoneId,
+  installResendCli,
+  isNonInteractive,
+  parseResendDomainDetail,
+  parseResendDomainList,
+  redactSecrets,
+  resolveCloudflareAuth,
+  runResendCli,
+  sanitizeTerminalText,
+  validateDisplayName,
+  validateDkimRecordValue,
+  validateDnsProvider,
+  validateDomainName,
+  validateEmailAddress,
+  validateMailboxLocalPart,
+  validateProviderOption,
+  validateResendApiKey,
+  validateResendDomainId,
+  validateSubdomainHost,
+  type CloudflareAuthConfig,
+  type CloudflareRecordType,
+  type DnsProvider,
+} from "./helpers";
 
 /** CLI program instance. */
 const program = new Command();
@@ -30,17 +57,31 @@ program
   .action(async (domainArg?: string) => {
     p.intro(chalk.bgHex("#FF6B35").black(" hustlemail "));
 
-    let domain = domainArg;
+    const nonInteractive = isNonInteractive(process.env, process.stdin.isTTY);
+    let domain = "";
 
-    if (!domain) {
+    if (domainArg !== undefined) {
+      const check = validateDomainName(domainArg);
+      if (!check.valid) {
+        console.error(chalk.red(`ERROR: Invalid domain — ${check.error}`));
+        process.exit(1);
+      }
+      domain = check.value;
+    } else {
+      if (nonInteractive) {
+        console.error(
+          chalk.red("ERROR: Domain argument required when running non-interactively")
+        );
+        console.error("Usage: hustlemail setup <domain>");
+        process.exit(1);
+      }
+
       const result = await p.text({
         message: "What domain do you want to set up?",
-        placeholder: "mycompany.com",
+        placeholder: "example.com",
         validate: (value) => {
-          if (!value) return "Domain is required";
-          if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(value)) {
-            return "Invalid domain format";
-          }
+          const check = validateDomainName(value);
+          return check.valid ? undefined : check.error;
         },
       });
 
@@ -48,12 +89,26 @@ program
         p.cancel("Setup cancelled");
         process.exit(0);
       }
-      domain = result as string;
+      const checked = validateDomainName(result);
+      if (!checked.valid) {
+        p.cancel(`Invalid domain: ${checked.error}`);
+        process.exit(1);
+      }
+      domain = checked.value;
     }
 
     const configPath = join(process.cwd(), "mail.config.ts");
 
     if (existsSync(configPath)) {
+      if (nonInteractive) {
+        console.error(
+          chalk.red(
+            "ERROR: mail.config.ts already exists and running non-interactively"
+          )
+        );
+        process.exit(1);
+      }
+
       const overwrite = await p.confirm({
         message: "mail.config.ts already exists. Overwrite?",
         initialValue: false,
@@ -68,7 +123,7 @@ program
     const s = p.spinner();
     s.start("Creating mail.config.ts");
 
-    // Generate config file
+    // Generate config file (domain strictly validated above)
     const configContent = generateExampleConfig(domain);
     writeFileSync(configPath, configContent);
 
@@ -105,102 +160,7 @@ ${chalk.cyan("CNAME Record (Web Mail)")}
   });
 
 /**
- * Cloudflare DNS helper - creates DNS records via Cloudflare API.
- * Uses Global API Key with X-Auth-Email and X-Auth-Key headers.
- */
-async function createCloudflareRecord(
-  zoneId: string,
-  email: string,
-  globalApiKey: string,
-  record: { type: string; name: string; content: string; priority?: number; proxied?: boolean }
-): Promise<{ success: boolean; error?: string; id?: string }> {
-  const { execSync } = require("child_process");
-  
-  const data: Record<string, any> = {
-    type: record.type,
-    name: record.name,
-    content: record.content,
-    ttl: 1,
-    proxied: record.proxied ?? false,
-  };
-  
-  if (record.priority !== undefined) {
-    data.priority = record.priority;
-  }
-
-  try {
-    const response = execSync(
-      `curl -s -X POST "https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records" \
-        -H "X-Auth-Email: ${email}" \
-        -H "X-Auth-Key: ${globalApiKey}" \
-        -H "Content-Type: application/json" \
-        --data '${JSON.stringify(data)}'`,
-      { encoding: "utf-8" }
-    );
-    
-    const result = JSON.parse(response);
-    if (result.success) {
-      return { success: true, id: result.result?.id };
-    } else {
-      return { success: false, error: result.errors?.[0]?.message || "Unknown error" };
-    }
-  } catch (e: any) {
-    return { success: false, error: e.message };
-  }
-}
-
-/**
- * Get Cloudflare zone ID for a domain.
- * Uses Global API Key with X-Auth-Email and X-Auth-Key headers.
- */
-async function getCloudflareZoneId(
-  domain: string,
-  email: string,
-  globalApiKey: string
-): Promise<{ success: boolean; zoneId?: string; error?: string }> {
-  const { execSync } = require("child_process");
-  
-  try {
-    const response = execSync(
-      `curl -s -X GET "https://api.cloudflare.com/client/v4/zones?name=${domain}" \
-        -H "X-Auth-Email: ${email}" \
-        -H "X-Auth-Key: ${globalApiKey}" \
-        -H "Content-Type: application/json"`,
-      { encoding: "utf-8" }
-    );
-    
-    const result = JSON.parse(response);
-    if (result.success && result.result?.[0]?.id) {
-      return { success: true, zoneId: result.result[0].id };
-    } else if (result.errors?.[0]?.code === 9103) {
-      return { success: false, error: "Invalid email or API key" };
-    } else {
-      return { success: false, error: result.errors?.[0]?.message || "Zone not found" };
-    }
-  } catch (e: any) {
-    return { success: false, error: e.message };
-  }
-}
-
-/**
  * Deploy command - full deployment flow for hustlemail.
- * 
- * Flow:
- * 1. Ensure hustlemail is installed
- * 2. Create mail.config.ts (use "boxes" not "mailboxes")
- * 3. Get domain name from .env or prompt
- * 4. Detect DNS provider (dnsimple/cloudflare/godaddy/vercel) or prompt
- * 5. Install resend CLI if missing
- * 6. Prompt for Resend API key
- * 7. Create domain in Resend (if not exists)
- * 8. Attempt programmatic DNS record setup via CLI
- * 9. If fails, output DNS records needed manually
- * 10. Ask for webmail subdomain (default: mail.domain.tld)
- * 11. Configure DNS for webmail
- * 12. Ask for initial box name
- * 13. Send test email via resend CLI
- * 14. Listen for incoming email with resend CLI
- * 15. Output success + webmail link
  */
 program
   .command("deploy")
@@ -209,24 +169,24 @@ program
     p.intro(chalk.bgHex("#FF6B35").black(" hustlemail Deploy "));
 
     const s = p.spinner();
-    const { execSync } = require("child_process");
-
-    // Detect non-interactive mode early
-    const isNonInteractiveMode = !process.stdin.isTTY || !!process.env.CI;
+    const isNonInteractiveMode = isNonInteractive(
+      process.env,
+      process.stdin.isTTY
+    );
 
     // Step 1: Check for mail.config.ts
     const configPath = join(process.cwd(), "mail.config.ts");
     let domain = "";
 
     if (!existsSync(configPath)) {
-      // Non-interactive: fail if no config
       if (isNonInteractiveMode) {
-        console.error(chalk.red("ERROR: mail.config.ts not found and running non-interactively"));
+        console.error(
+          chalk.red("ERROR: mail.config.ts not found and running non-interactively")
+        );
         console.error("Create mail.config.ts first or run in interactive mode.");
         process.exit(1);
       }
 
-      // Interactive: prompt to create
       const createConfig = await p.confirm({
         message: "No mail.config.ts found. Create one now?",
         initialValue: true,
@@ -237,32 +197,37 @@ program
         process.exit(1);
       }
 
-      // Step 3: Get domain from .env or prompt
-      const envDomain = process.env.MAIL_DOMAIN || process.env.DOMAIN;
-      
-      if (envDomain) {
+      const envDomainRaw = process.env.MAIL_DOMAIN || process.env.DOMAIN;
+
+      if (envDomainRaw) {
+        const envDomainCheck = validateDomainName(envDomainRaw);
+        if (!envDomainCheck.valid) {
+          p.cancel(
+            `Invalid MAIL_DOMAIN/DOMAIN environment variable: ${envDomainCheck.error}`
+          );
+          process.exit(1);
+        }
+
         const useEnvDomain = await p.confirm({
-          message: `Use domain from environment: ${envDomain}?`,
+          message: `Use domain from environment: ${envDomainCheck.value}?`,
           initialValue: true,
         });
-        
+
         if (p.isCancel(useEnvDomain)) {
           p.cancel("Deploy cancelled");
           process.exit(0);
         }
-        
-        domain = useEnvDomain ? envDomain : "";
+
+        domain = useEnvDomain ? envDomainCheck.value : "";
       }
 
       if (!domain) {
         const domainInput = await p.text({
           message: "What domain do you want to set up?",
-          placeholder: "mycompany.com",
+          placeholder: "example.com",
           validate: (value) => {
-            if (!value) return "Domain is required";
-            if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(value)) {
-              return "Invalid domain format";
-            }
+            const check = validateDomainName(value);
+            return check.valid ? undefined : check.error;
           },
         });
 
@@ -270,38 +235,63 @@ program
           p.cancel("Deploy cancelled");
           process.exit(0);
         }
-        domain = domainInput as string;
+        const domainCheck = validateDomainName(domainInput);
+        if (!domainCheck.valid) {
+          p.cancel(`Invalid domain: ${domainCheck.error}`);
+          process.exit(1);
+        }
+        domain = domainCheck.value;
       }
 
-      // Step 2: Create mail.config.ts
       s.start("Creating mail.config.ts");
       const configContent = generateExampleConfig(domain);
       writeFileSync(configPath, configContent);
       s.stop("Created mail.config.ts");
     } else {
-      // Parse existing config to get domain
       s.start("Validating configuration");
       try {
         const configContent = readFileSync(configPath, "utf-8");
-        const domainMatch = configContent.match(/domain:\s*["']([^"']+)["']/);
-        domain = domainMatch ? domainMatch[1] : "";
-        
-        if (!domain) {
-          throw new Error("Could not parse domain from mail.config.ts");
+        const extracted = extractDomainFromMailConfig(configContent);
+        if (!extracted.valid) {
+          throw new Error(extracted.error);
         }
+        domain = extracted.value;
         s.stop(`Configuration valid for ${domain}`);
       } catch (e) {
         s.stop("Configuration error");
-        p.cancel(`Failed to parse mail.config.ts: ${e}`);
+        p.cancel(`Failed to parse mail.config.ts: ${redactSecrets(e)}`);
         process.exit(1);
       }
     }
 
-    // Step 4: Detect DNS provider (from env or prompt)
-    let dnsProvider = process.env.HUSTLEMAIL_DNS_PROVIDER || "";
-    
-    if (!dnsProvider) {
-      dnsProvider = (await p.select({
+    // Step 2: Detect DNS provider (from env or prompt)
+    let dnsProvider: DnsProvider;
+    const envDnsProvider = process.env.HUSTLEMAIL_DNS_PROVIDER;
+
+    if (envDnsProvider) {
+      const providerCheck = validateDnsProvider(envDnsProvider);
+      if (!providerCheck.valid) {
+        console.error(chalk.red(`ERROR: ${providerCheck.error}`));
+        process.exit(1);
+      }
+      dnsProvider = providerCheck.value;
+      console.log(
+        chalk.dim(`  → Using DNS provider from environment: ${dnsProvider}`)
+      );
+    } else {
+      if (isNonInteractiveMode) {
+        console.error(
+          chalk.red(
+            "ERROR: HUSTLEMAIL_DNS_PROVIDER not set and running non-interactively"
+          )
+        );
+        console.error(
+          "Set HUSTLEMAIL_DNS_PROVIDER (cloudflare, dnsimple, godaddy, vercel, or manual) and try again."
+        );
+        process.exit(1);
+      }
+
+      const selectedProvider = await p.select({
         message: "Select your DNS provider:",
         options: [
           { value: "cloudflare", label: "Cloudflare" },
@@ -310,86 +300,202 @@ program
           { value: "vercel", label: "Vercel DNS" },
           { value: "manual", label: "Other / Manual" },
         ],
-      })) as string;
+      });
 
-      if (p.isCancel(dnsProvider)) {
+      if (p.isCancel(selectedProvider)) {
         p.cancel("Deploy cancelled");
         process.exit(0);
       }
-    } else {
-      console.log(chalk.dim(`  → Using DNS provider from environment: ${dnsProvider}`));
+      const providerCheck = validateDnsProvider(selectedProvider);
+      if (!providerCheck.valid) {
+        p.cancel(providerCheck.error);
+        process.exit(1);
+      }
+      dnsProvider = providerCheck.value;
     }
 
-    // Cloudflare credentials (only needed if cloudflare selected)
-    let cfEmail = "";
-    let cfApiKey = "";
+    // Step 3: Cloudflare credentials (scoped API Token preferred; legacy Global API Key fallback)
+    let cfAuth: CloudflareAuthConfig | null = null;
     let cfZoneId = "";
 
     if (dnsProvider === "cloudflare") {
-      // Check for Cloudflare credentials from environment
-      cfEmail = process.env.CLOUDFLARE_EMAIL || process.env.CF_EMAIL || "";
-      cfApiKey = 
-        process.env.CLOUDFLARE_GLOBAL_API_KEY ||
-        process.env.CLOUDFLARE_API_KEY ||
-        process.env.CF_API_KEY ||
-        "";
-
-      // Non-interactive mode: fail if missing
-      if (isNonInteractiveMode && (!cfEmail || !cfApiKey)) {
-        if (!cfEmail) {
-          console.error(chalk.red("ERROR: CLOUDFLARE_EMAIL not set and running non-interactively"));
+      const envAuth = resolveCloudflareAuth(process.env);
+      if (envAuth.ok) {
+        cfAuth = envAuth.auth;
+        if (cfAuth.mode === "token") {
+          console.log(
+            chalk.dim(
+              "  → Using scoped Cloudflare API Token from environment (Bearer auth)"
+            )
+          );
+        } else {
+          console.log(
+            chalk.dim(
+              `  → Using legacy Cloudflare Global API Key from environment (${cfAuth.email})`
+            )
+          );
+          console.log(
+            chalk.dim(
+              "  → Tip: migrate to a scoped CLOUDFLARE_API_TOKEN (Zone:Read + DNS:Edit)"
+            )
+          );
         }
-        if (!cfApiKey) {
-          console.error(chalk.red("ERROR: CLOUDFLARE_GLOBAL_API_KEY not set and running non-interactively"));
-        }
-        console.error("Set both CLOUDFLARE_EMAIL and CLOUDFLARE_GLOBAL_API_KEY environment variables and try again.");
-        process.exit(1);
-      }
-
-      // Interactive mode: prompt for missing values
-      if (!cfEmail) {
-        const emailInput = await p.text({
-          message: "Cloudflare account email:",
-          placeholder: "you@example.com",
-          validate: (v) => v && v.includes("@") ? undefined : "Valid email required",
-        });
-        if (p.isCancel(emailInput)) {
-          p.cancel("Deploy cancelled");
-          process.exit(0);
-        }
-        cfEmail = emailInput as string;
       } else {
-        console.log(chalk.dim(`  → Using Cloudflare email: ${cfEmail}`));
-      }
-
-      if (!cfApiKey) {
-        const keyInput = await p.text({
-          message: "Cloudflare Global API Key:",
-          placeholder: "xxxxxxxx...",
-          validate: (v) => v?.length >= 20 ? undefined : "API key appears too short",
-        });
-        if (p.isCancel(keyInput)) {
-          p.cancel("Deploy cancelled");
-          process.exit(0);
+        if (isNonInteractiveMode) {
+          console.error(chalk.red(`ERROR: ${envAuth.error}`));
+          process.exit(1);
         }
-        cfApiKey = keyInput as string;
-      } else {
-        console.log(chalk.dim(`  → Using Cloudflare Global API Key from environment`));
+
+        // If user had malformed credentials set in env, surface the issue clearly before prompting
+        if (!envAuth.partialEmail && !envAuth.partialApiKey) {
+          const authChoice = await p.select({
+            message: "Choose Cloudflare authentication method:",
+            options: [
+              {
+                value: "token",
+                label:
+                  "Scoped API Token (Zone:Read + DNS:Edit — Recommended)",
+              },
+              {
+                value: "legacy_global_key",
+                label: "Legacy Global API Key (Email + Global Key)",
+              },
+            ],
+          });
+
+          if (p.isCancel(authChoice)) {
+            p.cancel("Deploy cancelled");
+            process.exit(0);
+          }
+
+          if (authChoice === "token") {
+            const tokenInput = await p.password({
+              message: "Cloudflare API Token (Zone:Read + DNS:Edit):",
+              mask: "*",
+              validate: (v) => {
+                const trimmed = v?.trim() ?? "";
+                if (trimmed.length < 10) {
+                  return "Cloudflare API Token must be at least 10 characters";
+                }
+                if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+                  return "Token must not contain whitespace or control characters";
+                }
+              },
+            });
+            if (p.isCancel(tokenInput)) {
+              p.cancel("Deploy cancelled");
+              process.exit(0);
+            }
+            cfAuth = { mode: "token", apiToken: (tokenInput as string).trim() };
+          } else {
+            const emailInput = await p.text({
+              message: "Cloudflare account email:",
+              placeholder: "ops@example.com",
+              validate: (v) => {
+                const check = validateEmailAddress(v);
+                return check.valid ? undefined : check.error;
+              },
+            });
+            if (p.isCancel(emailInput)) {
+              p.cancel("Deploy cancelled");
+              process.exit(0);
+            }
+            const emailCheck = validateEmailAddress(emailInput);
+            if (!emailCheck.valid) {
+              p.cancel(emailCheck.error);
+              process.exit(1);
+            }
+
+            const keyInput = await p.password({
+              message: "Cloudflare Global API Key (legacy):",
+              mask: "*",
+              validate: (v) => {
+                const trimmed = v?.trim() ?? "";
+                if (trimmed.length < 20) {
+                  return "API key appears too short";
+                }
+                if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+                  return "API key must not contain whitespace or control characters";
+                }
+              },
+            });
+            if (p.isCancel(keyInput)) {
+              p.cancel("Deploy cancelled");
+              process.exit(0);
+            }
+            cfAuth = {
+              mode: "legacy_global_key",
+              email: emailCheck.value.normalized,
+              apiKey: (keyInput as string).trim(),
+            };
+          }
+        } else {
+          // One half of legacy creds was provided via env; prompt only for the missing half
+          let cfEmail = envAuth.partialEmail ?? "";
+          let cfKey = envAuth.partialApiKey ?? "";
+
+          if (!cfEmail) {
+            const emailInput = await p.text({
+              message: "Cloudflare account email (legacy):",
+              placeholder: "ops@example.com",
+              validate: (v) => {
+                const check = validateEmailAddress(v);
+                return check.valid ? undefined : check.error;
+              },
+            });
+            if (p.isCancel(emailInput)) {
+              p.cancel("Deploy cancelled");
+              process.exit(0);
+            }
+            cfEmail = emailInput as string;
+          }
+
+          const emailCheck = validateEmailAddress(cfEmail);
+          if (!emailCheck.valid) {
+            p.cancel(`Invalid Cloudflare email: ${emailCheck.error}`);
+            process.exit(1);
+          }
+
+          if (!cfKey) {
+            const keyInput = await p.password({
+              message: "Cloudflare Global API Key (legacy):",
+              mask: "*",
+              validate: (v) => {
+                const trimmed = v?.trim() ?? "";
+                if (trimmed.length < 20) return "API key appears too short";
+                if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+                  return "API key must not contain whitespace or control characters";
+                }
+              },
+            });
+            if (p.isCancel(keyInput)) {
+              p.cancel("Deploy cancelled");
+              process.exit(0);
+            }
+            cfKey = (keyInput as string).trim();
+          }
+
+          cfAuth = {
+            mode: "legacy_global_key",
+            email: emailCheck.value.normalized,
+            apiKey: cfKey,
+          };
+        }
       }
 
-      // Validate and get zone ID
+      // Validate credentials and fetch zone ID via native fetch
       s.start("Validating Cloudflare credentials");
-      const zoneResult = await getCloudflareZoneId(domain, cfEmail, cfApiKey);
-      if (!zoneResult.success) {
+      const zoneResult = await getCloudflareZoneId(domain, cfAuth);
+      if (!zoneResult.success || !zoneResult.zoneId) {
         s.stop("Cloudflare authentication failed");
-        console.error(chalk.red(`  Error: ${zoneResult.error}`));
-        
-        // Non-interactive mode: fail hard
+        console.error(
+          chalk.red(`  Error: ${redactSecrets(zoneResult.error ?? "Unknown error")}`)
+        );
+
         if (isNonInteractiveMode) {
           process.exit(1);
         }
-        
-        // Interactive mode: ask to continue manually
+
         const proceed = await p.confirm({
           message: "Continue with manual DNS setup?",
           initialValue: true,
@@ -399,62 +505,70 @@ program
           process.exit(1);
         }
       } else {
-        cfZoneId = zoneResult.zoneId!;
+        cfZoneId = zoneResult.zoneId;
         s.stop(`Found Cloudflare zone: ${cfZoneId}`);
       }
     }
 
-    // Step 5: Check for resend CLI
+    // Step 4: Check for resend CLI (execFileSync — zero shell interpolation)
     s.start("Checking for Resend CLI");
     let hasResendCli = false;
     try {
-      execSync("resend --version", { stdio: "pipe" });
+      runResendCli(["--version"]);
       hasResendCli = true;
       s.stop("Resend CLI found");
     } catch {
       s.stop("Resend CLI not found");
-      
-      const installResend = await p.confirm({
-        message: "Resend CLI not found. Install it now?",
-        initialValue: true,
-      });
 
-      if (p.isCancel(installResend)) {
-        p.cancel("Deploy cancelled");
-        process.exit(0);
-      }
+      if (isNonInteractiveMode) {
+        console.log(
+          chalk.yellow(
+            "  → Resend CLI not found on PATH (install with: npm install -g resend). Continuing without Resend CLI."
+          )
+        );
+      } else {
+        const installResend = await p.confirm({
+          message: "Resend CLI not found. Install it globally via npm now?",
+          initialValue: false,
+        });
 
-      if (installResend) {
-        s.start("Installing Resend CLI");
-        try {
-          execSync("npm install -g resend", { stdio: "pipe" });
-          hasResendCli = true;
-          s.stop("Resend CLI installed");
-        } catch (e) {
-          s.stop("Failed to install Resend CLI");
-          console.log(chalk.yellow("Install manually: npm install -g resend"));
+        if (p.isCancel(installResend)) {
+          p.cancel("Deploy cancelled");
+          process.exit(0);
+        }
+
+        if (installResend) {
+          s.start("Installing Resend CLI");
+          try {
+            installResendCli();
+            hasResendCli = true;
+            s.stop("Resend CLI installed");
+          } catch {
+            s.stop("Failed to install Resend CLI");
+            console.log(chalk.yellow("Install manually: npm install -g resend"));
+          }
         }
       }
     }
 
-    // Step 6: Check/prompt for Resend API key
-    let resendApiKey = process.env.RESEND_API_KEY;
-    
+    // Step 5: Check/prompt for Resend API key (masked password() prompt + safe 0o600 .env write)
+    let resendApiKey = process.env.RESEND_API_KEY?.trim() || "";
+
     if (!resendApiKey) {
-      // Non-interactive mode: fail if key not in env
-      if (!process.stdin.isTTY || process.env.CI) {
-        console.error(chalk.red("ERROR: RESEND_API_KEY not set and running non-interactively"));
+      if (isNonInteractiveMode) {
+        console.error(
+          chalk.red("ERROR: RESEND_API_KEY not set and running non-interactively")
+        );
         console.error("Set RESEND_API_KEY environment variable and try again.");
         process.exit(1);
       }
-      
-      // Interactive mode: prompt for key
-      const apiKeyInput = await p.text({
+
+      const apiKeyInput = await p.password({
         message: "Enter your Resend API key:",
-        placeholder: "re_xxxxx...",
+        mask: "*",
         validate: (value) => {
-          if (!value) return "API key is required";
-          if (!value.startsWith("re_")) return "Invalid Resend API key format";
+          const check = validateResendApiKey(value?.trim());
+          return check.valid ? undefined : check.error;
         },
       });
 
@@ -462,91 +576,135 @@ program
         p.cancel("Deploy cancelled");
         process.exit(0);
       }
-      resendApiKey = apiKeyInput as string;
+      const keyCheck = validateResendApiKey((apiKeyInput as string).trim());
+      if (!keyCheck.valid) {
+        p.cancel(keyCheck.error);
+        process.exit(1);
+      }
+      resendApiKey = keyCheck.value;
 
-      // Save to .env
-      const envPath = join(process.cwd(), ".env");
-      const envContent = existsSync(envPath) ? readFileSync(envPath, "utf-8") : "";
-      
-      if (!envContent.includes("RESEND_API_KEY")) {
-        require("fs").appendFileSync(envPath, `\nRESEND_API_KEY=${resendApiKey}\n`);
-        console.log(chalk.dim("  → Saved to .env"));
+      try {
+        const writeResult = appendSecretToEnvFile(
+          process.cwd(),
+          "RESEND_API_KEY",
+          resendApiKey
+        );
+        if (writeResult.written) {
+          console.log(chalk.dim("  → Saved RESEND_API_KEY to .env (mode 0600)"));
+        }
+        if (!writeResult.gitignored) {
+          console.log(
+            chalk.yellow(
+              "  ⚠ Warning: .env does not appear to be covered by .gitignore — add .env to .gitignore before committing!"
+            )
+          );
+        }
+      } catch (envErr) {
+        console.log(
+          chalk.yellow(
+            `  → Could not save RESEND_API_KEY to .env: ${redactSecrets(envErr, [resendApiKey])}`
+          )
+        );
       }
     } else {
+      const keyCheck = validateResendApiKey(resendApiKey);
+      if (!keyCheck.valid) {
+        console.error(chalk.red(`ERROR: ${keyCheck.error}`));
+        process.exit(1);
+      }
+      resendApiKey = keyCheck.value;
       console.log(chalk.dim("  → Using RESEND_API_KEY from environment"));
     }
 
-    // Step 7: Create domain in Resend
+    // Step 6: Create or fetch domain in Resend via execFileSync + env-only RESEND_API_KEY
     let resendDomainId = "";
     let dkimKey = "";
-    
+
     s.start("Configuring domain in Resend");
     if (hasResendCli) {
       try {
-        // Check if domain exists
-        const domainsJson = execSync(`RESEND_API_KEY=${resendApiKey} resend domains list --json`, { 
-          stdio: "pipe",
-          encoding: "utf-8"
-        });
-        
-        // Handle both array and object with data property
-        let domainList: any[];
-        const parsed = JSON.parse(domainsJson);
-        if (Array.isArray(parsed)) {
-          domainList = parsed;
-        } else if (parsed.data && Array.isArray(parsed.data)) {
-          domainList = parsed.data;
-        } else {
-          domainList = [];
-        }
-        
-        const existingDomain = domainList.find((d: any) => d.name === domain);
-        
+        const domainsJson = runResendCli(
+          ["domains", "list", "--json"],
+          resendApiKey
+        );
+        const domainList = parseResendDomainList(domainsJson);
+        const existingDomain = findResendDomain(domainList, domain);
+
         if (existingDomain) {
-          resendDomainId = existingDomain.id;
+          const idCheck = validateResendDomainId(existingDomain.id);
+          if (idCheck.valid) {
+            resendDomainId = idCheck.value;
+          }
           s.stop(`Domain ${domain} already configured in Resend`);
         } else {
-          // Create domain using correct syntax: resend domains create --name
           try {
-            const createResult = execSync(
-              `RESEND_API_KEY=${resendApiKey} resend domains create --name ${domain} --region us-east-1 --receiving --json`,
-              { stdio: "pipe", encoding: "utf-8" }
+            const createResult = runResendCli(
+              [
+                "domains",
+                "create",
+                "--name",
+                domain,
+                "--region",
+                "us-east-1",
+                "--receiving",
+                "--json",
+              ],
+              resendApiKey
             );
-            const created = JSON.parse(createResult);
+            const created = parseResendDomainDetail(createResult);
             if (created.id) {
-              resendDomainId = created.id;
-              // Get DNS records from response
-              if (created.records) {
-                const dkimRecord = created.records.find((r: any) => r.record === "DKIM");
-                if (dkimRecord) {
-                  dkimKey = dkimRecord.value;
+              const idCheck = validateResendDomainId(created.id);
+              if (!idCheck.valid) {
+                throw new Error("Resend returned an invalid domain ID format");
+              }
+              resendDomainId = idCheck.value;
+              if (created.dkimValue) {
+                const dkimCheck = validateDkimRecordValue(created.dkimValue);
+                if (dkimCheck.valid) {
+                  dkimKey = dkimCheck.value;
                 }
               }
               s.stop(`Created domain ${domain} in Resend`);
-            } else if (created.error) {
-              throw new Error(created.error.message || "Failed to create domain");
+            } else if (created.errorMessage) {
+              throw new Error(created.errorMessage);
+            } else {
+              throw new Error("Failed to create domain in Resend");
             }
-          } catch (createErr: any) {
-            // Check for plan limit error
-            const errStr = createErr.message || createErr.toString();
-            if (errStr.includes("plan includes") || errStr.includes("Upgrade to add more")) {
+          } catch (createErr: unknown) {
+            const errStr = redactSecrets(createErr, [resendApiKey]);
+            if (
+              errStr.includes("plan includes") ||
+              errStr.includes("Upgrade to add more")
+            ) {
               s.stop("Resend plan limit reached");
-              console.log(chalk.yellow("  → Your Resend plan limits domains. Options:"));
-              console.log(chalk.yellow("    1. Delete an existing domain in Resend dashboard"));
+              console.log(
+                chalk.yellow("  → Your Resend plan limits domains. Options:")
+              );
+              console.log(
+                chalk.yellow("    1. Delete an existing domain in Resend dashboard")
+              );
               console.log(chalk.yellow("    2. Upgrade your Resend plan"));
-              console.log(chalk.yellow("    3. Use --skip-resend to set up webmail without adding a new domain"));
-              
-              // In non-interactive mode, auto-proceed
-              const isNonInteractive = process.env.CI === "true" || !process.stdin.isTTY;
-              let proceed: boolean | symbol = isNonInteractive;
-              
-              if (!isNonInteractive) {
+              console.log(
+                chalk.yellow(
+                  "    3. Set HUSTLEMAIL_DNS_PROVIDER=manual for manual DNS records, or launch Managed Pro ($8/mo) at https://mail.hustlelaunch.com"
+                )
+              );
+
+              let proceed: boolean | symbol = isNonInteractiveMode;
+
+              if (!isNonInteractiveMode) {
                 proceed = await p.confirm({
                   message: "Continue without Resend domain setup?",
                   initialValue: false,
                 });
+              } else {
+                console.log(
+                  chalk.yellow(
+                    "  → Continuing in non-interactive mode (DKIM record creation will be skipped until a Resend domain exists)"
+                  )
+                );
               }
-              
+
               if (p.isCancel(proceed) || !proceed) {
                 p.cancel("Deploy cancelled - resolve Resend domain limit first");
                 process.exit(1);
@@ -556,59 +714,107 @@ program
             }
           }
         }
-        
-        // If we have a domain ID but no DKIM key, fetch it
+
+        // Fetch DKIM key if we have a validated domain ID but no DKIM key yet
         if (resendDomainId && !dkimKey) {
           try {
-            const domainInfo = execSync(
-              `RESEND_API_KEY=${resendApiKey} resend domains get ${resendDomainId} --json`,
-              { stdio: "pipe", encoding: "utf-8" }
+            const domainInfo = runResendCli(
+              ["domains", "get", resendDomainId, "--json"],
+              resendApiKey
             );
-            const info = JSON.parse(domainInfo);
-            const dkimRecord = info.records?.find((r: any) => r.record === "DKIM");
-            if (dkimRecord) {
-              dkimKey = dkimRecord.value;
+            const detail = parseResendDomainDetail(domainInfo);
+            if (detail.dkimValue) {
+              const dkimCheck = validateDkimRecordValue(detail.dkimValue);
+              if (dkimCheck.valid) {
+                dkimKey = dkimCheck.value;
+              }
             }
           } catch {
             // Non-fatal
           }
         }
-      } catch (e: any) {
+      } catch (e: unknown) {
         s.stop("Could not configure domain automatically");
-        console.log(chalk.yellow(`  → Error: ${e.message}`));
-        console.log(chalk.yellow("  → Configure domain manually at https://resend.com/domains"));
+        console.log(
+          chalk.yellow(`  → Error: ${redactSecrets(e, [resendApiKey])}`)
+        );
+        console.log(
+          chalk.yellow("  → Configure domain manually at https://resend.com/domains")
+        );
       }
     } else {
       s.stop("Skipping (no Resend CLI)");
-      console.log(chalk.yellow("  → Configure domain manually at https://resend.com/domains"));
+      console.log(
+        chalk.yellow("  → Configure domain manually at https://resend.com/domains")
+      );
     }
 
-    // Step 8-9: DNS records
-    // For Resend, we need these records:
-    // 1. DKIM at resend._domainkey (TXT)
-    // 2. SPF MX at send subdomain
-    // 3. SPF TXT at send subdomain
-    // 4. (Optional) MX at root for receiving
-    // 5. (Optional) Root SPF
-    // 6. (Optional) DMARC
-    // 7. Webmail CNAME
-
-    const dnsRecords = [
-      { type: "TXT", name: "resend._domainkey", content: dkimKey || "(get from Resend dashboard)", description: "DKIM" },
-      { type: "MX", name: "send", content: "feedback-smtp.us-east-1.amazonses.com", priority: 10, description: "SPF MX" },
-      { type: "TXT", name: "send", content: "v=spf1 include:amazonses.com ~all", description: "SPF TXT" },
-      { type: "MX", name: "@", content: "inbound-smtp.us-east-1.amazonaws.com", priority: 10, description: "Inbound MX (for receiving)" },
-      { type: "TXT", name: "@", content: "v=spf1 include:amazonses.com include:_spf.resend.com ~all", description: "Root SPF" },
-      { type: "TXT", name: "_dmarc", content: `v=DMARC1; p=none; rua=mailto:dmarc@${domain}`, description: "DMARC" },
+    // Step 7: DNS records
+    const dnsRecords: Array<{
+      type: CloudflareRecordType;
+      name: string;
+      content: string;
+      priority?: number;
+      description: string;
+      requiresLiveValue?: boolean;
+    }> = [
+      {
+        type: "TXT",
+        name: "resend._domainkey",
+        content: dkimKey || "(get from Resend dashboard)",
+        description: "DKIM",
+        requiresLiveValue: true,
+      },
+      {
+        type: "MX",
+        name: "send",
+        content: "feedback-smtp.us-east-1.amazonses.com",
+        priority: 10,
+        description: "SPF MX",
+      },
+      {
+        type: "TXT",
+        name: "send",
+        content: "v=spf1 include:amazonses.com ~all",
+        description: "SPF TXT",
+      },
+      {
+        type: "MX",
+        name: "@",
+        content: "inbound-smtp.us-east-1.amazonaws.com",
+        priority: 10,
+        description: "Inbound MX (for receiving)",
+      },
+      {
+        type: "TXT",
+        name: "@",
+        content: "v=spf1 include:amazonses.com include:_spf.resend.com ~all",
+        description: "Root SPF",
+      },
+      {
+        type: "TXT",
+        name: "_dmarc",
+        content: `v=DMARC1; p=none; rua=mailto:dmarc@${domain}`,
+        description: "DMARC",
+      },
     ];
 
-    if (dnsProvider === "cloudflare" && cfZoneId) {
+    if (dnsProvider === "cloudflare" && cfZoneId && cfAuth) {
       s.start("Configuring DNS records via Cloudflare");
       let successCount = 0;
       let failCount = 0;
 
       for (const record of dnsRecords) {
-        const result = await createCloudflareRecord(cfZoneId, cfEmail, cfApiKey, {
+        if (record.requiresLiveValue && !dkimKey) {
+          console.log(
+            chalk.yellow(
+              `  ○ ${record.description}: skipped (no valid DKIM key from Resend yet — copy from Resend dashboard)`
+            )
+          );
+          continue;
+        }
+
+        const result = await createCloudflareRecord(cfZoneId, cfAuth, {
           type: record.type,
           name: record.name,
           content: record.content,
@@ -618,14 +824,15 @@ program
         if (result.success) {
           successCount++;
           console.log(chalk.dim(`  ✓ ${record.description}: ${record.name}`));
+        } else if (result.alreadyExists) {
+          console.log(chalk.dim(`  ○ ${record.description}: already exists`));
         } else {
-          // Check if it's a duplicate error (already exists)
-          if (result.error?.includes("already exists") || result.error?.includes("81057")) {
-            console.log(chalk.dim(`  ○ ${record.description}: already exists`));
-          } else {
-            failCount++;
-            console.log(chalk.yellow(`  ✗ ${record.description}: ${result.error}`));
-          }
+          failCount++;
+          console.log(
+            chalk.yellow(
+              `  ✗ ${record.description}: ${redactSecrets(result.error ?? "Unknown error")}`
+            )
+          );
         }
       }
 
@@ -634,7 +841,7 @@ program
       s.start(`Attempting to configure DNS via ${dnsProvider}`);
       await sleep(1000);
       s.stop("Automatic DNS not yet supported for this provider");
-      
+
       console.log(chalk.yellow("\n  Add these DNS records manually:\n"));
       for (const record of dnsRecords) {
         console.log(chalk.cyan(`  ${record.description}`));
@@ -648,125 +855,198 @@ program
       }
     } else {
       p.note(
-        dnsRecords.map(r => 
-          `${chalk.cyan(r.description)}\n  Type: ${r.type}\n  Name: ${r.name}\n  Value: ${r.content}${r.priority ? `\n  Priority: ${r.priority}` : ""}`
-        ).join("\n\n"),
+        dnsRecords
+          .map(
+            (r) =>
+              `${chalk.cyan(r.description)}\n  Type: ${r.type}\n  Name: ${r.name}\n  Value: ${r.content}${r.priority ? `\n  Priority: ${r.priority}` : ""}`
+          )
+          .join("\n\n"),
         "DNS Configuration"
       );
     }
 
-    // Step 10-11: Webmail subdomain (from env or prompt)
-    let webmailSubdomain = process.env.HUSTLEMAIL_WEBMAIL_SUBDOMAIN || `mail.${domain}`;
-    
-    if (!process.env.HUSTLEMAIL_WEBMAIL_SUBDOMAIN) {
-      // Interactive mode: prompt (non-interactive uses default)
-      if (process.stdin.isTTY && !process.env.CI) {
-        webmailSubdomain = (await p.text({
-          message: "Webmail subdomain:",
-          placeholder: `mail.${domain}`,
-          initialValue: `mail.${domain}`,
-        })) as string;
+    // Step 8: Webmail subdomain (validated against rootDomain)
+    let webmailSubdomain = `mail.${domain}`;
+    let webmailRecordName = "mail";
+    const envWebmailSubdomain = process.env.HUSTLEMAIL_WEBMAIL_SUBDOMAIN;
 
-        if (p.isCancel(webmailSubdomain)) {
-          p.cancel("Deploy cancelled");
-          process.exit(0);
-        }
+    if (envWebmailSubdomain) {
+      const subCheck = validateSubdomainHost(envWebmailSubdomain, domain);
+      if (!subCheck.valid) {
+        console.error(
+          chalk.red(
+            `ERROR: Invalid HUSTLEMAIL_WEBMAIL_SUBDOMAIN — ${subCheck.error}`
+          )
+        );
+        process.exit(1);
       }
-    } else {
-      console.log(chalk.dim(`  → Using webmail subdomain from environment: ${webmailSubdomain}`));
+      webmailSubdomain = subCheck.value.normalized;
+      webmailRecordName = subCheck.value.recordName;
+      console.log(
+        chalk.dim(
+          `  → Using webmail subdomain from environment: ${webmailSubdomain}`
+        )
+      );
+    } else if (!isNonInteractiveMode) {
+      const subInput = await p.text({
+        message: "Webmail subdomain:",
+        placeholder: `mail.${domain}`,
+        initialValue: `mail.${domain}`,
+        validate: (v) => {
+          const check = validateSubdomainHost(v, domain);
+          return check.valid ? undefined : check.error;
+        },
+      });
+
+      if (p.isCancel(subInput)) {
+        p.cancel("Deploy cancelled");
+        process.exit(0);
+      }
+      const subCheck = validateSubdomainHost(subInput, domain);
+      if (!subCheck.valid) {
+        p.cancel(`Invalid webmail subdomain: ${subCheck.error}`);
+        process.exit(1);
+      }
+      webmailSubdomain = subCheck.value.normalized;
+      webmailRecordName = subCheck.value.recordName;
     }
 
     // Add webmail CNAME
-    if (dnsProvider === "cloudflare" && cfZoneId) {
-      const webmailName = (webmailSubdomain as string).replace(`.${domain}`, "");
-      const result = await createCloudflareRecord(cfZoneId, cfEmail, cfApiKey, {
+    if (dnsProvider === "cloudflare" && cfZoneId && cfAuth) {
+      const result = await createCloudflareRecord(cfZoneId, cfAuth, {
         type: "CNAME",
-        name: webmailName,
+        name: webmailRecordName,
         content: "hustlemail.app",
         proxied: false,
       });
       if (result.success) {
-        console.log(chalk.dim(`  ✓ Webmail CNAME: ${webmailSubdomain} → hustlemail.app`));
-      } else if (!result.error?.includes("already exists")) {
-        console.log(chalk.yellow(`  → Add CNAME manually: ${webmailSubdomain} → hustlemail.app`));
+        console.log(
+          chalk.dim(`  ✓ Webmail CNAME: ${webmailSubdomain} → hustlemail.app`)
+        );
+      } else if (result.alreadyExists) {
+        console.log(chalk.dim(`  ○ Webmail CNAME: already exists`));
+      } else {
+        console.log(
+          chalk.yellow(
+            `  → Add CNAME manually: ${webmailSubdomain} → hustlemail.app`
+          )
+        );
       }
     } else {
-      console.log(chalk.dim(`  → Add CNAME: ${webmailSubdomain} → hustlemail.app`));
+      console.log(
+        chalk.dim(`  → Add CNAME: ${webmailSubdomain} → hustlemail.app`)
+      );
     }
 
-    // Step 12: Initial box name (from env or prompt)
-    let initialBox = process.env.HUSTLEMAIL_INITIAL_BOX || "hello";
-    
-    if (!process.env.HUSTLEMAIL_INITIAL_BOX) {
-      // Interactive mode: prompt (non-interactive uses default)
-      if (process.stdin.isTTY && !process.env.CI) {
-        initialBox = (await p.text({
-          message: "Create your first mailbox:",
-          placeholder: "hello",
-          initialValue: "hello",
-          validate: (value) => {
-            if (!value) return "Mailbox name is required";
-            if (!/^[a-z0-9._-]+$/i.test(value)) return "Invalid mailbox name";
-          },
-        })) as string;
+    // Step 9: Initial mailbox local-part (strictly validated)
+    let initialBox = "hello";
+    const envInitialBox = process.env.HUSTLEMAIL_INITIAL_BOX;
 
-        if (p.isCancel(initialBox)) {
-          p.cancel("Deploy cancelled");
-          process.exit(0);
-        }
+    if (envInitialBox) {
+      const boxCheck = validateMailboxLocalPart(envInitialBox);
+      if (!boxCheck.valid) {
+        console.error(
+          chalk.red(`ERROR: Invalid HUSTLEMAIL_INITIAL_BOX — ${boxCheck.error}`)
+        );
+        process.exit(1);
       }
-    } else {
-      console.log(chalk.dim(`  → Using initial mailbox from environment: ${initialBox}`));
+      initialBox = boxCheck.value;
+      console.log(
+        chalk.dim(`  → Using initial mailbox from environment: ${initialBox}`)
+      );
+    } else if (!isNonInteractiveMode) {
+      const boxInput = await p.text({
+        message: "Create your first mailbox:",
+        placeholder: "hello",
+        initialValue: "hello",
+        validate: (value) => {
+          const check = validateMailboxLocalPart(value);
+          return check.valid ? undefined : check.error;
+        },
+      });
+
+      if (p.isCancel(boxInput)) {
+        p.cancel("Deploy cancelled");
+        process.exit(0);
+      }
+      const boxCheck = validateMailboxLocalPart(boxInput);
+      if (!boxCheck.valid) {
+        p.cancel(`Invalid mailbox name: ${boxCheck.error}`);
+        process.exit(1);
+      }
+      initialBox = boxCheck.value;
     }
 
-    console.log(chalk.green(`  ✓ ${initialBox}@${domain} will be created`));
+    const fullBoxEmail = validateEmailAddress(`${initialBox}@${domain}`);
+    if (!fullBoxEmail.valid) {
+      console.error(
+        chalk.red(`ERROR: Invalid mailbox email — ${fullBoxEmail.error}`)
+      );
+      process.exit(1);
+    }
 
-    // Trigger verification if we have a domain ID
+    console.log(chalk.green(`  ✓ ${fullBoxEmail.value.normalized} will be created`));
+
+    // Trigger verification if we have a validated domain ID
     if (resendDomainId && hasResendCli) {
       s.start("Triggering domain verification");
       try {
-        execSync(`RESEND_API_KEY=${resendApiKey} resend domains verify ${resendDomainId}`, { stdio: "pipe" });
+        runResendCli(["domains", "verify", resendDomainId], resendApiKey);
         s.stop("Verification triggered");
-        console.log(chalk.dim("  → DNS changes may take a few minutes to propagate"));
+        console.log(
+          chalk.dim("  → DNS changes may take a few minutes to propagate")
+        );
       } catch {
         s.stop("Could not trigger verification");
       }
     }
 
-    // Step 13: Send test email
+    // Step 10: Send test email via execFileSync argv array
     s.start("Sending test email");
     if (hasResendCli && resendApiKey) {
       try {
-        // Wait a moment for DNS
         await sleep(2000);
-        
-        execSync(
-          `RESEND_API_KEY=${resendApiKey} resend emails send --from "${initialBox}@${domain}" --to "${initialBox}@${domain}" --subject "hustlemail test" --text "Your email is working!"`,
-          { stdio: "pipe" }
+        runResendCli(
+          [
+            "emails",
+            "send",
+            "--from",
+            fullBoxEmail.value.normalized,
+            "--to",
+            fullBoxEmail.value.normalized,
+            "--subject",
+            "hustlemail test",
+            "--text",
+            "Your email is working!",
+          ],
+          resendApiKey
         );
         s.stop("Test email sent");
-      } catch (e: any) {
+      } catch (e: unknown) {
         s.stop("Could not send test email");
-        if (e.message?.includes("not verified")) {
+        const errStr = redactSecrets(e, [resendApiKey]);
+        if (/not verified/i.test(errStr)) {
           console.log(chalk.yellow("  → Domain needs verification first"));
         } else {
-          console.log(chalk.yellow("  → You can send a test email after DNS propagates"));
+          console.log(
+            chalk.yellow("  → You can send a test email after DNS propagates")
+          );
         }
       }
     } else {
       s.stop("Skipping (no Resend CLI)");
     }
 
-    // Step 15: Success
+    // Step 11: Success
     p.outro(`
 ${chalk.green("✓")} Deployment complete!
 
-${chalk.bold("Your email:")} ${initialBox}@${domain}
+${chalk.bold("Your email:")} ${fullBoxEmail.value.normalized}
 ${chalk.bold("Webmail:")} https://${webmailSubdomain}
 
 ${chalk.dim("Next steps:")}
   1. Wait for DNS propagation (usually 5-15 minutes)
-  2. Verify domain status: ${chalk.cyan(`hustlemail status`)}
+  2. Verify domain status: ${chalk.cyan("hustlemail status")}
   3. Run tests: ${chalk.cyan(`hustlemail test ${domain}`)}
 `);
   });
@@ -787,67 +1067,96 @@ program
     }
 
     const configContent = readFileSync(configPath, "utf-8");
-    const domainMatch = configContent.match(/domain:\s*["']([^"']+)["']/);
-    const domain = domainMatch ? domainMatch[1] : "unknown";
+    const extracted = extractDomainFromMailConfig(configContent);
+    if (!extracted.valid) {
+      p.cancel(`Invalid mail.config.ts domain: ${extracted.error}`);
+      process.exit(1);
+    }
+    const domain = extracted.value;
 
     const s = p.spinner();
     s.start("Checking domain status");
 
-    // Check Resend status if API key available
+    // Check Resend status if valid API key available
     let resendStatus = "unknown";
-    const resendApiKey = process.env.RESEND_API_KEY;
-    
-    if (resendApiKey) {
-      try {
-        const { execSync } = require("child_process");
-        const domainsJson = execSync(`RESEND_API_KEY=${resendApiKey} resend domains list --json`, { 
-          stdio: "pipe",
-          encoding: "utf-8"
-        });
-        const parsed = JSON.parse(domainsJson);
-        const domainList = Array.isArray(parsed) ? parsed : (parsed.data || []);
-        const domainInfo = domainList.find((d: any) => d.name === domain);
-        if (domainInfo) {
-          resendStatus = domainInfo.status;
+    const rawResendApiKey = process.env.RESEND_API_KEY?.trim();
+
+    if (rawResendApiKey) {
+      const keyCheck = validateResendApiKey(rawResendApiKey);
+      if (keyCheck.valid) {
+        try {
+          const domainsJson = runResendCli(
+            ["domains", "list", "--json"],
+            keyCheck.value
+          );
+          const domainList = parseResendDomainList(domainsJson);
+          const domainInfo = findResendDomain(domainList, domain);
+          if (domainInfo?.status) {
+            resendStatus = sanitizeTerminalText(domainInfo.status) || "unknown";
+          }
+        } catch {
+          // Non-fatal
         }
-      } catch {
-        // Non-fatal
       }
     }
 
     s.stop("Status retrieved");
 
-    const statusColor = resendStatus === "verified" ? chalk.green : (resendStatus === "pending" ? chalk.yellow : chalk.red);
-    const statusIcon = resendStatus === "verified" ? "●" : (resendStatus === "pending" ? "○" : "✗");
+    const statusColor =
+      resendStatus === "verified"
+        ? chalk.green
+        : resendStatus === "pending"
+          ? chalk.yellow
+          : chalk.red;
+    const statusIcon =
+      resendStatus === "verified" ? "●" : resendStatus === "pending" ? "○" : "✗";
+    const statusLabel =
+      resendStatus.length > 0
+        ? resendStatus.charAt(0).toUpperCase() + resendStatus.slice(1)
+        : "Unknown";
 
     console.log(`
 ${chalk.bold("Domain:")} ${domain}
-${chalk.bold("Status:")} ${statusColor(`${statusIcon} ${resendStatus.charAt(0).toUpperCase() + resendStatus.slice(1)}`)}
+${chalk.bold("Status:")} ${statusColor(`${statusIcon} ${statusLabel}`)}
 
 ${chalk.bold("DNS Records:")}
 `);
 
     // Quick DNS checks
     const checks = [
-      { name: "MX", check: async () => (await dns.resolveMx(domain)).length > 0 },
-      { name: "SPF", check: async () => {
-        const txt = await dns.resolveTxt(domain);
-        return txt.flat().some(r => r.toLowerCase().startsWith("v=spf1"));
-      }},
-      { name: "DKIM", check: async () => {
-        const txt = await dns.resolveTxt(`resend._domainkey.${domain}`);
-        return txt.flat().some(r => r.includes("DKIM1") || r.startsWith("p="));
-      }},
-      { name: "DMARC", check: async () => {
-        const txt = await dns.resolveTxt(`_dmarc.${domain}`);
-        return txt.flat().some(r => r.toLowerCase().startsWith("v=dmarc1"));
-      }},
+      {
+        name: "MX",
+        check: async () => (await dns.resolveMx(domain)).length > 0,
+      },
+      {
+        name: "SPF",
+        check: async () => {
+          const txt = await dns.resolveTxt(domain);
+          return txt.flat().some((r) => r.toLowerCase().startsWith("v=spf1"));
+        },
+      },
+      {
+        name: "DKIM",
+        check: async () => {
+          const txt = await dns.resolveTxt(`resend._domainkey.${domain}`);
+          return txt.flat().some((r) => r.includes("DKIM1") || r.startsWith("p="));
+        },
+      },
+      {
+        name: "DMARC",
+        check: async () => {
+          const txt = await dns.resolveTxt(`_dmarc.${domain}`);
+          return txt.flat().some((r) => r.toLowerCase().startsWith("v=dmarc1"));
+        },
+      },
     ];
 
     for (const { name, check } of checks) {
       try {
         const ok = await check();
-        console.log(`  ${name}:    ${ok ? chalk.green("✓") : chalk.yellow("○")} ${ok ? "Configured" : "Not set"}`);
+        console.log(
+          `  ${name}:    ${ok ? chalk.green("✓") : chalk.yellow("○")} ${ok ? "Configured" : "Not set"}`
+        );
       } catch {
         console.log(`  ${name}:    ${chalk.red("✗")} Not found`);
       }
@@ -864,13 +1173,21 @@ program
     const configPath = join(process.cwd(), "mail.config.ts");
 
     if (!existsSync(configPath)) {
-      console.error(chalk.red("No mail.config.ts found. Run `hustlemail setup` first."));
+      console.error(
+        chalk.red("No mail.config.ts found. Run `hustlemail setup` first.")
+      );
       process.exit(1);
     }
 
     const configContent = readFileSync(configPath, "utf-8");
-    const domainMatch = configContent.match(/domain:\s*["']([^"']+)["']/);
-    const domain = domainMatch ? domainMatch[1] : "yourdomain.com";
+    const extracted = extractDomainFromMailConfig(configContent);
+    if (!extracted.valid) {
+      console.error(
+        chalk.red(`Invalid mail.config.ts domain: ${extracted.error}`)
+      );
+      process.exit(1);
+    }
+    const domain = extracted.value;
 
     console.log(`
 ${chalk.bold.underline("Required DNS Records for " + domain)}
@@ -912,7 +1229,7 @@ ${chalk.cyan("7. CNAME Record")} (web mail interface)
    Host:     mail
    Value:    hustlemail.app
 
-${chalk.dim("Run `hustlemail verify` after adding these records.")}
+${chalk.dim(`Run \`hustlemail test ${domain}\` (or \`hustlemail status\`) after adding these records.`)}
 `);
   });
 
@@ -923,8 +1240,22 @@ program
   .command("test <domain>")
   .description("Run DNS + email provider checks for a domain")
   .option("--provider <provider>", "Email provider (resend)", "resend")
-  .action(async (domain: string, options: { provider: string }) => {
+  .action(async (domainArg: string, options: { provider: string }) => {
     p.intro(chalk.bgHex("#FF6B35").black(" hustlemail Test "));
+
+    const domainCheck = validateDomainName(domainArg);
+    if (!domainCheck.valid) {
+      p.cancel(`Invalid domain: ${domainCheck.error}`);
+      process.exit(1);
+    }
+    const domain = domainCheck.value;
+
+    const providerCheck = validateProviderOption(options.provider);
+    if (!providerCheck.valid) {
+      p.cancel(providerCheck.error);
+      process.exit(1);
+    }
+    const provider = providerCheck.value;
 
     const failures: string[] = [];
     const warnings: string[] = [];
@@ -944,7 +1275,9 @@ program
       if (mx.length === 0) fail(`MX record missing for ${domain}`);
       else {
         const top = mx.sort((a, b) => a.priority - b.priority)[0];
-        pass(`MX record found: ${top.exchange} (priority ${top.priority})`);
+        pass(
+          `MX record found: ${sanitizeTerminalText(top.exchange)} (priority ${top.priority})`
+        );
       }
     } catch {
       fail(`MX lookup failed for ${domain}`);
@@ -956,14 +1289,20 @@ program
       const rows = txt.map((r) => r.join(""));
       const spf = rows.find((r) => r.toLowerCase().startsWith("v=spf1"));
       if (!spf) {
-        fail(`SPF missing (add TXT @: v=spf1 include:amazonses.com ~all)`);
-      } else if (spf.includes("amazonses.com") || spf.includes("_spf.resend.com") || spf.includes("resend.com")) {
-        pass(`SPF record found`);
+        fail("SPF missing (add TXT @: v=spf1 include:amazonses.com ~all)");
+      } else if (
+        spf.includes("amazonses.com") ||
+        spf.includes("_spf.resend.com") ||
+        spf.includes("resend.com")
+      ) {
+        pass("SPF record found");
       } else {
-        warn(`SPF found but may need Resend/SES include: ${spf.substring(0, 60)}...`);
+        warn(
+          `SPF found but may need Resend/SES include: ${sanitizeTerminalText(spf).substring(0, 60)}...`
+        );
       }
     } catch {
-      fail(`SPF lookup failed`);
+      fail("SPF lookup failed");
     }
 
     // DKIM - check both resend._domainkey and hustlemail._domainkey
@@ -984,7 +1323,9 @@ program
       }
     }
     if (!dkimFound) {
-      fail(`DKIM not found at resend._domainkey.${domain} or hustlemail._domainkey.${domain}`);
+      fail(
+        `DKIM not found at resend._domainkey.${domain} or hustlemail._domainkey.${domain}`
+      );
     }
 
     // DMARC
@@ -993,40 +1334,58 @@ program
       const txt = await dns.resolveTxt(dmarcHost);
       const rows = txt.map((r) => r.join(""));
       const dmarc = rows.find((r) => /v=DMARC1/i.test(r));
-      if (!dmarc) warn(`DMARC missing (recommended: add TXT ${dmarcHost}: v=DMARC1; p=none)`);
-      else pass(`DMARC policy found`);
+      if (!dmarc) {
+        warn(
+          `DMARC missing (recommended: add TXT ${dmarcHost}: v=DMARC1; p=none)`
+        );
+      } else {
+        pass("DMARC policy found");
+      }
     } catch {
-      warn(`DMARC not set (recommended for email deliverability)`);
+      warn("DMARC not set (recommended for email deliverability)");
     }
 
-    // Resend domain verification status (instead of SMTP port check)
-    const resendApiKey = process.env.RESEND_API_KEY;
-    if (resendApiKey && options.provider === "resend") {
-      try {
-        const { execSync } = require("child_process");
-        const domainsJson = execSync(`RESEND_API_KEY=${resendApiKey} resend domains list --json`, { 
-          stdio: "pipe",
-          encoding: "utf-8"
-        });
-        const parsed = JSON.parse(domainsJson);
-        const domainList = Array.isArray(parsed) ? parsed : (parsed.data || []);
-        const domainInfo = domainList.find((d: any) => d.name === domain);
-        
-        if (domainInfo) {
-          if (domainInfo.status === "verified") {
-            pass(`Resend domain verified`);
+    // Resend domain verification status via execFileSync + env-only RESEND_API_KEY
+    const rawResendApiKey = process.env.RESEND_API_KEY?.trim();
+    if (rawResendApiKey && provider === "resend") {
+      const keyCheck = validateResendApiKey(rawResendApiKey);
+      if (!keyCheck.valid) {
+        warn(`Skipping Resend check: ${keyCheck.error}`);
+      } else {
+        try {
+          const domainsJson = runResendCli(
+            ["domains", "list", "--json"],
+            keyCheck.value
+          );
+          const domainList = parseResendDomainList(domainsJson);
+          const domainInfo = findResendDomain(domainList, domain);
+
+          if (domainInfo) {
+            const safeStatus = sanitizeTerminalText(
+              domainInfo.status ?? "unknown"
+            );
+            if (safeStatus === "verified") {
+              pass("Resend domain verified");
+            } else {
+              const idCheck = validateResendDomainId(domainInfo.id);
+              const verifyCmd = idCheck.valid
+                ? `run: resend domains verify ${idCheck.value}`
+                : "verify domain in Resend dashboard";
+              fail(`Resend domain status: ${safeStatus} (${verifyCmd})`);
+            }
           } else {
-            fail(`Resend domain status: ${domainInfo.status} (run: resend domains verify ${domainInfo.id})`);
+            fail(
+              `Domain ${domain} not found in Resend (run: hustlemail deploy)`
+            );
           }
-        } else {
-          fail(`Domain ${domain} not found in Resend (run: hustlemail deploy)`);
+        } catch {
+          warn("Could not check Resend status (set RESEND_API_KEY)");
         }
-      } catch (e) {
-        warn(`Could not check Resend status (set RESEND_API_KEY)`);
       }
     } else {
-      // Skip SMTP check for Resend - it's not relevant
-      console.log(chalk.dim("  (SMTP port check skipped - not required for Resend)"));
+      console.log(
+        chalk.dim("  (SMTP port check skipped - not required for Resend)")
+      );
     }
 
     if (failures.length === 0 && warnings.length === 0) {
@@ -1051,7 +1410,7 @@ program
   });
 
 /**
- * Logs command - streams real-time email logs.
+ * Logs command - streams real-time email logs (local MVP placeholder stub).
  */
 program
   .command("logs")
@@ -1081,11 +1440,11 @@ program
     }
   });
 
-/** Users subcommand group for managing mailbox users. */
+/** Users subcommand group for managing mailbox users (local MVP placeholder stubs). */
 const users = program.command("users").description("Manage mailbox users");
 
 /**
- * Users list command - shows all users with access.
+ * Users list command - shows all users with access (local MVP placeholder stub).
  */
 users
   .command("list")
@@ -1101,39 +1460,33 @@ ${chalk.bold("Users")}
   });
 
 /**
- * Users add command - adds a new user to the system.
+ * Users add command - adds a new user to the system (local MVP placeholder stub).
  */
 users
   .command("add <email>")
   .description("Add a new user")
   .option("-n, --name <name>", "User display name")
-  .action(async (email: string, options: { name?: string }) => {
-    const name = options.name || email.split("@")[0];
-    console.log(chalk.green(`✓ Added user: ${name} <${email}>`));
+  .action(async (emailArg: string, options: { name?: string }) => {
+    const emailCheck = validateEmailAddress(emailArg);
+    if (!emailCheck.valid) {
+      console.error(chalk.red(`ERROR: Invalid email — ${emailCheck.error}`));
+      process.exit(1);
+    }
+
+    let displayName = emailCheck.value.localPart;
+    if (options.name !== undefined) {
+      const nameCheck = validateDisplayName(options.name);
+      if (!nameCheck.valid) {
+        console.error(chalk.red(`ERROR: ${nameCheck.error}`));
+        process.exit(1);
+      }
+      displayName = nameCheck.value;
+    }
+
+    console.log(
+      chalk.green(`✓ Added user: ${displayName} <${emailCheck.value.normalized}>`)
+    );
   });
-
-/**
- * TCP connectivity check helper.
- */
-function checkTcpPort(host: string, port: number, timeoutMs: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = new net.Socket();
-    let done = false;
-
-    const finish = (ok: boolean) => {
-      if (done) return;
-      done = true;
-      socket.destroy();
-      resolve(ok);
-    };
-
-    socket.setTimeout(timeoutMs);
-    socket.once("connect", () => finish(true));
-    socket.once("timeout", () => finish(false));
-    socket.once("error", () => finish(false));
-    socket.connect(port, host);
-  });
-}
 
 /**
  * Sleeps for the specified duration.

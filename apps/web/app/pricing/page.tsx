@@ -326,7 +326,7 @@ export default function PricingPage() {
                   Using the CLI or mail.config.ts Locally?
                 </h3>
                 <p className="text-sm text-zinc-300">
-                  Reference all 8 shipped @hustlemail/cli commands, 12 verified
+                  Reference all 8 shipped @hustlemail/cli commands, 14 verified
                   env vars, and config validation—or skip local setup with
                   Managed Pro ($8/mo).
                 </p>

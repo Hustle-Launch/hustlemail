@@ -471,7 +471,7 @@ export default function DocsSelfHostingPage() {
 
           <EnvVarTableSection
             title="Optional Operator CLI Environment Variables (packages/cli)"
-            caption="12 local/CI keys read in packages/cli/src/index.ts for non-interactive setup, Cloudflare DNS automation, and Resend CLI checks."
+            caption="14 local/CI keys read across packages/cli/src/** (9 primary entries plus 5 fallback aliases) for non-interactive setup, scoped Cloudflare DNS automation, and Resend CLI checks."
             rows={SELF_HOSTING_CLI_ENV_VARS}
           />
         </section>

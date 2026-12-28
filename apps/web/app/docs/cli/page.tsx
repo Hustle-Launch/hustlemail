@@ -509,18 +509,28 @@ export default function DocsCliPage() {
             ))}
           </div>
 
-          {/* Codebase Truthfulness & Security Caveats */}
+          {/* Codebase Truthfulness & Security Hardening Notes */}
           <div className="grid md:grid-cols-2 gap-4 min-w-0">
             {CLI_TRUTHFULNESS_NOTES.map((row) => (
               <article
                 key={row.item}
-                className="rounded-2xl border border-amber-400/30 bg-zinc-900/70 p-5 space-y-2 min-w-0"
+                className={`rounded-2xl border bg-zinc-900/70 p-5 space-y-2 min-w-0 ${
+                  row.badge === "Hardened"
+                    ? "border-emerald-400/30"
+                    : "border-amber-400/30"
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="text-sm font-bold text-white break-words">
                     {row.item}
                   </h3>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-amber-950/60 border border-amber-400/40 text-amber-200 whitespace-nowrap">
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap ${
+                      row.badge === "Hardened"
+                        ? "bg-emerald-950/60 border-emerald-400/40 text-emerald-200"
+                        : "bg-amber-950/60 border-amber-400/40 text-amber-200"
+                    }`}
+                  >
                     {row.badge}
                   </span>
                 </div>
@@ -573,7 +583,7 @@ export default function DocsCliPage() {
           </div>
         </section>
 
-        {/* Section 3: Exact 12 CLI Environment Variables (#env-vars) */}
+        {/* Section 3: Verified CLI Environment Variables (#env-vars) */}
         <section
           id="env-vars"
           aria-labelledby="env-vars-heading"
@@ -588,8 +598,9 @@ export default function DocsCliPage() {
               id="env-vars-heading"
               className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
             >
-              All {TOTAL_CLI_ENV_VARS} CLI Environment Variables (8 Primary + 4
-              Aliases)
+              All {TOTAL_CLI_ENV_VARS} CLI Environment Variables (
+              {CLI_VERIFIED_ENV_VARS.length} Primary +{" "}
+              {TOTAL_CLI_ENV_VARS - CLI_VERIFIED_ENV_VARS.length} Aliases)
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
               <code className="font-mono text-zinc-100 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
@@ -747,15 +758,11 @@ export default function DocsCliPage() {
               <code className="font-mono text-zinc-100 bg-transparent p-0">
                 dns
               </code>{" "}
-              regex-extract{" "}
+              extract and validate{" "}
               <code className="font-mono text-zinc-100 bg-transparent p-0">
                 domain
               </code>{" "}
-              instead of calling{" "}
-              <code className="font-mono text-zinc-100 bg-transparent p-0">
-                parseMailConfig()
-              </code>
-              , always run{" "}
+              directly rather than executing full Zod schemas, always run{" "}
               <code className="font-mono text-zinc-100 bg-transparent p-0">
                 bun run config:validate
               </code>{" "}
@@ -849,7 +856,7 @@ export default function DocsCliPage() {
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
               Want custom-domain email and unlimited mailboxes without wiring
-              Resend CLI, Cloudflare Global API Keys, or self-hosted Convex
+              Resend CLI, Cloudflare API tokens, or self-hosted Convex
               deployments? Launch on Pro for $8/month—or use the MIT CLI and
               config stack free forever.
             </p>

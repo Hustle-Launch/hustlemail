@@ -2087,28 +2087,57 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
 
 describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/cli + packages/config parity, zero-PII & telemetry)", () => {
   const CLI_SECRET_RE =
-    /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*|sk-or-|-----BEGIN|\beyJ[A-Za-z0-9_-]{8,}\.|\b[a-f0-9]{37}\b|RESEND_API_KEY=(?!['"]?<RESEND_API_KEY>['"]?(?:[\s\\]|$))|(?:CLOUDFLARE_GLOBAL_API_KEY|CLOUDFLARE_API_KEY|CF_API_KEY)=(?!['"]?<CLOUDFLARE_GLOBAL_API_KEY>['"]?(?:[\s\\]|$))|X-Auth-Key:\s*(?!<CLOUDFLARE_GLOBAL_API_KEY>)/;
+    /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*|sk-or-|-----BEGIN|\beyJ[A-Za-z0-9_-]{8,}\.|\b[a-f0-9]{37}\b|RESEND_API_KEY=(?!['"]?<RESEND_API_KEY>['"]?(?:['"`\s\\),.]|$))|(?:CLOUDFLARE_API_TOKEN|CF_API_TOKEN)=(?!['"]?<CLOUDFLARE_API_TOKEN>['"]?(?:['"`\s\\),.]|$))|(?:CLOUDFLARE_GLOBAL_API_KEY|CLOUDFLARE_API_KEY|CF_API_KEY)=(?!['"]?<CLOUDFLARE_GLOBAL_API_KEY>['"]?(?:['"`\s\\),.]|$))|Authorization:\s*Bearer\s+(?!<CLOUDFLARE_API_TOKEN>(?:['"`\s\\),.]|$))|X-Auth-Key:\s*(?!<CLOUDFLARE_GLOBAL_API_KEY>)/;
   const CLI_PII_AND_STUB_LEAK_RE =
     /\b(?:alice|bob|carol|smith|johnson|williams|michael)\b|mycompany\.com|yourdomain\.com|gmail\.com|t3\.chat|rare-swan-648|codemail-web/i;
   const FORBIDDEN_CLI_CLAIMS_RE =
     /\b(?:SOC\s*2|ISO\s*27001|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|E2EE|end-to-end\s+encrypt\w*|zero-knowledge)\b/i;
 
-  test("enforces exact 1:1 live disk parity against packages/cli/src/index.ts, packages/cli/package.json, and packages/config/src/index.ts", () => {
+  test("enforces exact 1:1 live disk parity against packages/cli/src/**, packages/cli/package.json, and packages/config/src/index.ts", () => {
     const repoRoot = resolve(WEB_ROOT, "../..");
     const cliPkg = JSON.parse(
       readFileSync(join(repoRoot, "packages/cli/package.json"), "utf8")
     );
-    const cliSrc = readFileSync(
-      join(repoRoot, "packages/cli/src/index.ts"),
-      "utf8"
-    );
-    const cliCode = cliSrc
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/\/\/.*$/gm, "");
+    const cliSrcDir = join(repoRoot, "packages/cli/src");
+    const cliSrc = readFileSync(join(cliSrcDir, "index.ts"), "utf8");
+    const stripUrlSafeComments = (src) =>
+      src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+    const cliCode = stripUrlSafeComments(cliSrc);
     const configSrc = readFileSync(
       join(repoRoot, "packages/config/src/index.ts"),
       "utf8"
     );
+
+    const cliSrcFiles = [];
+    const walkCliSrc = (dir) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walkCliSrc(full);
+        else if (/\.tsx?$/.test(entry.name) && !entry.name.includes(".test.")) {
+          cliSrcFiles.push(full);
+        }
+      }
+    };
+    walkCliSrc(cliSrcDir);
+    expect(cliSrcFiles.length).toBeGreaterThanOrEqual(2);
+
+    // 0. Hardening regression guards across packages/cli/src/**
+    const liveCliEnvSet = new Set();
+    const envRefRe =
+      /\b(?:process\.)?env(?:\.([A-Z][A-Z0-9_]+)|\[["']([A-Z][A-Z0-9_]+)["']\])/g;
+    for (const file of cliSrcFiles) {
+      const raw = readFileSync(file, "utf8");
+      const stripped = stripUrlSafeComments(raw);
+      expect(stripped).not.toMatch(/\bexecSync\b/);
+      expect(stripped).not.toMatch(/\bexec\s*\(/);
+      expect(stripped).not.toMatch(/\bshell\s*:\s*true\b/);
+      expect(raw).not.toContain("hustlemail verify");
+      expect(raw).not.toContain("--skip-resend");
+      let m;
+      while ((m = envRefRe.exec(stripped)) !== null) {
+        liveCliEnvSet.add(m[1] ?? m[2]);
+      }
+    }
 
     // 1. Package metadata parity
     expect(cliPkg.name).toBe(CLI_PACKAGE_NAME);
@@ -2168,19 +2197,37 @@ describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/
     ]);
     expect(documentedOptions).toEqual(liveOptions);
 
-    // 4. Exact 12 process.env.* keys in packages/cli/src/index.ts
-    const liveCliEnvVars = Array.from(
-      new Set(
-        [...cliCode.matchAll(/\bprocess\.env\.([A-Z][A-Z0-9_]+)/g)].map(
-          (m) => m[1]
-        )
-      )
-    ).sort();
+    // 4. Exact 14 env keys across packages/cli/src/**
+    const liveCliEnvVars = Array.from(liveCliEnvSet).sort();
     const documentedCliEnvVars = Array.from(ALLOWED_CLI_ENV_VAR_NAMES).sort();
-    expect(liveCliEnvVars).toHaveLength(12);
+    expect(liveCliEnvVars).toHaveLength(14);
     expect(documentedCliEnvVars).toEqual(liveCliEnvVars);
-    expect(TOTAL_CLI_ENV_VARS).toBe(12);
-    expect(CLI_VERIFIED_ENV_VARS).toHaveLength(8);
+    expect(TOTAL_CLI_ENV_VARS).toBe(14);
+    expect(CLI_VERIFIED_ENV_VARS).toHaveLength(9);
+
+    // 4b. Verify deploy.envVarsUsed matches every env var assigned to deploy
+    const deployCmd = getCliCommandById("deploy");
+    expect(deployCmd).toBeDefined();
+    const expectedDeployEnvVars = CLI_VERIFIED_ENV_VARS.filter((v) =>
+      v.commands.includes("deploy")
+    )
+      .flatMap((v) => [v.name, ...v.aliases])
+      .sort();
+    expect([...deployCmd.envVarsUsed].sort()).toEqual(expectedDeployEnvVars);
+
+    // 4c. Verify zero stale "12" env-var counts in CLI/self-hosting/pricing pages
+    const cliPageRaw = readFileSync(join(WEB_ROOT, "app/docs/cli/page.tsx"), "utf8");
+    expect(cliPageRaw).not.toContain("8 Primary + 4");
+    expect(cliPageRaw).not.toContain("12 CLI");
+    const selfHostingPageRaw = readFileSync(
+      join(WEB_ROOT, "app/docs/self-hosting/page.tsx"),
+      "utf8"
+    );
+    expect(selfHostingPageRaw).not.toContain("12 local/CI keys");
+    expect(selfHostingPageRaw).toContain("14 local/CI keys");
+    const pricingPageRaw = readFileSync(join(WEB_ROOT, "app/pricing/page.tsx"), "utf8");
+    expect(pricingPageRaw).not.toContain("12 verified");
+    expect(pricingPageRaw).toContain("14 verified");
 
     // 5. Verify exact sourceLines (Lstart-Lend) against packages/cli/src/index.ts
     const cliLines = cliSrc.split("\n");
@@ -2889,7 +2936,7 @@ describe("pure-client SelfHostingReadinessPlanner & /docs/self-hosting playbook 
         const raw = readFileSync(fullPath, "utf8");
         const stripped = raw
           .replace(/\/\*[\s\S]*?\*\//g, "")
-          .replace(/\/\/.*$/gm, "");
+          .replace(/(^|[^:])\/\/.*$/gm, "$1");
         let m;
         while ((m = envRefRe.exec(stripped)) !== null) {
           found.add(m[1] ?? m[2]);
@@ -2899,7 +2946,7 @@ describe("pure-client SelfHostingReadinessPlanner & /docs/self-hosting playbook 
     return found;
   }
 
-  test("enforces exact 1:1 env var parity across live apps/web/** (13), convex/** (10), and packages/cli/src/** (12) plus pricing-tiers parity", () => {
+  test("enforces exact 1:1 env var parity across live apps/web/** (13), convex/** (10), and packages/cli/src/** (14) plus pricing-tiers parity", () => {
     const repoRoot = resolve(WEB_ROOT, "../..");
 
     const documentedWebVars = new Set(
@@ -2945,7 +2992,7 @@ describe("pure-client SelfHostingReadinessPlanner & /docs/self-hosting playbook 
     expect(Array.from(documentedCliVars).sort()).toEqual(
       Array.from(liveCliVars).sort()
     );
-    expect(documentedCliVars.size).toBe(12);
+    expect(documentedCliVars.size).toBe(14);
 
     // Dead DEPLOY.md vars must NEVER enter the verified runtime inventories
     for (const deadVar of [
@@ -5303,6 +5350,8 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
     expect(urlMatches.length).toBeGreaterThanOrEqual(27);
     expect(content).toContain("all 25 public HTML URLs");
+    expect(content).toContain("all 14 CLI environment variables");
+    expect(content).not.toContain("all 12 CLI environment variables");
     for (const rawUrl of urlMatches) {
       expect(isSafeHref(rawUrl)).toBe(true);
       if (rawUrl.startsWith(SITE_URL)) {

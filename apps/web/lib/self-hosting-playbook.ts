@@ -222,7 +222,7 @@ export const SHIPPED_STACK_COMPONENTS: readonly ShippedComponentDoc[] =
       summary:
         "Declarative mail.config.ts validation via @hustlemail/config (bun run config:validate) plus workspace CLI commands in @hustlemail/cli.",
       bullets: Object.freeze([
-        "Real working CLI commands: setup, deploy (via Resend CLI & optional Cloudflare API), status, dns, and test <domain> (use hustlemail test <domain>; the dns hint's verify subcommand is not implemented).",
+        "Real working CLI commands: setup, deploy (execFileSync Resend CLI & native fetch Cloudflare API with scoped CLOUDFLARE_API_TOKEN preferred), status, dns, and test <domain>.",
         "MVP placeholder stubs in packages/cli/src/index.ts: logs and users list|add print demo text only—use bunx convex logs and the Web Dashboard for live logs and mailbox access.",
       ]),
     }),

@@ -49,14 +49,14 @@ export {
 /* -------------------------------------------------------------------------- */
 
 export const CLI_DOCS_OG_ALT =
-  "HustleMail CLI & mail.config.ts Reference — 8 Shipped Commands, 12 Env Vars & Runbook Builder" as const;
+  "HustleMail CLI & mail.config.ts Reference — 8 Shipped Commands, 14 Env Vars & Runbook Builder" as const;
 
 export const CLI_DOCS_PAGE_META = Object.freeze({
   title: "CLI & mail.config.ts Reference & Builder",
   headline:
     "HustleMail CLI & mail.config.ts Command Reference Playbook and Builder",
   description:
-    "Reference all 8 @hustlemail/cli commands, 12 CLI env vars, and mail.config.ts Zod schemas with a pure-client zero-PII command & runbook builder.",
+    "Reference all 8 @hustlemail/cli commands, 14 CLI env vars, and mail.config.ts Zod schemas with a pure-client zero-PII command & runbook builder.",
   path: CLI_DOCS_CANONICAL_PATH,
   ogImagePath: "/docs/cli/opengraph-image",
   alt: CLI_DOCS_OG_ALT,
@@ -66,10 +66,10 @@ export const CLI_DOCS_OG_CARD: BrandOgCardInput = Object.freeze({
   eyebrow: "CLI & Config Docs",
   title: "CLI & mail.config.ts Reference Builder.",
   subtitle:
-    "Explore all 8 shipped @hustlemail/cli commands, 12 verified env vars, working vs stub status, and zero-PII POSIX-safe CLI runbooks.",
+    "Explore all 8 shipped @hustlemail/cli commands, 14 verified env vars, scoped Cloudflare tokens, and zero-PII POSIX-safe CLI runbooks.",
   badges: Object.freeze([
     "8 Shipped CLI Commands",
-    "12 Verified Env Vars",
+    "14 Verified Env Vars",
     "Zero-PII Runbook Builder",
   ]),
   footerPath: CLI_DOCS_CANONICAL_PATH,
@@ -229,7 +229,7 @@ export const CLI_LIFECYCLE_STEPS: readonly CliLifecycleStepDoc[] =
       status: "Working" as const,
       title: "Review Offline DNS Checklist",
       summary:
-        "Reads domain from ./mail.config.ts with zero network calls and prints all 7 required DNS records (ignore unimplemented `verify` hint).",
+        "Reads and validates domain from ./mail.config.ts with zero network calls and prints all 7 required DNS records plus the `hustlemail test <domain>` next step.",
     }),
     Object.freeze({
       order: "04",
@@ -237,7 +237,7 @@ export const CLI_LIFECYCLE_STEPS: readonly CliLifecycleStepDoc[] =
       status: "Working" as const,
       title: "Provision Resend & Optional Cloudflare DNS",
       summary:
-        "Creates/verifies Resend domain (--region us-east-1 --receiving), automates Cloudflare DNS (Global API Key) or prints manual records, and sends a self-test email.",
+        "Runs Resend CLI via execFileSync (env-only key) and automates Cloudflare DNS via native fetch with scoped CLOUDFLARE_API_TOKEN (legacy Global API Key fallback) or manual output.",
     }),
     Object.freeze({
       order: "05",
@@ -263,35 +263,35 @@ export const CLI_LIFECYCLE_STEPS: readonly CliLifecycleStepDoc[] =
 
 export interface CliTruthfulnessCardDoc {
   readonly item: string;
-  readonly badge: "Not Implemented" | "MVP Stub" | "Security Caveat" | "Quirk";
+  readonly badge: "Hardened" | "MVP Stub" | "Security Note" | "Quirk";
   readonly reality: string;
 }
 
 export const CLI_TRUTHFULNESS_NOTES: readonly CliTruthfulnessCardDoc[] =
   Object.freeze([
     Object.freeze({
-      item: "Stale printed hints (`--skip-resend` & `hustlemail verify`)",
-      badge: "Not Implemented" as const,
+      item: "Zero execSync / curl subprocesses & scoped Cloudflare tokens",
+      badge: "Hardened" as const,
       reality:
-        "deploy prints a `--skip-resend` hint on Resend plan limits and dns prints `hustlemail verify`, but neither flag nor subcommand is registered in Commander. Run `hustlemail test <domain>` or `hustlemail status` instead.",
+        "packages/cli/src/helpers.ts and index.ts run all Resend CLI calls via execFileSync with env-only RESEND_API_KEY (stripped from npm installs, Cloudflare keys stripped from Resend) and all Cloudflare v4 API calls via native fetch with AbortSignal.timeout and redirect: 'error'. Scoped CLOUDFLARE_API_TOKEN (Zone:Read + DNS:Edit) is preferred over legacy X-Auth-Email/X-Auth-Key fallback.",
     }),
     Object.freeze({
-      item: "`logs`, `users list`, and `users add <email>` are local stubs",
+      item: "Strict input validation, masked password() prompts & 0600 .env",
+      badge: "Hardened" as const,
+      reality:
+        "Domains, subdomains, mailbox local-parts, emails, Resend domain IDs, Cloudflare zone IDs, and DNS providers are strictly validated before API calls or file writes. Interactive secret prompts use masked password() inputs, caught errors scrub raw tokens/keys, and ./.env writes reject symlinks/newlines, enforce mode 0600 via fchmodSync, and warn if .env is not gitignored.",
+    }),
+    Object.freeze({
+      item: "`logs`, `users list`, and `users add <email>` remain local stubs",
       badge: "MVP Stub" as const,
       reality:
-        "All three commands print hardcoded sample output or echo locally with zero Convex, Clerk, Resend, or mail.config.ts reads/writes. Use `bunx convex logs` and the Web Dashboard for live logs and team RBAC.",
+        "All three commands print hardcoded sample output or echo locally (users add now validates email and display name) with zero Convex, Clerk, Resend, or mail.config.ts writes. Use `bunx convex logs` and the Web Dashboard for live logs and team RBAC.",
     }),
     Object.freeze({
-      item: "Shell interpolation, Global API Key & credential exposure in `deploy`",
-      badge: "Security Caveat" as const,
-      reality:
-        "packages/cli/src/index.ts interpolates env vars, regex-extracted domain from mail.config.ts (without parseMailConfig/hostname checks), HUSTLEMAIL_INITIAL_BOX, HUSTLEMAIL_WEBMAIL_SUBDOMAIN, and API IDs into execSync shell strings (`curl`/`resend`), uses Cloudflare Global API Key (X-Auth-Key, not scoped Bearer tokens), prompts with unmasked text inputs, can leak command strings in error output or `ps`, and appends RESEND_API_KEY to ./.env with default umask without checking .gitignore. Never run `deploy` on untrusted repos, do not run legacy `scripts/setup.sh`, and prefer HUSTLEMAIL_DNS_PROVIDER='manual' or Managed Pro ($8/mo).",
-    }),
-    Object.freeze({
-      item: "No dotenv auto-loading, CI strictness & SPF/CNAME differences",
+      item: "No dotenv auto-loader under Node, regex domain extract & SPF/CNAME notes",
       badge: "Quirk" as const,
       reality:
-        "@hustlemail/cli has no dotenv dependency—under `node packages/cli/dist/index.js` you must export env vars in your shell (while `bun packages/cli/dist/index.js` auto-loads ./.env via Bun). In CI, set CI='true' (the Resend plan-limit handler strictly checks CI === 'true' or non-TTY), pre-install `resend` CLI on PATH (Step 5 lacks a non-TTY guard), and set HUSTLEMAIL_DNS_PROVIDER. Note setup/dns print root SPF include:amazonses.com ~all while deploy adds include:_spf.resend.com, and CLI CNAME output still prints legacy hustlemail.app instead of mail.hustlelaunch.com.",
+        "@hustlemail/cli has no dotenv dependency—under `node packages/cli/dist/index.js` export env vars in your shell (`bun` auto-loads ./.env). deploy, status, and dns extract and validate `domain` from comment-stripped mail.config.ts rather than executing full Zod schemas (always run `bun run config:validate`). setup/dns print root SPF include:amazonses.com ~all while deploy adds include:_spf.resend.com, and CLI CNAME output still prints legacy hustlemail.app instead of mail.hustlelaunch.com. Do not run legacy scripts/setup.sh.",
     }),
   ]);
 
@@ -377,7 +377,7 @@ export const CLI_CONFIG_SCHEMA_SUMMARY: readonly CliConfigFieldDoc[] =
       requirement: "Required (min 1)",
       defaultOrShape: 'string (e.g. "example.com")',
       cliInteraction:
-        "Regex-extracted by deploy, status, and dns (packages/cli/src/index.ts imports parseMailConfig unused); fully validated by bun run config:validate.",
+        "Comment-stripped and RFC-validated by deploy, status, and dns; run bun run config:validate for full @hustlemail/config Zod validation.",
     }),
     Object.freeze({
       field: "boxes (+ deprecated mailboxes)",
@@ -425,7 +425,7 @@ export const CLI_DOCS_FAQS: readonly FaqEntry[] = Object.freeze([
     question:
       "Which @hustlemail/cli commands work end-to-end today versus which are MVP stubs?",
     answer:
-      "packages/cli/src/index.ts ships 8 runnable leaf commands across 7 top-level Commander entries. Five commands are active workflows: setup [domain] (writes starter mail.config.ts), dns (offline 7-record checklist), deploy (Resend CLI domain setup + optional Cloudflare Global API Key DNS), test <domain> [--provider <provider>] (live DNS + optional Resend CI check with exit 0/1), and status (live DNS + optional Resend status). Three commands—logs [-f|--follow], users list, and users add <email> [-n|--name <name>]—are local MVP placeholder stubs printing sample/echo text only.",
+      "packages/cli/src/index.ts ships 8 runnable leaf commands across 7 top-level Commander entries. Five commands are active hardened workflows: setup [domain] (validates hostname and writes starter mail.config.ts), dns (offline 7-record checklist), deploy (execFileSync Resend CLI + native fetch Cloudflare DNS with scoped CLOUDFLARE_API_TOKEN or legacy fallback), test <domain> [--provider <provider>] (live DNS + optional Resend CI check with exit 0/1), and status (live DNS + optional Resend status). Three commands—logs [-f|--follow], users list, and users add <email> [-n|--name <name>]—are local MVP placeholder stubs printing sample/echo text only.",
   }),
   Object.freeze({
     question:
@@ -437,24 +437,24 @@ export const CLI_DOCS_FAQS: readonly FaqEntry[] = Object.freeze([
     question:
       "What environment variables and tools does non-interactive CI `hustlemail deploy` require?",
     answer:
-      "Because @hustlemail/cli has no dotenv loader, export variables explicitly in your shell or CI runner. Non-interactive deploy requires an existing ./mail.config.ts, CI='true', HUSTLEMAIL_DNS_PROVIDER (manual or cloudflare), RESEND_API_KEY, and the `resend` CLI pre-installed on PATH. When HUSTLEMAIL_DNS_PROVIDER is cloudflare, it also requires CLOUDFLARE_EMAIL (or CF_EMAIL), CLOUDFLARE_GLOBAL_API_KEY (or CLOUDFLARE_API_KEY / CF_API_KEY), and `curl` on PATH. Scoped Cloudflare Bearer API tokens are not wired today.",
+      "Because @hustlemail/cli has no dotenv loader, export variables explicitly in your shell or CI runner. Non-interactive deploy requires an existing ./mail.config.ts, CI='true', HUSTLEMAIL_DNS_PROVIDER (manual or cloudflare), RESEND_API_KEY, and the `resend` CLI on PATH (if missing in CI, deploy warns cleanly instead of hanging). When HUSTLEMAIL_DNS_PROVIDER is cloudflare, set scoped CLOUDFLARE_API_TOKEN (or CF_API_TOKEN, Zone:Read + DNS:Edit — preferred via native fetch with zero curl dependency), or fall back to legacy CLOUDFLARE_EMAIL + CLOUDFLARE_GLOBAL_API_KEY.",
   }),
   Object.freeze({
     question:
-      "Why do `hustlemail dns` mention `hustlemail verify` and `deploy` mention `--skip-resend`?",
+      "How does @hustlemail/cli protect API keys and prevent shell injection?",
     answer:
-      "Those two strings are stale console hints inside packages/cli/src/index.ts—neither `hustlemail verify` nor `--skip-resend` is registered in Commander. To verify live MX, SPF, DKIM, DMARC, and Resend status after updating DNS, run `hustlemail test example.com` (exit 0/1) or `hustlemail status`.",
+      "All subprocess invocations use Node execFileSync with explicit argv arrays and zero shell interpolation—RESEND_API_KEY is passed exclusively through child process env (and stripped from npm installs), while Cloudflare API calls use native fetch with AbortSignal.timeout and redirect: 'error'. Interactive prompts use masked @clack/prompts password() inputs, caught errors redact raw keys/tokens, and local ./.env writes reject symlinks/newlines, enforce 0600 permissions via fchmodSync, and warn if .env is not covered by .gitignore.",
   }),
   Object.freeze({
     question:
       "Does `hustlemail deploy` or `hustlemail setup` validate `mail.config.ts` with Zod?",
     answer:
-      "Not directly. Although packages/cli/src/index.ts imports parseMailConfig, deploy, status, and dns extract the domain field via regex rather than executing mail.config.ts through Zod. Always run `bun run config:validate` (scripts/validate-mail-config.ts) to run full MailConfigSchema validation and emit a SHA-256 config hash before deploying.",
+      "Not directly. deploy, status, and dns strip comments from mail.config.ts and validate the extracted domain with strict RFC hostname checks, rather than executing mail.config.ts through Zod. Always run `bun run config:validate` (scripts/validate-mail-config.ts) to run full MailConfigSchema validation and emit a SHA-256 config hash before deploying.",
   }),
   Object.freeze({
     question:
       "Does the interactive CLI Command & Runbook Builder make network calls or accept real API keys?",
     answer:
-      "No. The builder runs 100% client-side in your browser with zero network requests, zero cookies or browser storage, and zero editable free-text inputs. Every generated bash command, mail.config.ts snippet, and Markdown runbook uses POSIX single-quoted arguments, RFC-2606 example domains (example.com, acme-studio.example, example.org), and redaction-safe placeholders (<RESEND_API_KEY>, <CLOUDFLARE_GLOBAL_API_KEY>).",
+      "No. The builder runs 100% client-side in your browser with zero network requests, zero cookies or browser storage, and zero editable free-text inputs. Every generated bash command, mail.config.ts snippet, and Markdown runbook uses POSIX single-quoted arguments, RFC-2606 example domains (example.com, acme-studio.example, example.org), and redaction-safe placeholders (<RESEND_API_KEY>, <CLOUDFLARE_API_TOKEN>, <CLOUDFLARE_GLOBAL_API_KEY>).",
   }),
 ]);

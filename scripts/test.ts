@@ -35,6 +35,7 @@ const targets: TestTarget[] = webOnly
   ? webTargets
   : [
       ...webTargets,
+      { label: "packages/cli/cli.test.js", cwd: repoRoot, file: "packages/cli/cli.test.js" },
       { label: "tests/convex.test.js", cwd: repoRoot, file: "tests/convex.test.js" },
     ];
 
