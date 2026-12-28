@@ -21,6 +21,8 @@ const STATIC_OG_IMAGE_ROUTES = [
   "/docs/security/twitter-image",
   "/docs/self-hosting/opengraph-image",
   "/docs/self-hosting/twitter-image",
+  "/docs/api/opengraph-image",
+  "/docs/api/twitter-image",
   "/compare/opengraph-image",
   "/compare/twitter-image",
   "/use-cases/opengraph-image",
@@ -48,8 +50,8 @@ function isDisallowedByRobots(pathname, disallowRules) {
 }
 
 describe("public indexing and private authentication", () => {
-  test("public documents, docs, acquisition routes, llms.txt, and all 44 static OG/Twitter routes never enter the Clerk handshake", () => {
-    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(44);
+  test("public documents, docs, acquisition routes, llms.txt, and all 46 static OG/Twitter routes never enter the Clerk handshake", () => {
+    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(46);
 
     const publicPaths = [
       "/",
@@ -60,6 +62,7 @@ describe("public indexing and private authentication", () => {
       "/docs/deliverability",
       "/docs/security",
       "/docs/self-hosting",
+      "/docs/api",
       "/compare",
       ...COMPARE_SLUGS.map((slug) => `/compare/${slug}`),
       "/use-cases",
@@ -132,7 +135,7 @@ describe("public indexing and private authentication", () => {
     }
   });
 
-  test("the sitemap advertises the exact 23 crawlable public HTML pages", () => {
+  test("the sitemap advertises the exact 24 crawlable public HTML pages", () => {
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://mail.hustlelaunch.com",
       "https://mail.hustlelaunch.com/pricing",
@@ -142,6 +145,7 @@ describe("public indexing and private authentication", () => {
       "https://mail.hustlelaunch.com/docs/deliverability",
       "https://mail.hustlelaunch.com/docs/security",
       "https://mail.hustlelaunch.com/docs/self-hosting",
+      "https://mail.hustlelaunch.com/docs/api",
       "https://mail.hustlelaunch.com/compare",
       "https://mail.hustlelaunch.com/compare/flat-rate-vs-per-seat-email",
       "https://mail.hustlelaunch.com/compare/config-as-code-vs-admin-console-email",

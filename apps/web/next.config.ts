@@ -15,6 +15,7 @@ const STATIC_OG_SEGMENTS = [
   "docs/deliverability",
   "docs/security",
   "docs/self-hosting",
+  "docs/api",
   "demo",
   "compare",
   "use-cases",
@@ -73,7 +74,7 @@ const nextConfig: NextConfig = {
         ],
       },
       // Strictly apply explicit image/png Content-Type and public Cache-Control ONLY to the
-      // 44 concrete allowlisted OG/Twitter PNG paths so unknown-slug 404 responses never
+      // 46 concrete allowlisted OG/Twitter PNG paths so unknown-slug 404 responses never
       // inherit image/png or CDN caching.
       ...CONCRETE_OG_IMAGE_PATHS.map((source) => ({
         source,

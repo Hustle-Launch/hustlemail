@@ -190,6 +190,12 @@ export function PublicFooter({
             Self-Hosting
           </a>
           <a
+            href="/docs/api"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 whitespace-nowrap hover:text-white transition-colors"
+          >
+            API Docs
+          </a>
+          <a
             href="/pricing"
             className="inline-flex items-center min-h-[44px] px-1 hover:text-white transition-colors"
           >

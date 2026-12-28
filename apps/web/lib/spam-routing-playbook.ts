@@ -152,6 +152,11 @@ export const SPAM_ROUTING_BOTTOM_SECONDARY_LINKS: readonly SpamRoutingCtaLink[] 
       external: false,
     }),
     Object.freeze({
+      label: "API & Webhook Reference & cURL Builder",
+      href: "/docs/api#api-webhook-reference-builder",
+      external: false,
+    }),
+    Object.freeze({
       label: "Explore Live Demo",
       href: "/demo",
       external: false,

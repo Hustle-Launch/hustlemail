@@ -116,6 +116,11 @@ export const DOCS_BOTTOM_SECONDARY_LINKS: readonly DocsCtaLink[] =
       external: false,
     }),
     Object.freeze({
+      label: "API & Webhook Reference & cURL Builder",
+      href: "/docs/api",
+      external: false,
+    }),
+    Object.freeze({
       label: "Compare Pricing & Estimator",
       href: "/pricing",
       external: false,
