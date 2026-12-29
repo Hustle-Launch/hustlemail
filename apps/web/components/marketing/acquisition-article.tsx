@@ -11,6 +11,7 @@
  */
 
 import { ArrowRight, CheckCircle2, ChevronRight, Code2 } from "lucide-react";
+import { MailboxEstimator } from "@/components/marketing/mailbox-estimator";
 import { JsonLd } from "@/components/seo/json-ld";
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
 import type { AcquisitionPageContent } from "@/lib/acquisition-pages";
@@ -338,6 +339,14 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
             ))}
           </div>
         </section>
+
+        {/* Preset-matched interactive cost & plan estimator (pure-client, zero CLS) */}
+        <MailboxEstimator
+          id="estimator"
+          headingLevel="h2"
+          defaultPresetId={page.defaultEstimatorPreset}
+          sharePath={pagePath}
+        />
 
         {/* Bottom conversion CTA */}
         <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 flex flex-col md:flex-row md:items-center md:justify-between gap-6">

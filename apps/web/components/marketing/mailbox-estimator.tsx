@@ -14,10 +14,25 @@
 
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowRight, Calculator, Minus, Plus } from "lucide-react";
 import {
-  DEFAULT_ESTIMATOR_STATE,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import {
+  ArrowRight,
+  Calculator,
+  Check,
+  FileText,
+  Link2,
+  Minus,
+  Plus,
+  X,
+} from "lucide-react";
+import {
   ESTIMATOR_PRESETS,
   MAX_DOMAINS,
   MAX_MAILBOXES,
@@ -25,17 +40,27 @@ import {
   MIN_DOMAINS,
   MIN_MAILBOXES,
   MIN_PER_MAILBOX_RATE,
+  buildMailboxEstimatorShareUrl,
   calculateMailboxEstimate,
+  formatMailboxEstimatorMarkdown,
   formatUsd,
   formatUsdPerMailbox,
+  parseMailboxEstimatorSearchParams,
+  resolveInitialEstimatorState,
   type EstimatorPreset,
+  type EstimatorPresetId,
   type HostingMode,
 } from "@/lib/mailbox-estimator";
 
 export interface MailboxEstimatorProps {
   readonly id?: string;
   readonly headingLevel?: "h2" | "h3";
+  readonly defaultPresetId?: EstimatorPresetId;
+  readonly sharePath?: string;
 }
+
+type CopyKind = "link" | "markdown";
+type CopyStatus = "idle" | "copied" | "fallback";
 
 interface RangeStepperControlProps {
   readonly inputId: string;
@@ -79,7 +104,7 @@ function RangeStepperControl({
     }
   };
 
-  const handleSliderKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleSliderKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     switch (e.key) {
       case "ArrowLeft":
       case "ArrowDown":
@@ -112,6 +137,9 @@ function RangeStepperControl({
     }
   };
 
+  // Preserve fractional hydrated URL rates (e.g. `?rate=6.5`) without range stepMismatch
+  const sliderStep = Number.isInteger(value) ? step : 0.01;
+
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-3 min-h-[2.75rem]">
@@ -134,7 +162,7 @@ function RangeStepperControl({
           onClick={() => {
             if (!atMin) commit(value - step);
           }}
-          className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border transition-colors ${
+          className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
             atMin
               ? "border-white/10 bg-white/[0.02] text-zinc-400 opacity-50 cursor-not-allowed"
               : "border-white/15 bg-white/5 text-white hover:bg-white/10 hover:border-accent-400/60"
@@ -148,14 +176,17 @@ function RangeStepperControl({
           type="range"
           min={min}
           max={max}
-          step={step}
+          step={sliderStep}
           value={value}
           aria-valuemin={min}
           aria-valuemax={max}
           aria-valuenow={value}
           aria-valuetext={valueText}
           aria-describedby={helperId}
-          onChange={(e) => commit(Number(e.target.value))}
+          onChange={(e) => {
+            const parsed = Number(e.target.value);
+            commit(step === 1 ? Math.round(parsed) : parsed);
+          }}
           onKeyDown={handleSliderKeyDown}
           className="estimator-range h-11 w-full min-w-0 cursor-pointer bg-transparent"
         />
@@ -167,7 +198,7 @@ function RangeStepperControl({
           onClick={() => {
             if (!atMax) commit(value + step);
           }}
-          className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border transition-colors ${
+          className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
             atMax
               ? "border-white/10 bg-white/[0.02] text-zinc-400 opacity-50 cursor-not-allowed"
               : "border-white/15 bg-white/5 text-white hover:bg-white/10 hover:border-accent-400/60"
@@ -187,18 +218,73 @@ function RangeStepperControl({
 export function MailboxEstimator({
   id = "estimator",
   headingLevel = "h2",
+  defaultPresetId,
+  sharePath,
 }: MailboxEstimatorProps) {
   const baseId = useId();
-  const [domains, setDomains] = useState<number>(DEFAULT_ESTIMATOR_STATE.domains);
-  const [mailboxes, setMailboxes] = useState<number>(
-    DEFAULT_ESTIMATOR_STATE.mailboxes
+  const initial = useMemo(
+    () => resolveInitialEstimatorState(defaultPresetId),
+    [defaultPresetId]
   );
-  const [mode, setMode] = useState<HostingMode>(DEFAULT_ESTIMATOR_STATE.mode);
+
+  const [domains, setDomains] = useState<number>(initial.domains);
+  const [mailboxes, setMailboxes] = useState<number>(initial.mailboxes);
+  const [mode, setMode] = useState<HostingMode>(initial.mode);
   const [perMailboxRate, setPerMailboxRate] = useState<number>(
-    DEFAULT_ESTIMATOR_STATE.perMailboxRate
+    initial.perMailboxRate
   );
   const [announcement, setAnnouncement] = useState<string>("");
+
+  const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
+  const [copiedKind, setCopiedKind] = useState<CopyKind | null>(null);
+  const [fallbackKind, setFallbackKind] = useState<CopyKind | null>(null);
+
   const hasMountedRef = useRef(false);
+  const skipNextEstimateAnnouncementRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
+  const copyMarkdownButtonRef = useRef<HTMLButtonElement | null>(null);
+  const fallbackInputRef = useRef<HTMLInputElement | null>(null);
+  const fallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parseMailboxEstimatorSearchParams(
+      window.location.search,
+      defaultPresetId
+    );
+    if (!parsed.hasExplicitParams) return;
+    skipNextEstimateAnnouncementRef.current = true;
+    setDomains(parsed.domains);
+    setMailboxes(parsed.mailboxes);
+    setMode(parsed.mode);
+    setPerMailboxRate(parsed.perMailboxRate);
+  }, [defaultPresetId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Focus & select Tier-3 manual copy field ONLY when opening or switching fallback mode.
+  useEffect(() => {
+    if (copyStatus !== "fallback" || fallbackKind === null) return;
+    if (fallbackKind === "link" && fallbackInputRef.current) {
+      const el = fallbackInputRef.current;
+      el.focus({ preventScroll: true });
+      el.select();
+    } else if (fallbackKind === "markdown" && fallbackTextareaRef.current) {
+      const el = fallbackTextareaRef.current;
+      el.focus({ preventScroll: true });
+      el.select();
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }
+  }, [copyStatus, fallbackKind]);
 
   const estimate = useMemo(
     () =>
@@ -211,10 +297,39 @@ export function MailboxEstimator({
     [domains, mailboxes, perMailboxRate, mode]
   );
 
-  // Debounce polite screen-reader announcement after user interaction (skip initial mount).
+  const shareUrl = useMemo(
+    () =>
+      buildMailboxEstimatorShareUrl(
+        {
+          domains: estimate.domains,
+          mailboxes: estimate.mailboxes,
+          perMailboxRate: estimate.perMailboxRate,
+          mode: estimate.mode,
+        },
+        sharePath
+      ),
+    [
+      estimate.domains,
+      estimate.mailboxes,
+      estimate.perMailboxRate,
+      estimate.mode,
+      sharePath,
+    ]
+  );
+
+  const markdownSummary = useMemo(
+    () => formatMailboxEstimatorMarkdown(estimate, shareUrl),
+    [estimate, shareUrl]
+  );
+
+  // Debounce polite screen-reader announcement after user interaction (skip initial mount & hydration).
   useEffect(() => {
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
+      return;
+    }
+    if (skipNextEstimateAnnouncementRef.current) {
+      skipNextEstimateAnnouncementRef.current = false;
       return;
     }
     const timer = window.setTimeout(() => {
@@ -237,10 +352,122 @@ export function MailboxEstimator({
     estimate.recommendedTierName,
   ]);
 
+  const clearCopyTimer = () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  };
+
+  const resetCopyState = () => {
+    clearCopyTimer();
+    setCopyStatus("idle");
+    setCopiedKind(null);
+    setFallbackKind(null);
+  };
+
+  const updateDomains = (next: number) => {
+    resetCopyState();
+    setDomains(next);
+  };
+
+  const updateMailboxes = (next: number) => {
+    resetCopyState();
+    setMailboxes(next);
+  };
+
+  const updateMode = (next: HostingMode) => {
+    resetCopyState();
+    setMode(next);
+  };
+
+  const updatePerMailboxRate = (next: number) => {
+    resetCopyState();
+    setPerMailboxRate(next);
+  };
+
   const applyPreset = (preset: EstimatorPreset) => {
+    resetCopyState();
     setDomains(preset.domains);
     setMailboxes(preset.mailboxes);
     setMode(preset.mode);
+  };
+
+  const closeFallbackAndRestoreFocus = () => {
+    const returnKind = fallbackKind;
+    setCopyStatus("idle");
+    setFallbackKind(null);
+    setAnnouncement("Closed manual copy box.");
+    if (returnKind === "link") {
+      copyLinkButtonRef.current?.focus({ preventScroll: true });
+    } else if (returnKind === "markdown") {
+      copyMarkdownButtonRef.current?.focus({ preventScroll: true });
+    }
+  };
+
+  const handleFallbackContainerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeFallbackAndRestoreFocus();
+    }
+  };
+
+  const handleCopy = async (kind: CopyKind) => {
+    clearCopyTimer();
+    const payload = kind === "link" ? shareUrl : markdownSummary;
+    const label =
+      kind === "link" ? "scenario link" : "Markdown cost estimate";
+
+    // If fallback is already open for this exact kind, re-focus and re-select.
+    if (copyStatus === "fallback" && fallbackKind === kind) {
+      if (kind === "link" && fallbackInputRef.current) {
+        fallbackInputRef.current.focus({ preventScroll: true });
+        fallbackInputRef.current.select();
+      } else if (kind === "markdown" && fallbackTextareaRef.current) {
+        fallbackTextareaRef.current.focus({ preventScroll: true });
+        fallbackTextareaRef.current.select();
+        fallbackTextareaRef.current.scrollTop = 0;
+        fallbackTextareaRef.current.scrollLeft = 0;
+      }
+      setAnnouncement(
+        `Selected ${label} in manual copy box. Press Ctrl+C or Cmd+C.`
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(payload);
+        setFallbackKind(null);
+        setCopiedKind(kind);
+        setCopyStatus("copied");
+        setAnnouncement(`Copied ${label} to clipboard.`);
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopyStatus("idle");
+          setCopiedKind(null);
+          copyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+
+      setCopiedKind(null);
+      setFallbackKind(kind);
+      setCopyStatus("fallback");
+      setAnnouncement(
+        `Clipboard unavailable. ${label} selected for manual copy — press Ctrl+C or Cmd+C, or Esc to close.`
+      );
+    } catch {
+      setCopiedKind(null);
+      setFallbackKind(kind);
+      setCopyStatus("fallback");
+      setAnnouncement(
+        `Clipboard access denied. ${label} selected for manual copy — press Ctrl+C or Cmd+C, or Esc to close.`
+      );
+    }
   };
 
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
@@ -267,13 +494,22 @@ export function MailboxEstimator({
     return `${formatUsd(overage)}/mo above your entered rate—or use Free Forever (BYO keys) at $0/mo to HustleMail across all ${estimate.domains} ${estimate.domains === 1 ? "domain" : "domains"}.`;
   })();
 
+  const shareStatusText =
+    copyStatus === "copied" && copiedKind === "link"
+      ? "Copied canonical scenario link to clipboard."
+      : copyStatus === "copied" && copiedKind === "markdown"
+        ? "Copied Markdown cost breakdown to clipboard."
+        : copyStatus === "fallback"
+          ? "Clipboard blocked — copy manually or press Esc."
+          : "Share this scenario URL or Markdown summary (zero PII).";
+
   return (
     <section
       id={id}
       aria-labelledby={`${baseId}-heading`}
-      className="max-w-6xl mx-auto mt-14 scroll-mt-32 md:scroll-mt-24"
+      className="max-w-6xl mx-auto w-full min-w-0 mt-14 scroll-mt-32 md:scroll-mt-24"
     >
-      <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 sm:p-6 lg:p-8">
+      <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0">
         {/* Header */}
         <div className="flex flex-col gap-2 mb-6">
           <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -312,7 +548,7 @@ export function MailboxEstimator({
                   data-preset={preset.id}
                   aria-pressed={active}
                   onClick={() => applyPreset(preset)}
-                  className={`min-h-[52px] px-4 py-2.5 rounded-xl border text-left transition-colors ${
+                  className={`min-h-[52px] px-4 py-2.5 rounded-xl border text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     active
                       ? "border-accent-400 bg-accent-500/15 text-white"
                       : "border-white/10 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.07] hover:border-white/20"
@@ -348,8 +584,8 @@ export function MailboxEstimator({
                   type="button"
                   data-mode="managed"
                   aria-pressed={mode === "managed"}
-                  onClick={() => setMode("managed")}
-                  className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors text-center ${
+                  onClick={() => updateMode("managed")}
+                  className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     mode === "managed"
                       ? "border-accent-400 bg-accent-500/15 text-white"
                       : "border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07] hover:text-white"
@@ -361,8 +597,8 @@ export function MailboxEstimator({
                   type="button"
                   data-mode="byo"
                   aria-pressed={mode === "byo"}
-                  onClick={() => setMode("byo")}
-                  className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors text-center ${
+                  onClick={() => updateMode("byo")}
+                  className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     mode === "byo"
                       ? "border-accent-400 bg-accent-500/15 text-white"
                       : "border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07] hover:text-white"
@@ -385,7 +621,7 @@ export function MailboxEstimator({
               valueText={`${estimate.domains} custom ${estimate.domains === 1 ? "domain" : "domains"}`}
               decrementLabel="Decrease custom domains"
               incrementLabel="Increase custom domains"
-              onChange={setDomains}
+              onChange={updateDomains}
             />
 
             <RangeStepperControl
@@ -400,7 +636,7 @@ export function MailboxEstimator({
               valueText={`${estimate.mailboxes} ${estimate.mailboxes === 1 ? "mailbox" : "mailboxes"}`}
               decrementLabel="Decrease total mailboxes and role aliases"
               incrementLabel="Increase total mailboxes and role aliases"
-              onChange={setMailboxes}
+              onChange={updateMailboxes}
             />
 
             <RangeStepperControl
@@ -423,18 +659,21 @@ export function MailboxEstimator({
               }
               decrementLabel="Decrease your comparison per-mailbox rate"
               incrementLabel="Increase your comparison per-mailbox rate"
-              onChange={setPerMailboxRate}
+              onChange={updatePerMailboxRate}
             />
           </div>
 
           {/* Zero-CLS summary column */}
-          <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-5 sm:p-6 flex flex-col justify-between min-w-0">
+          <div className="relative rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-5 sm:p-6 flex flex-col justify-between min-w-0">
             <div>
               <div className="flex items-center justify-between gap-2 mb-3">
                 <span className="text-xs font-semibold uppercase tracking-wider text-accent-300">
                   Recommended Plan
                 </span>
-                <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-accent-500/20 text-accent-200 border border-accent-400/30">
+                <span
+                  data-testid="estimator-tier-badge"
+                  className="px-2.5 py-1 rounded-full text-xs font-semibold bg-accent-500/20 text-accent-200 border border-accent-400/30"
+                >
                   {estimate.recommendedTierName}
                 </span>
               </div>
@@ -451,7 +690,7 @@ export function MailboxEstimator({
 
               <p
                 data-testid="estimator-formula"
-                className="text-xs text-zinc-300 min-h-[3rem] sm:min-h-[2.5rem] leading-relaxed mb-4"
+                className="text-xs text-zinc-300 min-h-[3.75rem] sm:min-h-[2.75rem] leading-relaxed mb-4"
               >
                 {estimate.pricingFormula}
               </p>
@@ -488,7 +727,7 @@ export function MailboxEstimator({
               {/* Reserved-height comparison readout (0px CLS across all 4 states) */}
               <div
                 data-testid="estimator-comparison-box"
-                className={`mt-4 rounded-xl border p-3.5 min-h-[6.75rem] sm:min-h-[5rem] flex items-center ${
+                className={`mt-4 rounded-xl border p-3.5 min-h-[7.25rem] sm:min-h-[5.5rem] flex items-center ${
                   estimate.comparisonState === "saves"
                     ? "border-emerald-400/35 bg-emerald-500/10 text-emerald-200"
                     : "border-white/10 bg-white/[0.03] text-zinc-200"
@@ -518,10 +757,136 @@ export function MailboxEstimator({
                 {estimate.secondaryCta.label}
               </a>
             </div>
+
+            {/* Share scenario link & Markdown export controls (>= 44px, stacked to prevent narrow-column overflow) */}
+            <div className="mt-4 pt-4 border-t border-white/10 space-y-2.5 min-w-0">
+              <div className="grid grid-cols-1 gap-2 min-w-0">
+                <button
+                  ref={copyLinkButtonRef}
+                  type="button"
+                  data-testid="estimator-copy-link"
+                  onClick={() => handleCopy("link")}
+                  className="min-h-[44px] w-full px-3.5 py-2.5 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/10 hover:border-accent-400/50 text-zinc-100 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                >
+                  {copyStatus === "copied" && copiedKind === "link" ? (
+                    <Check
+                      className="w-4 h-4 shrink-0 text-emerald-400"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Link2
+                      className="w-4 h-4 shrink-0 text-accent-300"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {copyStatus === "copied" && copiedKind === "link"
+                      ? "Copied scenario link"
+                      : "Copy scenario link"}
+                  </span>
+                </button>
+
+                <button
+                  ref={copyMarkdownButtonRef}
+                  type="button"
+                  data-testid="estimator-copy-markdown"
+                  onClick={() => handleCopy("markdown")}
+                  className="min-h-[44px] w-full px-3.5 py-2.5 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/10 hover:border-accent-400/50 text-zinc-100 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                >
+                  {copyStatus === "copied" && copiedKind === "markdown" ? (
+                    <Check
+                      className="w-4 h-4 shrink-0 text-emerald-400"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <FileText
+                      className="w-4 h-4 shrink-0 text-accent-300"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {copyStatus === "copied" && copiedKind === "markdown"
+                      ? "Copied estimate (.md)"
+                      : "Copy estimate (.md)"}
+                  </span>
+                </button>
+              </div>
+
+              <p
+                data-testid="estimator-share-status"
+                className="text-xs text-zinc-400 leading-relaxed min-h-[2.75rem] sm:min-h-[2.25rem]"
+              >
+                {shareStatusText}
+              </p>
+            </div>
+
+            {/* Tier-3 clipboard fallback overlay inside summary card (zero CLS on open/close) */}
+            {copyStatus === "fallback" && fallbackKind !== null && (
+              <div
+                role="region"
+                aria-label={
+                  fallbackKind === "link"
+                    ? "Manual copy scenario link"
+                    : "Manual copy Markdown estimate"
+                }
+                data-testid="estimator-copy-fallback"
+                onKeyDown={handleFallbackContainerKeyDown}
+                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <label
+                    htmlFor={`${baseId}-fallback-field`}
+                    className="text-xs font-semibold text-accent-200 truncate"
+                  >
+                    {fallbackKind === "link"
+                      ? "Copy scenario link (Ctrl+C / Cmd+C)"
+                      : "Copy estimate Markdown (Ctrl+C / Cmd+C)"}
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="estimator-copy-fallback-close"
+                    aria-label="Close manual copy box"
+                    onClick={closeFallbackAndRestoreFocus}
+                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                    <span>Close</span>
+                  </button>
+                </div>
+
+                {fallbackKind === "link" ? (
+                  <input
+                    ref={fallbackInputRef}
+                    id={`${baseId}-fallback-field`}
+                    data-testid="estimator-copy-fallback-input"
+                    type="text"
+                    readOnly
+                    spellCheck={false}
+                    value={shareUrl}
+                    aria-label="Canonical estimator scenario URL"
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  />
+                ) : (
+                  <textarea
+                    ref={fallbackTextareaRef}
+                    id={`${baseId}-fallback-field`}
+                    data-testid="estimator-copy-fallback-textarea"
+                    readOnly
+                    spellCheck={false}
+                    rows={6}
+                    value={markdownSummary}
+                    aria-label="Estimator Markdown cost summary"
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full min-w-0 h-36 resize-none px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  />
+                )}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Polite debounced screen-reader summary */}
+        {/* Single polite screen-reader status region for estimate & copy announcements */}
         <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
           {announcement}
         </p>

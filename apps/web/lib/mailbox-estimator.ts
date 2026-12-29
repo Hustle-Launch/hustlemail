@@ -7,12 +7,15 @@
  * @module lib/mailbox-estimator
  */
 
+import { COMPARE_SLUGS, USE_CASE_SLUGS } from "@/lib/acquisition-slugs";
 import {
   FREE_SIGNUP_HREF,
   MANAGED_CONTACT_HREF,
+  OUTBOUND_DELIVERY_NOTE_SHORT,
   PRO_SIGNUP_HREF,
   getPricingTier,
 } from "@/lib/pricing-tiers";
+import { SITE_URL } from "@/lib/seo";
 
 export const MIN_DOMAINS = 1;
 export const MAX_DOMAINS = 20;
@@ -322,4 +325,416 @@ export function formatUsdPerMailbox(amount: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Shareable Scenario Deep-Links & Markdown Summary              */
+/* -------------------------------------------------------------------------- */
+
+export const MAX_ESTIMATOR_SEARCH_LENGTH = 512;
+const MAX_SHARE_PATH_LENGTH = 256;
+const MAX_PRESET_PARAM_LENGTH = 32;
+const ESTIMATOR_HASH = "#estimator";
+
+const UNSIGNED_INT_RE = /^\d{1,9}$/;
+const UNSIGNED_RATE_RE = /^(?:\d{1,6}(?:\.\d{1,4})?|\.\d{1,4})$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const STRICT_SHARE_URL_CHARSET_RE = /^[A-Za-z0-9:/?&=._#-]+$/;
+
+export const ALLOWED_ESTIMATOR_SHARE_PATHS: readonly string[] = Object.freeze([
+  "/",
+  "/pricing",
+  ...COMPARE_SLUGS.map((slug) => `/compare/${slug}`),
+  ...USE_CASE_SLUGS.map((slug) => `/use-cases/${slug}`),
+]);
+
+const ALLOWED_SHARE_PATH_SET: ReadonlySet<string> = new Set(
+  ALLOWED_ESTIMATOR_SHARE_PATHS
+);
+
+const DEFAULT_PRESET_PATHS: ReadonlySet<string> = new Set(["/", "/pricing"]);
+
+export interface EstimatorState {
+  readonly domains: number;
+  readonly mailboxes: number;
+  readonly mode: HostingMode;
+  readonly perMailboxRate: number;
+}
+
+export interface ParsedEstimatorParams extends EstimatorState {
+  readonly hasExplicitParams: boolean;
+}
+
+export function resolveInitialEstimatorState(
+  defaultPresetId?: EstimatorPresetId
+): EstimatorState {
+  const preset =
+    typeof defaultPresetId === "string"
+      ? getEstimatorPreset(defaultPresetId)
+      : undefined;
+  if (!preset) {
+    return { ...DEFAULT_ESTIMATOR_STATE };
+  }
+  return {
+    domains: preset.domains,
+    mailboxes: preset.mailboxes,
+    mode: preset.mode,
+    perMailboxRate: DEFAULT_PER_MAILBOX_RATE,
+  };
+}
+
+/**
+ * Validates and normalizes an estimator share path against the strict closed
+ * allowlist (`/`, `/pricing`, `/compare/<valid-slug>`, `/use-cases/<valid-slug>`).
+ * Rejects control characters, whitespace, query/hash delimiters, traversal,
+ * repeated slashes, and percent-encoding BEFORE trimming an optional single
+ * trailing slash. Fails closed to `"/pricing"`.
+ */
+export function normalizeEstimatorSharePath(basePath?: string): string {
+  if (typeof basePath !== "string" || basePath.length === 0) {
+    return "/pricing";
+  }
+  if (basePath.length > MAX_SHARE_PATH_LENGTH) {
+    return "/pricing";
+  }
+  if (
+    CONTROL_CHAR_RE.test(basePath) ||
+    /\s/.test(basePath) ||
+    basePath.includes("?") ||
+    basePath.includes("#") ||
+    basePath.includes("\\") ||
+    basePath.includes("..") ||
+    basePath.includes("//") ||
+    basePath.includes("%")
+  ) {
+    return "/pricing";
+  }
+  if (!basePath.startsWith("/")) {
+    return "/pricing";
+  }
+
+  const normalized =
+    basePath.length > 1 && basePath.endsWith("/")
+      ? basePath.slice(0, -1)
+      : basePath;
+
+  return ALLOWED_SHARE_PATH_SET.has(normalized) ? normalized : "/pricing";
+}
+
+function getSingleParam(params: URLSearchParams, key: string): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  return values[0];
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `#estimator` query parameters:
+ * `?preset=`, `?domains=`, `?mailboxes=`, `?mode=`, `?rate=`.
+ *
+ * Precedence: base state (from allowlisted `defaultPresetId` or `DEFAULT_ESTIMATOR_STATE`)
+ * -> valid `preset` -> valid explicit overrides (`domains`, `mailboxes`, `mode`, `rate`).
+ * Duplicate keys (HPP), control chars, `#`, negative/malformed numbers, overlong inputs,
+ * and prototype keys fail closed silently with zero arbitrary string echo.
+ */
+export function parseMailboxEstimatorSearchParams(
+  search: string,
+  defaultPresetId?: EstimatorPresetId
+): ParsedEstimatorParams {
+  const base = resolveInitialEstimatorState(defaultPresetId);
+
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_ESTIMATOR_SEARCH_LENGTH ||
+    CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return { ...base, hasExplicitParams: false };
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0) {
+    return { ...base, hasExplicitParams: false };
+  }
+
+  const params = new URLSearchParams(query);
+
+  let domains = base.domains;
+  let mailboxes = base.mailboxes;
+  let mode: HostingMode = base.mode;
+  let perMailboxRate = base.perMailboxRate;
+  let hasExplicitParams = false;
+
+  const rawPreset = getSingleParam(params, "preset");
+  if (
+    rawPreset !== null &&
+    rawPreset.length > 0 &&
+    rawPreset.length <= MAX_PRESET_PARAM_LENGTH
+  ) {
+    const preset = getEstimatorPreset(rawPreset);
+    if (preset) {
+      domains = preset.domains;
+      mailboxes = preset.mailboxes;
+      mode = preset.mode;
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawDomains = getSingleParam(params, "domains");
+  if (rawDomains !== null && UNSIGNED_INT_RE.test(rawDomains)) {
+    const parsed = Number(rawDomains);
+    if (Number.isSafeInteger(parsed)) {
+      domains = clampDomains(parsed);
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawMailboxes = getSingleParam(params, "mailboxes");
+  if (rawMailboxes !== null && UNSIGNED_INT_RE.test(rawMailboxes)) {
+    const parsed = Number(rawMailboxes);
+    if (Number.isSafeInteger(parsed)) {
+      mailboxes = clampMailboxes(parsed);
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawMode = getSingleParam(params, "mode");
+  if (rawMode === "managed" || rawMode === "byo") {
+    mode = rawMode;
+    hasExplicitParams = true;
+  }
+
+  const rawRate = getSingleParam(params, "rate");
+  if (rawRate !== null && UNSIGNED_RATE_RE.test(rawRate)) {
+    const parsed = Number(rawRate);
+    if (Number.isFinite(parsed)) {
+      perMailboxRate = normalizeZero(clampPerMailboxRateCents(parsed) / 100);
+      hasExplicitParams = true;
+    }
+  }
+
+  return {
+    domains,
+    mailboxes,
+    mode,
+    perMailboxRate,
+    hasExplicitParams,
+  };
+}
+
+function formatRateQueryParam(rateCents: number): string {
+  if (rateCents % 100 === 0) {
+    return String(rateCents / 100);
+  }
+  return String(Number((rateCents / 100).toFixed(2)));
+}
+
+/**
+ * Builds a deterministic, canonical share URL on `https://mail.hustlelaunch.com`
+ * anchored to `#estimator`.
+ *
+ * - Default-preset routes (`/` and `/pricing`) omit default query params cleanly.
+ * - Detail routes (`/compare/<slug>` and `/use-cases/<slug>`) emit self-contained
+ *   `?preset=` or `domains`/`mailboxes` params so shared links round-trip identically
+ *   regardless of which `defaultPresetId` the target page mounts with.
+ * - Unknown or unsafe `basePath` values fail closed to `"/pricing"`.
+ */
+export function buildMailboxEstimatorShareUrl(
+  input: EstimatorInput = {},
+  basePath?: string
+): string {
+  const safePath = normalizeEstimatorSharePath(basePath);
+  const domains = clampDomains(input.domains);
+  const mailboxes = clampMailboxes(input.mailboxes);
+  const rateCents = clampPerMailboxRateCents(input.perMailboxRate);
+  const perMailboxRate = normalizeZero(rateCents / 100);
+  const mode = normalizeHostingMode(input.mode);
+
+  const matchedPresetId = matchEstimatorPreset({ domains, mailboxes, mode });
+  const isDefaultPresetPage = DEFAULT_PRESET_PATHS.has(safePath);
+  const defaultRateCents = Math.round(DEFAULT_PER_MAILBOX_RATE * 100);
+  const params = new URLSearchParams();
+
+  if (matchedPresetId !== null) {
+    const isDefaultStateOnDefaultPage =
+      isDefaultPresetPage &&
+      matchedPresetId === ESTIMATOR_PRESETS[0].id &&
+      rateCents === defaultRateCents;
+
+    if (!isDefaultStateOnDefaultPage) {
+      if (
+        !isDefaultPresetPage ||
+        matchedPresetId !== ESTIMATOR_PRESETS[0].id
+      ) {
+        params.set("preset", matchedPresetId);
+      }
+      if (rateCents !== defaultRateCents) {
+        params.set("rate", formatRateQueryParam(rateCents));
+      }
+    }
+  } else {
+    if (!isDefaultPresetPage || domains !== DEFAULT_ESTIMATOR_STATE.domains) {
+      params.set("domains", String(domains));
+    }
+    if (
+      !isDefaultPresetPage ||
+      mailboxes !== DEFAULT_ESTIMATOR_STATE.mailboxes
+    ) {
+      params.set("mailboxes", String(mailboxes));
+    }
+    if (mode !== DEFAULT_ESTIMATOR_STATE.mode) {
+      params.set("mode", mode);
+    }
+    if (rateCents !== defaultRateCents) {
+      params.set("rate", formatRateQueryParam(rateCents));
+    }
+  }
+
+  const queryString = params.toString();
+  return `${SITE_URL}${safePath}${queryString ? `?${queryString}` : ""}${ESTIMATOR_HASH}`;
+}
+
+function extractValidatedSharePath(shareUrl: string): string {
+  if (
+    typeof shareUrl !== "string" ||
+    shareUrl.length === 0 ||
+    shareUrl.length > MAX_ESTIMATOR_SEARCH_LENGTH ||
+    !STRICT_SHARE_URL_CHARSET_RE.test(shareUrl) ||
+    !shareUrl.startsWith(`${SITE_URL}/`)
+  ) {
+    return "/pricing";
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(shareUrl);
+  } catch {
+    return "/pricing";
+  }
+
+  if (
+    parsed.origin !== SITE_URL ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.port !== "" ||
+    parsed.hash !== ESTIMATOR_HASH
+  ) {
+    return "/pricing";
+  }
+
+  const afterOrigin = shareUrl.slice(SITE_URL.length);
+  const rawPathname = afterOrigin.split(/[?#]/, 1)[0];
+  if (
+    rawPathname !== parsed.pathname ||
+    !ALLOWED_SHARE_PATH_SET.has(rawPathname)
+  ) {
+    return "/pricing";
+  }
+
+  return rawPathname;
+}
+
+function resolveAbsoluteCtaUrl(href: string): string {
+  if (href.startsWith("/")) {
+    return `${SITE_URL}${href}`;
+  }
+  return href;
+}
+
+/**
+ * Generates a truthful, zero-PII Markdown cost breakdown strictly re-derived
+ * from `lib/pricing-tiers.ts` via `calculateMailboxEstimate`.
+ * Never interpolates untrusted `shareUrl` strings directly: validates only the
+ * allowlisted pathname and reconstructs the canonical share URL deterministically.
+ */
+export function formatMailboxEstimatorMarkdown(
+  estimate: MailboxEstimate,
+  shareUrl: string
+): string {
+  const canonical = calculateMailboxEstimate({
+    domains: estimate?.domains,
+    mailboxes: estimate?.mailboxes,
+    perMailboxRate: estimate?.perMailboxRate,
+    mode: estimate?.mode,
+  });
+
+  const validatedPath = extractValidatedSharePath(shareUrl);
+  const safeShareUrl = buildMailboxEstimatorShareUrl(
+    {
+      domains: canonical.domains,
+      mailboxes: canonical.mailboxes,
+      perMailboxRate: canonical.perMailboxRate,
+      mode: canonical.mode,
+    },
+    validatedPath
+  );
+
+  const domainWord = canonical.domains === 1 ? "domain" : "domains";
+  const mailboxWord = canonical.mailboxes === 1 ? "mailbox" : "mailboxes";
+  const hostingLabel =
+    canonical.mode === "byo"
+      ? `${FREE_TIER.name} (BYO Keys)`
+      : "Managed by HustleMail";
+  const rateLabel =
+    canonical.perMailboxRate > 0
+      ? `${formatUsd(canonical.perMailboxRate)}/mailbox/mo`
+      : "$0 (comparison hidden)";
+
+  const proRowCost =
+    canonical.proMonthly !== null
+      ? `${formatUsd(canonical.proMonthly)}/mo`
+      : `Not eligible (includes ${PRO_INCLUDED_MANAGED_DOMAINS} managed domain)`;
+
+  let comparisonLine: string;
+  if (canonical.comparisonState === "no_rate") {
+    comparisonLine =
+      "Per-seat comparison hidden ($0 comparison rate entered).";
+  } else if (
+    canonical.comparisonState === "saves" &&
+    canonical.monthlySavingsVsUserRate !== null &&
+    canonical.annualSavingsVsUserRate !== null &&
+    canonical.userPerSeatMonthly !== null
+  ) {
+    comparisonLine = `Saves ${formatUsd(canonical.monthlySavingsVsUserRate)}/mo (${formatUsd(canonical.annualSavingsVsUserRate)}/yr) vs ${formatUsd(canonical.userPerSeatMonthly)}/mo at your entered ${formatUsd(canonical.perMailboxRate)}/mailbox/mo rate.`;
+  } else if (
+    canonical.comparisonState === "matches" &&
+    canonical.userPerSeatMonthly !== null
+  ) {
+    comparisonLine = `Matches your entered per-seat bill (${formatUsd(canonical.userPerSeatMonthly)}/mo) with unlimited mailboxes, routes, and rules included.`;
+  } else {
+    const overage = Math.abs(canonical.monthlyDeltaVsUserRate ?? 0);
+    comparisonLine = `${formatUsd(overage)}/mo above your entered rate — or choose ${FREE_TIER.name} (BYO Keys) at ${formatUsd(canonical.freeByoMonthly)}/mo to HustleMail + direct provider usage across all ${canonical.domains} ${domainWord}.`;
+  }
+
+  const ctaUrl = resolveAbsoluteCtaUrl(canonical.primaryCta.href);
+
+  const lines: string[] = [
+    "# HustleMail Flat-Rate Mailbox Cost Estimate",
+    "",
+    "## Scenario",
+    `- **Custom domains:** ${canonical.domains} ${domainWord}`,
+    `- **Mailboxes & role aliases:** ${canonical.mailboxes} ${mailboxWord}`,
+    `- **Hosting preference:** ${hostingLabel}`,
+    `- **Your comparison rate:** ${rateLabel}`,
+    "",
+    "## Recommended Plan",
+    `- **Tier:** ${canonical.recommendedTierName} (${formatUsd(canonical.recommendedMonthly)}/mo · ${formatUsd(canonical.recommendedAnnual)}/yr)`,
+    `- **Formula:** ${canonical.pricingFormula}`,
+    `- **Effective cost / mailbox:** ${formatUsdPerMailbox(canonical.effectiveCostPerMailbox)}/mo`,
+    `- **Comparison:** ${comparisonLine}`,
+    "",
+    "## Published HustleMail Tiers",
+    "| Tier | Monthly Estimate | Scope |",
+    "| --- | --- | --- |",
+    `| ${FREE_TIER.name} (BYO Keys) | ${formatUsd(canonical.freeByoMonthly)}/mo + direct provider usage | Unlimited domains, mailboxes, routes & rules |`,
+    `| ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}) | ${proRowCost} | ${PRO_INCLUDED_MANAGED_DOMAINS} managed domain, unlimited mailboxes |`,
+    `| ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) | ${formatUsd(canonical.managedMonthly)}/mo | ${canonical.domains} ${domainWord} × ${MANAGED_TIER.price}/domain/mo, white-glove support |`,
+    "",
+    `> ${OUTBOUND_DELIVERY_NOTE_SHORT}`,
+    "",
+    `- **Reopen this scenario:** [Open estimate in HustleMail](${safeShareUrl})`,
+    `- **Recommended next step:** [${canonical.primaryCta.label}](${ctaUrl})`,
+  ];
+
+  return lines.join("\n");
 }

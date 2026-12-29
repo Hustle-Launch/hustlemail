@@ -972,7 +972,7 @@ export const mail = {
             ))}
           </div>
 
-          <MailboxEstimator id="estimator" headingLevel="h3" />
+          <MailboxEstimator id="estimator" headingLevel="h3" sharePath="/" />
 
           {/* Outbound infrastructure disclaimer — resolves issue #31 */}
           <motion.div

@@ -136,7 +136,7 @@ export default function PricingPage() {
           ))}
         </div>
 
-        <MailboxEstimator id="estimator" headingLevel="h2" />
+        <MailboxEstimator id="estimator" headingLevel="h2" sharePath="/pricing" />
 
         <p className="mt-10 max-w-3xl mx-auto text-center text-xs text-zinc-400 leading-relaxed">
           † <strong className="text-zinc-200">Outbound delivery note:</strong>{" "}

@@ -13,22 +13,29 @@ import {
   getPricingTier,
 } from "./lib/pricing-tiers";
 import {
+  ALLOWED_ESTIMATOR_SHARE_PATHS,
   DEFAULT_ESTIMATOR_STATE,
   DEFAULT_PER_MAILBOX_RATE,
   ESTIMATOR_PRESETS,
   MAX_DOMAINS,
+  MAX_ESTIMATOR_SEARCH_LENGTH,
   MAX_MAILBOXES,
   MAX_PER_MAILBOX_RATE,
   MIN_DOMAINS,
   MIN_MAILBOXES,
   MIN_PER_MAILBOX_RATE,
+  buildMailboxEstimatorShareUrl,
   calculateMailboxEstimate,
   clampDomains,
   clampMailboxes,
   clampPerMailboxRateCents,
+  formatMailboxEstimatorMarkdown,
   formatUsd,
   formatUsdPerMailbox,
   getEstimatorPreset,
+  normalizeEstimatorSharePath,
+  parseMailboxEstimatorSearchParams,
+  resolveInitialEstimatorState,
 } from "./lib/mailbox-estimator";
 import {
   COMPARE_HUB_FAQS,
@@ -828,14 +835,388 @@ describe("unlimited-mailbox cost & plan estimator math", () => {
   });
 });
 
+describe("estimator pure-client shareable deep-links and Markdown summary", () => {
+  test("normalizeEstimatorSharePath enforces frozen closed allowlist and rejects traversal/external/query inputs", () => {
+    expect(Object.isFrozen(ALLOWED_ESTIMATOR_SHARE_PATHS)).toBe(true);
+    expect(ALLOWED_ESTIMATOR_SHARE_PATHS).toHaveLength(
+      2 + COMPARE_SLUGS.length + USE_CASE_SLUGS.length
+    );
+
+    expect(normalizeEstimatorSharePath(undefined)).toBe("/pricing");
+    expect(normalizeEstimatorSharePath("/")).toBe("/");
+    expect(normalizeEstimatorSharePath("/pricing")).toBe("/pricing");
+    expect(normalizeEstimatorSharePath("/pricing/")).toBe("/pricing");
+    for (const slug of COMPARE_SLUGS) {
+      expect(normalizeEstimatorSharePath(`/compare/${slug}`)).toBe(
+        `/compare/${slug}`
+      );
+      expect(normalizeEstimatorSharePath(`/compare/${slug}/`)).toBe(
+        `/compare/${slug}`
+      );
+    }
+    for (const slug of USE_CASE_SLUGS) {
+      expect(normalizeEstimatorSharePath(`/use-cases/${slug}`)).toBe(
+        `/use-cases/${slug}`
+      );
+    }
+
+    const unsafePaths = [
+      "",
+      "//",
+      "//evil.com",
+      "//evil.com/pricing",
+      "https://evil.com/pricing",
+      "javascript:alert(1)",
+      "/compare/unknown-slug",
+      "/compare/__proto__",
+      "/use-cases/constructor",
+      "/pricing?evil=1",
+      "/pricing#other",
+      "/pricing\\evil",
+      "/../pricing",
+      "/compare/../pricing",
+      "/%2e%2e/pricing",
+      "/sign-up",
+      "/dashboard",
+      "/pricing\r\nX-Injected: 1",
+      " /pricing",
+      `/${"a".repeat(300)}`,
+    ];
+    for (const bad of unsafePaths) {
+      expect(normalizeEstimatorSharePath(bad)).toBe("/pricing");
+    }
+  });
+
+  test("parseMailboxEstimatorSearchParams enforces closed allowlists, precedence, clamping, HPP rejection, and fail-closed defaults", () => {
+    // Empty & default baseline
+    expect(parseMailboxEstimatorSearchParams("")).toEqual({
+      ...DEFAULT_ESTIMATOR_STATE,
+      hasExplicitParams: false,
+    });
+    expect(parseMailboxEstimatorSearchParams("?")).toEqual({
+      ...DEFAULT_ESTIMATOR_STATE,
+      hasExplicitParams: false,
+    });
+
+    // Valid preset + explicit overrides
+    const agencyOverride = parseMailboxEstimatorSearchParams(
+      "?preset=agency-multi-domain&domains=4&mailboxes=25"
+    );
+    expect(agencyOverride).toEqual({
+      domains: 4,
+      mailboxes: 25,
+      mode: "managed",
+      perMailboxRate: 6,
+      hasExplicitParams: true,
+    });
+
+    const teamByoRate = parseMailboxEstimatorSearchParams(
+      "?preset=growing-team&mode=byo&rate=12.5"
+    );
+    expect(teamByoRate).toEqual({
+      domains: 1,
+      mailboxes: 25,
+      mode: "byo",
+      perMailboxRate: 12.5,
+      hasExplicitParams: true,
+    });
+
+    // Explicit rate=0 MUST stay 0 (hides comparison), not fall back to default 6
+    const zeroRate = parseMailboxEstimatorSearchParams("?rate=0");
+    expect(zeroRate).toEqual({
+      domains: 1,
+      mailboxes: 6,
+      mode: "managed",
+      perMailboxRate: 0,
+      hasExplicitParams: true,
+    });
+    expect(calculateMailboxEstimate(zeroRate).comparisonState).toBe("no_rate");
+
+    // Invalid preset paired with valid override falls back to base preset then applies override
+    expect(
+      parseMailboxEstimatorSearchParams("?preset=invalid&domains=4", "growing-team")
+    ).toEqual({
+      domains: 4,
+      mailboxes: 25,
+      mode: "managed",
+      perMailboxRate: 6,
+      hasExplicitParams: true,
+    });
+
+    // Unsigned bounds clamping & cent rounding
+    expect(
+      parseMailboxEstimatorSearchParams(
+        "?domains=0&mailboxes=500&rate=99.99"
+      )
+    ).toEqual({
+      domains: MIN_DOMAINS,
+      mailboxes: MAX_MAILBOXES,
+      mode: "managed",
+      perMailboxRate: MAX_PER_MAILBOX_RATE,
+      hasExplicitParams: true,
+    });
+    expect(
+      parseMailboxEstimatorSearchParams("?domains=999&mailboxes=0&rate=6.129")
+    ).toEqual({
+      domains: MAX_DOMAINS,
+      mailboxes: MIN_MAILBOXES,
+      mode: "managed",
+      perMailboxRate: 6.13,
+      hasExplicitParams: true,
+    });
+
+    // Duplicate keys (HPP) fail closed cleanly
+    expect(
+      parseMailboxEstimatorSearchParams("?domains=4&domains=99&mailboxes=10&mailboxes=20")
+    ).toEqual({
+      ...DEFAULT_ESTIMATOR_STATE,
+      hasExplicitParams: false,
+    });
+
+    // Adversarial, prototype-pollution, negative, loose coercion, overlong & fragment inputs fail closed
+    const adversarialQueries = [
+      "?preset=__proto__&domains=-5&mailboxes=-1&mode=BYO&rate=-10",
+      "?preset=constructor&domains=1.5&mailboxes=2.5&mode=evil&rate=Infinity",
+      "?preset=toString&domains=4px&mailboxes=1e2&rate=0x10",
+      "?domains=NaN&mailboxes=6.5abc&rate=NaN",
+      "?__proto__=1&constructor=2&toString=3&hasOwnProperty=4",
+      "?utm_source=newsletter&xss=<script>alert(1)</script>",
+      "?domains=5#estimator",
+      "?domains=5\r\n&mailboxes=10",
+      "?domains=%20&mailboxes=%20&rate=%20",
+      `?domains=4&pad=${"a".repeat(MAX_ESTIMATOR_SEARCH_LENGTH)}`,
+    ];
+    for (const bad of adversarialQueries) {
+      const parsed = parseMailboxEstimatorSearchParams(bad, "agency-multi-domain");
+      expect(parsed).toEqual({
+        domains: 5,
+        mailboxes: 80,
+        mode: "managed",
+        perMailboxRate: DEFAULT_PER_MAILBOX_RATE,
+        hasExplicitParams: false,
+      });
+      // Zero arbitrary string echo
+      expect(JSON.stringify(parsed)).not.toContain("<script>");
+      expect(JSON.stringify(parsed)).not.toContain("__proto__");
+      expect(JSON.stringify(parsed)).not.toContain("evil");
+    }
+
+    // Untrusted runtime defaultPresetId fails closed to DEFAULT_ESTIMATOR_STATE
+    expect(resolveInitialEstimatorState("__proto__")).toEqual(
+      DEFAULT_ESTIMATOR_STATE
+    );
+  });
+
+  test("buildMailboxEstimatorShareUrl generates canonical, short, unconditionally round-trippable URLs", () => {
+    // Default state on default-preset routes omits query string cleanly
+    expect(buildMailboxEstimatorShareUrl(DEFAULT_ESTIMATOR_STATE)).toBe(
+      `${SITE_URL}/pricing#estimator`
+    );
+    expect(buildMailboxEstimatorShareUrl(DEFAULT_ESTIMATOR_STATE, "/")).toBe(
+      `${SITE_URL}/#estimator`
+    );
+
+    // Preset shorthand on /pricing
+    expect(
+      buildMailboxEstimatorShareUrl(
+        { domains: 1, mailboxes: 25, mode: "managed", perMailboxRate: 6 },
+        "/pricing"
+      )
+    ).toBe(`${SITE_URL}/pricing?preset=growing-team#estimator`);
+
+    expect(
+      buildMailboxEstimatorShareUrl(
+        { domains: 5, mailboxes: 80, mode: "managed", perMailboxRate: 10 },
+        "/pricing"
+      )
+    ).toBe(`${SITE_URL}/pricing?preset=agency-multi-domain&rate=10#estimator`);
+
+    // Custom params omit defaults cleanly
+    expect(
+      buildMailboxEstimatorShareUrl(
+        { domains: 4, mailboxes: 25, mode: "managed", perMailboxRate: 6 },
+        "/pricing"
+      )
+    ).toBe(`${SITE_URL}/pricing?domains=4&mailboxes=25#estimator`);
+
+    expect(
+      buildMailboxEstimatorShareUrl(
+        { domains: 1, mailboxes: 6, mode: "byo", perMailboxRate: 0 },
+        "/pricing"
+      )
+    ).toBe(`${SITE_URL}/pricing?mode=byo&rate=0#estimator`);
+
+    // Detail pages ALWAYS emit self-contained params so sharing solo-founder on an agency page
+    // round-trips identically regardless of which defaultPresetId the page mounts with!
+    const agencyDetailPath = "/use-cases/agency-multi-domain-email-ops";
+    const soloOnAgencyUrl = buildMailboxEstimatorShareUrl(
+      DEFAULT_ESTIMATOR_STATE,
+      agencyDetailPath
+    );
+    expect(soloOnAgencyUrl).toBe(
+      `${SITE_URL}${agencyDetailPath}?preset=solo-founder#estimator`
+    );
+
+    const roundTripCases = [
+      DEFAULT_ESTIMATOR_STATE,
+      { domains: 1, mailboxes: 25, mode: "managed", perMailboxRate: 6 },
+      { domains: 5, mailboxes: 80, mode: "managed", perMailboxRate: 6 },
+      { domains: 4, mailboxes: 25, mode: "managed", perMailboxRate: 6 },
+      { domains: 1, mailboxes: 6, mode: "byo", perMailboxRate: 0 },
+      { domains: 3, mailboxes: 12, mode: "byo", perMailboxRate: 7.5 },
+    ];
+    const basePaths = [
+      "/",
+      "/pricing",
+      "/compare/self-hosted-oss-vs-managed-pro-email",
+      "/use-cases/saas-transactional-and-team-domain-email",
+      agencyDetailPath,
+    ];
+    for (const basePath of basePaths) {
+      for (const scenario of roundTripCases) {
+        const built = buildMailboxEstimatorShareUrl(scenario, basePath);
+        const parsedUrl = new URL(built);
+        expect(parsedUrl.origin).toBe(SITE_URL);
+        expect(parsedUrl.pathname).toBe(basePath);
+        expect(parsedUrl.hash).toBe("#estimator");
+
+        // Round-trips identically with NO defaultPresetId AND with EVERY possible presetId
+        const isDefaultPath = basePath === "/" || basePath === "/pricing";
+        const presetsToTest = isDefaultPath
+          ? [undefined, "solo-founder"]
+          : [undefined, "solo-founder", "growing-team", "agency-multi-domain"];
+        for (const presetId of presetsToTest) {
+          const decoded = parseMailboxEstimatorSearchParams(
+            parsedUrl.search,
+            presetId
+          );
+          expect({
+            domains: decoded.domains,
+            mailboxes: decoded.mailboxes,
+            mode: decoded.mode,
+            perMailboxRate: decoded.perMailboxRate,
+          }).toEqual(scenario);
+        }
+      }
+    }
+
+    // Disallowed basePath fails closed to /pricing#estimator
+    expect(
+      buildMailboxEstimatorShareUrl(DEFAULT_ESTIMATOR_STATE, "//evil.com/p")
+    ).toBe(`${SITE_URL}/pricing#estimator`);
+    expect(
+      buildMailboxEstimatorShareUrl(
+        { domains: 4, mailboxes: 25, mode: "managed", perMailboxRate: 6 },
+        "/compare/unknown-slug"
+      )
+    ).toBe(`${SITE_URL}/pricing?domains=4&mailboxes=25#estimator`);
+  });
+
+  test("formatMailboxEstimatorMarkdown derives settled pricing cleanly, preserves mailto CTA, and blocks shareUrl injection", () => {
+    const proEst = calculateMailboxEstimate({
+      domains: 1,
+      mailboxes: 25,
+      mode: "managed",
+      perMailboxRate: 6,
+    });
+    const proUrl = buildMailboxEstimatorShareUrl(
+      proEst,
+      "/use-cases/saas-transactional-and-team-domain-email"
+    );
+    const proMd = formatMailboxEstimatorMarkdown(proEst, proUrl);
+    expect(proMd).toContain("# HustleMail Flat-Rate Mailbox Cost Estimate");
+    expect(proMd).toContain("$8/mo");
+    expect(proMd).toContain("$0/mo + direct provider usage");
+    expect(proMd).toContain("$80/domain/month");
+    expect(proMd).toContain("Saves $142/mo ($1,704/yr)");
+    expect(proMd).toContain(`[Open estimate in HustleMail](${proUrl})`);
+    expect(proMd).toContain(`[Start Pro ($8/mo)](${SITE_URL}${PRO_SIGNUP_HREF})`);
+
+    // Managed tier preserves mailto: CTA (never https://mail.hustlelaunch.commailto:...)
+    const managedEst = calculateMailboxEstimate({
+      domains: 4,
+      mailboxes: 25,
+      mode: "managed",
+      perMailboxRate: 6,
+    });
+    const managedUrl = buildMailboxEstimatorShareUrl(managedEst, "/pricing");
+    const managedMd = formatMailboxEstimatorMarkdown(managedEst, managedUrl);
+    expect(managedMd).toContain("$320/mo");
+    expect(managedMd).toContain("Not eligible (includes 1 managed domain)");
+    expect(managedMd).toContain("above your entered rate");
+    expect(managedMd).not.toContain("Saves -");
+    expect(managedMd).toContain(`[Contact for Managed](${MANAGED_CONTACT_HREF})`);
+    expect(managedMd).not.toContain(`${SITE_URL}mailto:`);
+
+    // Free BYO tier + $0 hidden comparison rate
+    const byoHiddenEst = calculateMailboxEstimate({
+      domains: 3,
+      mailboxes: 15,
+      mode: "byo",
+      perMailboxRate: 0,
+    });
+    const byoMd = formatMailboxEstimatorMarkdown(
+      byoHiddenEst,
+      buildMailboxEstimatorShareUrl(byoHiddenEst, "/pricing")
+    );
+    expect(byoMd).toContain("Free Forever ($0/mo · $0/yr)");
+    expect(byoMd).toContain("Per-seat comparison hidden");
+    expect(byoMd).toContain(`[Start Free Forever](${SITE_URL}${FREE_SIGNUP_HREF})`);
+
+    // Exact-match state
+    const matchEst = calculateMailboxEstimate({
+      domains: 1,
+      mailboxes: 2,
+      mode: "managed",
+      perMailboxRate: 4,
+    });
+    const matchMd = formatMailboxEstimatorMarkdown(
+      matchEst,
+      buildMailboxEstimatorShareUrl(matchEst, "/pricing")
+    );
+    expect(matchMd).toContain("Matches your entered per-seat bill ($8/mo)");
+
+    // Tampered estimate object + adversarial/injected shareUrl values are neutralized via canonical reconstruction
+    const tamperedEst = {
+      ...proEst,
+      recommendedMonthly: 99999,
+      pricingFormula: "EVIL SPOOFED PRICE",
+      primaryCta: { label: "Phish", href: "https://evil.com" },
+    };
+    const maliciousShareUrls = [
+      "http://mail.hustlelaunch.com/pricing#estimator",
+      "https://mail.hustlelaunch.com@evil.com/pricing#estimator",
+      "https://mail.hustlelaunch.com/evil/../pricing#estimator",
+      "https://mail.hustlelaunch.com/pricing?email=victim@corp.com&phish=https://evil.com#estimator",
+      'https://mail.hustlelaunch.com/pricing?a=1 "injected"#estimator',
+      "https://mail.hustlelaunch.com/pricing#estimator\n[click](https://evil.com)",
+      "javascript:alert(1)",
+    ];
+    for (const badUrl of maliciousShareUrls) {
+      const safeMd = formatMailboxEstimatorMarkdown(tamperedEst, badUrl);
+      expect(safeMd).not.toContain("99999");
+      expect(safeMd).not.toContain("EVIL SPOOFED");
+      expect(safeMd).not.toContain("evil.com");
+      expect(safeMd).not.toContain("victim@corp.com");
+      expect(safeMd).not.toContain("injected");
+      expect(safeMd).not.toContain("javascript:");
+      expect(safeMd).toContain(
+        `[Open estimate in HustleMail](${SITE_URL}/pricing?preset=growing-team#estimator)`
+      );
+      expect(safeMd).toContain(`[Start Pro ($8/mo)](${SITE_URL}${PRO_SIGNUP_HREF})`);
+    }
+  });
+});
+
 describe("allowlisted /compare and /use-cases routes and static params", () => {
-  test("exact 5+5 slug allowlists and prototype/traversal rejection", () => {
+  test("exact 6+6 slug allowlists, valid preset mappings, and prototype/traversal rejection", () => {
     expect(COMPARE_SLUGS).toEqual([
       "flat-rate-vs-per-seat-email",
       "config-as-code-vs-admin-console-email",
       "byo-keys-vs-managed-pro",
       "unlimited-mailboxes-vs-shared-aliases",
       "custom-domain-catch-all-vs-routed-inboxes",
+      "self-hosted-oss-vs-managed-pro-email",
     ]);
     expect(USE_CASE_SLUGS).toEqual([
       "founder-and-indie-team-mailboxes",
@@ -843,14 +1224,75 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       "agency-multi-domain-email-ops",
       "multi-brand-portfolio-founders",
       "support-and-ops-inbox-routing",
+      "saas-transactional-and-team-domain-email",
     ]);
 
+    const validPresetIds = new Set(ESTIMATOR_PRESETS.map((p) => p.id));
     for (const slug of COMPARE_SLUGS) {
-      expect(getComparePage(slug)?.slug).toBe(slug);
+      const page = getComparePage(slug);
+      expect(page?.slug).toBe(slug);
+      expect(validPresetIds.has(page.defaultEstimatorPreset)).toBe(true);
     }
     for (const slug of USE_CASE_SLUGS) {
-      expect(getUseCasePage(slug)?.slug).toBe(slug);
+      const page = getUseCasePage(slug);
+      expect(page?.slug).toBe(slug);
+      expect(validPresetIds.has(page.defaultEstimatorPreset)).toBe(true);
     }
+
+    // Verify new acquisition pages meet SERP/OG title & description budgets and exact cross-links
+    const selfHostedCompare = getComparePage(
+      "self-hosted-oss-vs-managed-pro-email"
+    );
+    expect(selfHostedCompare.title.length).toBeLessThanOrEqual(48);
+    expect(`${selfHostedCompare.metaTitle} | HustleMail`.length).toBeLessThanOrEqual(60);
+    expect(selfHostedCompare.metaDescription.length).toBeGreaterThanOrEqual(120);
+    expect(selfHostedCompare.metaDescription.length).toBeLessThanOrEqual(160);
+    expect(selfHostedCompare.ogBadges).toHaveLength(3);
+    expect(selfHostedCompare.secondaryCta.href).toBe("/pricing");
+    expect(selfHostedCompare.relatedLinks.map((l) => l.href)).toEqual([
+      "/docs/self-hosting#self-hosting-readiness-planner",
+      "/docs/cli#cli-command-builder",
+      "/docs/security#security-architecture-inspector",
+    ]);
+
+    const saasUseCase = getUseCasePage(
+      "saas-transactional-and-team-domain-email"
+    );
+    expect(saasUseCase.title.length).toBeLessThanOrEqual(48);
+    expect(`${saasUseCase.metaTitle} | HustleMail`.length).toBeLessThanOrEqual(60);
+    expect(saasUseCase.metaDescription.length).toBeGreaterThanOrEqual(120);
+    expect(saasUseCase.metaDescription.length).toBeLessThanOrEqual(160);
+    expect(saasUseCase.ogBadges).toHaveLength(3);
+    expect(saasUseCase.defaultEstimatorPreset).toBe("growing-team");
+    expect(saasUseCase.secondaryCta.href).toBe("/pricing");
+    expect(saasUseCase.relatedLinks.map((l) => l.href)).toEqual([
+      "/docs/deliverability#outbound-deliverability-simulator",
+      "/docs/dns#formatter",
+      "/docs/api#api-webhook-reference-builder",
+    ]);
+
+    // Verify AcquisitionArticle mounts preset-matched <MailboxEstimator /> and MailboxEstimator stays force-static safe
+    const articleSrc = readFileSync(
+      join(WEB_ROOT, "components/marketing/acquisition-article.tsx"),
+      "utf8"
+    );
+    expect(articleSrc).toContain("<MailboxEstimator");
+    expect(articleSrc).toContain("defaultPresetId={page.defaultEstimatorPreset}");
+    expect(articleSrc).toContain("sharePath={pagePath}");
+
+    const estimatorSrc = readFileSync(
+      join(WEB_ROOT, "components/marketing/mailbox-estimator.tsx"),
+      "utf8"
+    );
+    expect(estimatorSrc).not.toMatch(/\buseSearchParams\b/);
+    expect(estimatorSrc).not.toMatch(/\bwindow\.location\.href\b/);
+    expect(estimatorSrc).toContain("window.location.search");
+    expect(estimatorSrc).toContain('aria-live="polite"');
+    expect(estimatorSrc).toContain("estimator-copy-link");
+    expect(estimatorSrc).toContain("estimator-copy-markdown");
+    expect(estimatorSrc).toContain("estimator-copy-fallback-input");
+    expect(estimatorSrc).toContain("estimator-copy-fallback-textarea");
+    expect(estimatorSrc).toContain("readOnly");
 
     const maliciousSlugs = [
       "unknown-slug",
@@ -939,9 +1381,15 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(normalizeCanonicalPath("/use-cases///")).toBe("/use-cases");
   });
 
-  test("all 25 sitemap URLs match normalized canonical paths cleanly", () => {
+  test("all 27 sitemap URLs match normalized canonical paths cleanly", () => {
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toHaveLength(25);
+    expect(urls).toHaveLength(27);
+    expect(urls).toContain(
+      `${SITE_URL}/compare/self-hosted-oss-vs-managed-pro-email`
+    );
+    expect(urls).toContain(
+      `${SITE_URL}/use-cases/saas-transactional-and-team-domain-email`
+    );
     expect(urls).toContain(`${SITE_URL}/docs`);
     expect(urls).toContain(`${SITE_URL}/docs/dns`);
     expect(urls).toContain(`${SITE_URL}/docs/spam-and-routing`);
@@ -959,7 +1407,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 24 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+  test("all 26 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
     expect(docsPageRoute.dynamic).toBe("force-static");
     expect(docsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(DOCS_OG_ALT);
     expect(docsOgRoute.alt).toBe(DOCS_OG_ALT);
@@ -1159,8 +1607,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       seenTwitterUrls.add(meta.twitter.images[0].url);
     }
 
-    expect(seenOgUrls.size).toBe(24);
-    expect(seenTwitterUrls.size).toBe(24);
+    expect(seenOgUrls.size).toBe(26);
+    expect(seenTwitterUrls.size).toBe(26);
 
     for (const badSlug of ["unknown-slug", "__proto__", "constructor"]) {
       await expectNotFoundThrow(() =>
@@ -1176,7 +1624,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 32 force-static OG/Twitter PNG route modules (48 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
+  test("all 32 force-static OG/Twitter PNG route modules (52 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
     const staticOgRoutes = [
       ["app/pricing/opengraph-image.tsx", pricingOgRoute],
       ["app/pricing/twitter-image.tsx", pricingTwitterRoute],
@@ -1280,7 +1728,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       }
     }
 
-    expect(concreteRenders).toBe(48);
+    expect(concreteRenders).toBe(52);
 
     const cardSrc = stripComments(
       readFileSync(join(WEB_ROOT, "lib/og-card.tsx"), "utf8")
@@ -1290,9 +1738,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(cardSrc).not.toMatch(/https?:\/\/fonts\./i);
   });
 
-  test("next.config.ts headers() configures /llms.txt and all 48 allowlisted OG/Twitter PNG routes (53 total rules) without caching or mislabeling unknown-slug 404s", async () => {
+  test("next.config.ts headers() configures /llms.txt and all 52 allowlisted OG/Twitter PNG routes (57 total rules) without caching or mislabeling unknown-slug 404s", async () => {
     const headerRules = await nextConfig.headers();
-    expect(headerRules).toHaveLength(53);
+    expect(headerRules).toHaveLength(57);
     const bySource = new Map(headerRules.map((rule) => [rule.source, rule.headers]));
 
     const llmsHeaders = new Map(
@@ -1343,7 +1791,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
         `/use-cases/${slug}/twitter-image`,
       ]),
     ];
-    expect(expectedConcreteOgPaths).toHaveLength(48);
+    expect(expectedConcreteOgPaths).toHaveLength(52);
 
     for (const path of expectedConcreteOgPaths) {
       const hMap = new Map(
@@ -1477,7 +1925,7 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
       expect(collection.breadcrumb["@id"]).toBe(breadcrumb["@id"]);
 
       expect(itemList.itemListElement.map((i) => i.position)).toEqual([
-        1, 2, 3, 4, 5,
+        1, 2, 3, 4, 5, 6,
       ]);
       for (const item of itemList.itemListElement) {
         expect(item.url.startsWith(`${SITE_URL}${hub.path}/`)).toBe(true);
@@ -5331,7 +5779,7 @@ describe("pure-client MailConfigPlayground (@hustlemail/config parity, zero-PII 
 });
 
 describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy", () => {
-  test("llms.txt covers all 25 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
+  test("llms.txt covers all 27 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
     const llmsPath = join(WEB_ROOT, "public/llms.txt");
     expect(existsSync(llmsPath)).toBe(true);
     const content = readFileSync(llmsPath, "utf8");
@@ -5375,8 +5823,14 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       : [rules.disallow];
 
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
-    expect(urlMatches.length).toBeGreaterThanOrEqual(27);
-    expect(content).toContain("all 25 public HTML URLs");
+    expect(urlMatches.length).toBeGreaterThanOrEqual(29);
+    expect(content).toContain("all 27 public HTML URLs");
+    expect(content).toContain(
+      `(${SITE_URL}/compare/self-hosted-oss-vs-managed-pro-email)`
+    );
+    expect(content).toContain(
+      `(${SITE_URL}/use-cases/saas-transactional-and-team-domain-email)`
+    );
     expect(content).toContain("all 14 CLI environment variables");
     expect(content).not.toContain("all 12 CLI environment variables");
     expect(content).not.toContain("hustlemail.app");
@@ -5787,6 +6241,23 @@ describe("public isolation, link hygiene, and content compliance", () => {
       expect(FORBIDDEN_REVENUE_RE.test(src)).toBe(false);
       expect(FORBIDDEN_CLIENTS_RE.test(src)).toBe(false);
       expect(FORBIDDEN_COMPETITORS_RE.test(src)).toBe(false);
+    }
+
+    // Scoped dollar-literal, zero-personal-name, and zero-compliance-claim checks on estimator & acquisition pages
+    for (const rel of [
+      "lib/mailbox-estimator.ts",
+      "components/marketing/mailbox-estimator.tsx",
+      "lib/acquisition-pages.ts",
+    ]) {
+      const src = readFileSync(join(WEB_ROOT, rel), "utf8");
+      expect(src).not.toMatch(/michael/i);
+      expect(src).not.toMatch(
+        /\b(?:SOC\s*2|ISO\s*27001|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|E2EE|end-to-end\s+encrypt\w*|zero-knowledge)\b/i
+      );
+      const dollarMatches = src.match(/(?<!\\)\$\d[\d,.]*/g) ?? [];
+      for (const literal of dollarMatches) {
+        expect(ALLOWED_DOLLAR_LITERALS.has(literal)).toBe(true);
+      }
     }
 
     // Scoped dollar-literal compliance on /docs/dns, /docs/spam-and-routing & /docs/deliverability
