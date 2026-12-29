@@ -25,11 +25,12 @@ import {
   PRO_SIGNUP_HREF,
 } from "@/lib/pricing-tiers";
 
-export * from "./self-hosting-engine";
+import {
+  SELF_HOSTING_CANONICAL_PATH,
+  SELF_HOSTING_PLANNER_ANCHOR_ID,
+} from "./self-hosting-engine";
 
-export const SELF_HOSTING_CANONICAL_PATH = "/docs/self-hosting" as const;
-export const SELF_HOSTING_PLANNER_ANCHOR_ID =
-  "self-hosting-readiness-planner" as const;
+export * from "./self-hosting-engine";
 
 export {
   FREE_SIGNUP_HREF,
@@ -497,6 +498,6 @@ export const SELF_HOSTING_FAQS: readonly FaqEntry[] = Object.freeze([
     question:
       "Does the Self-Hosting Readiness & TCO Planner send my checklist, domains, or secrets over the network?",
     answer:
-      "No. The planner runs 100% client-side in your browser with zero network calls, zero cookies or browser storage, and zero editable free-text inputs. Exported Markdown checklists contain only verified environment variable names with unquoted placeholder tokens, and all self-hosting cost figures are clearly labeled illustrative operator estimates based strictly on your bounded inputs.",
+      "No. The planner runs 100% client-side in your browser with zero network calls, zero cookies or browser storage, and zero editable free-text inputs. Optional shareable scenario links encode only bounded preset, numeric slider, and allowlisted checklist IDs (zero PII, zero custom domains, and zero secrets). Exported Markdown checklists contain only verified environment variable names with unquoted placeholder tokens, and all self-hosting cost figures are clearly labeled illustrative operator estimates based strictly on your bounded inputs.",
   }),
 ]);

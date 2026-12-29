@@ -5,6 +5,7 @@
  */
 
 import { ArrowRight, ChevronRight } from "lucide-react";
+import { EstimatorScenarioStrip } from "@/components/marketing/estimator-scenario-strip";
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
 import { JsonLd } from "@/components/seo/json-ld";
 import {
@@ -106,6 +107,8 @@ export default function UseCasesHubPage() {
             </a>
           </div>
         </header>
+
+        <EstimatorScenarioStrip headingId="use-cases-scenarios-heading" />
 
         <section aria-labelledby="use-case-guides-heading" className="space-y-5">
           <h2

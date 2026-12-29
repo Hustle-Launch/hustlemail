@@ -5,6 +5,7 @@
  */
 
 import { ArrowRight, ChevronRight } from "lucide-react";
+import { EstimatorScenarioStrip } from "@/components/marketing/estimator-scenario-strip";
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
 import { JsonLd } from "@/components/seo/json-ld";
 import {
@@ -106,6 +107,8 @@ export default function CompareHubPage() {
             </a>
           </div>
         </header>
+
+        <EstimatorScenarioStrip headingId="compare-scenarios-heading" />
 
         <section aria-labelledby="compare-guides-heading" className="space-y-5">
           <h2

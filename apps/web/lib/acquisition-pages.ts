@@ -87,7 +87,7 @@ export const COMPARE_HUB_META = {
   title: "Compare HustleMail Architectures & Pricing Models",
   metaTitle: "Compare HustleMail",
   description:
-    "Compare flat-rate vs per-seat email, mail.config.ts vs admin consoles, BYO keys vs Pro, unlimited mailboxes vs aliases, catch-all routing, and self-hosted OSS.",
+    "Compare flat-rate vs per-seat email, Gmail Send-As aliases, mail.config.ts vs admin consoles, BYO keys vs Pro, shared aliases, catch-all, and self-hosted OSS.",
   eyebrow: "Architecture & Pricing Comparisons",
   summary:
     "Objective architectural breakdowns grounded in HustleMail's open-source codebase and published pricing: Free Forever ($0 BYO keys), Pro ($8/month for 1 managed domain with unlimited mailboxes), Managed ($80/domain/month), and MIT Self-Hosted OSS.",
@@ -116,10 +116,10 @@ export const USE_CASES_HUB_META = {
   title: "HustleMail Use Cases for Founders, Developers & Agencies",
   metaTitle: "Use Cases",
   description:
-    "See how founders, developers, SaaS product teams, multi-brand portfolios, support desks, and agencies run unlimited custom-domain email with mail.config.ts.",
+    "See how founders, consultants, fractional executives, developers, SaaS teams, multi-brand portfolios, support desks, and agencies run unlimited domain email.",
   eyebrow: "Buyer-Intent Guides",
   summary:
-    "Practical deployment patterns built on verified HustleMail capabilities—from Day 1 founder role inboxes and unified SaaS transactional/team domains to support/ops routing, multi-brand portfolios, and white-glove agency operations.",
+    "Practical deployment patterns built on verified HustleMail capabilities—from Day 1 founder role inboxes and multi-client advisory practices to unified SaaS domains, support/ops routing, multi-brand portfolios, and white-glove agency operations.",
 } as const;
 
 export const USE_CASES_HUB_FAQS: readonly FaqEntry[] = Object.freeze([
@@ -903,6 +903,156 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "custom-domain-email-vs-gmail-aliases",
+    defaultEstimatorPreset: "solo-founder",
+    eyebrow: "Custom Domain vs Gmail Aliases",
+    title: "Custom-Domain Email vs Gmail Send-As Aliases",
+    metaTitle: "Custom-Domain Email vs Gmail Aliases",
+    metaDescription:
+      "Compare dedicated custom-domain mailboxes on HustleMail ($0 BYO or $8/mo Pro) vs Gmail Send-As aliases on SPF/DKIM alignment, replies, and flat-rate cost.",
+    summary:
+      "Personal Gmail \"Send mail as\" aliases and domain-forwarding chains look free at first, but leak underlying addresses, break SPF/DMARC alignment on hops, and collide personal and customer threads. HustleMail gives your domain dedicated real-time mailboxes, Resend-verified custom-domain outbound, and flat-rate pricing.",
+    cardTag: "Domain vs Gmail",
+    ogSubtitle:
+      "Dedicated custom-domain mailboxes with verified SPF/DKIM/DMARC & flat $0 BYO / $8/mo Pro vs Gmail Send-As hacks.",
+    ogBadges: ["Verified SPF & DKIM", "No Reply-From Leaks", "$0 BYO · $8/mo Pro"],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "Dedicated HustleMail custom-domain mailboxes vs Gmail Send-As forwarding hacks",
+    leftColumnTitle: "HustleMail Dedicated Custom-Domain Mailboxes",
+    rightColumnTitle: "Personal Gmail Send-As & Forwarding Hacks",
+    comparisonRows: [
+      {
+        dimension: "Reply-from identity & sender headers",
+        leftLabel:
+          "Compose and reply directly from verified custom-domain mailboxes (founder@, support@, billing@) via Resend once MX/SPF/DKIM pass, with clear fallback transparency (noreply@mail.hustlelaunch.com + Reply-To) before verification completes.",
+        rightLabel:
+          "Forgotten From-dropdown switches leak your personal mailbox address, and third-party SMTP relays or Gmail-handled Send-As frequently display \"via\" / \"on behalf of\" headers to recipients.",
+      },
+      {
+        dimension: "SPF, DKIM & DMARC alignment",
+        leftLabel:
+          "First-party MX, merged root SPF, RFC 1035 255-char split RSA-2048 DKIM TXT records, and progressive DMARC stay aligned on both Resend Inbound webhooks (POST /webhooks/resend) and Resend custom-domain outbound.",
+        rightLabel:
+          "External forwarding hops invalidate original sender SPF checks and frequently trigger DMARC quarantine or reject policies when upstream senders enforce strict p=reject rules.",
+      },
+      {
+        dimension: "Shared role inboxes, labels & automation",
+        leftLabel:
+          "Declare unlimited personal, shared, and alias boxes in mail.config.ts with real-time Convex Web Mail, debounced draft recovery (excluding BCC), up to 50 Pro WCAG-AA custom labels, and up to 25 Pro inbox automation rules per mailbox.",
+        rightLabel:
+          "All forwarded founder@, support@, and billing@ traffic piles into one personal inbox, forcing fragile client filters and breaking cleanly when a second teammate needs access.",
+      },
+      {
+        dimension: "Flat-rate cost as addresses & teammates grow",
+        leftLabel:
+          "Free Forever ($0/mo BYO keys, unlimited domains and mailboxes), Pro ($8/month flat for 1 managed domain with unlimited mailboxes), or Managed ($80/domain/month) for white-glove multi-domain ops.",
+        rightLabel:
+          "Forwarding workarounds break down as soon as you need real team mailboxes, forcing a sudden migration to per-seat suites that bill every role address and teammate separately.",
+      },
+    ],
+    capabilitiesHeading:
+      "What upgrading from Gmail Send-As to HustleMail unlocks",
+    capabilities: [
+      {
+        title: "Fail-closed DNS & Resend sender verification",
+        detail:
+          "HustleMail verifies MX, SPF, and DKIM alongside Resend custom-domain status before promoting Compose to native @yourdomain sending—preventing unaligned sends and silent bounces.",
+      },
+      {
+        title: "Verified inbound webhooks & real-time Web Mail",
+        detail:
+          "Shipped inbound email arrives via Svix-verified Resend Inbound webhooks to Convex (POST /webhooks/resend) and streams live into dedicated per-mailbox Web Mail views with keyboard triage.",
+      },
+      {
+        title: "Configurable OpenRouter spam AI & Pro rules",
+        detail:
+          "Filter catch-all and role-box noise with allowlists, blocklists, and OpenRouter AI thresholds in mail.config.ts, then organize threads with Pro custom WCAG-AA labels (50/box) and Pro inbox rules (25/box).",
+      },
+      {
+        title: "Domain-scoped suppressions & HMAC-signed retries",
+        detail:
+          "Hard bounces and complaints update domain-scoped suppression lists automatically, while failed sends support 23-hour idempotent retries authorized by server-minted 5-minute HMAC tokens.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Replacing Gmail Send-As Hacks",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) giving founder@, support@, and billing@ real dedicated mailboxes.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "support", type: "shared" },
+    { name: "billing", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    support: ["support", "founder"],
+    billing: ["billing"],
+    "*": ["founder"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pro ($8/month for 1 managed domain) includes unlimited mailboxes, Pro custom labels, and Pro inbox rules, and routes outbound via Resend's shared IP pool (no inbox-placement guarantee). Real-time Web Mail is live today; desktop IMAP proxy and Managed ($80/domain/month) dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "Why do Gmail \"Send mail as\" aliases and forwarding rules break email deliverability?",
+        answer:
+          "Forwarding hops change the connecting IP so SPF fails for many senders, while personal Gmail Send-As configurations often lack clean custom-domain DKIM/DMARC alignment or expose \"via\" / \"on behalf of\" headers and personal addresses when replying.",
+      },
+      {
+        question:
+          "How does HustleMail keep custom-domain replies aligned without per-seat fees?",
+        answer:
+          "HustleMail verifies your domain's MX, SPF, and 255-char split RSA-2048 DKIM records alongside Resend custom-domain sync, unlocking native custom-domain sending across unlimited mailboxes for $0/mo on Free Forever (BYO keys) or $8/month flat on Pro (1 managed domain).",
+      },
+      {
+        question:
+          "Do I get separate inboxes for founder@, support@, and billing@ instead of one crowded inbox?",
+        answer:
+          "Yes. Define personal and shared mailboxes in mail.config.ts and triage each box in real-time Convex Web Mail, with up to 50 custom WCAG-AA labels and up to 25 automated inbox rules per mailbox on Pro ($8/month).",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Publish merged SPF, RFC 1035 255-char split DKIM, and DMARC records cleanly across major DNS providers.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "Outbound Deliverability & Resend Sync Playbook",
+        description:
+          "Trace fail-closed DNS gates, fallback-to-custom sender promotion, bounce suppressions, and HMAC retries.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Test OpenRouter spam thresholds, explicit routes, catch-all fallback, and Pro inbox automation live.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -1666,6 +1816,159 @@ export default defineMailConfig({
         description:
           "Inspect all 10 Next.js Web API routes and 3 Convex HTTP webhook actions with copyable cURL specs.",
         href: "/docs/api#api-webhook-reference-builder",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "consultants-and-fractional-executives",
+    defaultEstimatorPreset: "agency-multi-domain",
+    eyebrow: "Use Case · Consultants & Fractional CxOs",
+    title: "Email for Consultants & Fractional Executives",
+    metaTitle: "Consultants & Fractional Executives Email",
+    metaDescription:
+      "Run founder@, advisory@, and billing@ across client and practice domains without per-seat fees—$0 BYO unlimited domains, $8/mo Pro, or $80/domain Managed.",
+    summary:
+      "Independent consultants, boutique studios, and fractional CxOs juggle their own practice domain alongside client ventures and advisory brands—paying per-seat across every domain quickly turns role addresses into deadweight overhead. HustleMail separates each identity in Git-tracked mail.config.ts with flat-rate tiers matched to each domain.",
+    cardTag: "Consultants & CxOs",
+    ogSubtitle:
+      "Run founder@, advisory@, and billing@ across practice and client domains without per-seat fees.",
+    ogBadges: ["Multi-Domain Identities", "$0 BYO · $8/mo Pro", "$80/domain Managed"],
+    primaryCta: { label: "Start Free Forever", href: FREE_SIGNUP_HREF },
+    secondaryCta: {
+      label: "Estimate Multi-Domain Cost",
+      href: "/pricing#estimator",
+    },
+    comparisonHeading:
+      "Right-sizing single-practice and multi-client advisory domains on HustleMail",
+    leftColumnTitle: "Flagship Practice Domain (Pro $8/mo)",
+    rightColumnTitle: "Multi-Client & Advisory Domains (Free BYO $0 / Managed $80)",
+    comparisonRows: [
+      {
+        dimension: "Role & executive identities",
+        leftLabel:
+          "Run founder@, advisory@, billing@, scheduling@, and assistant boxes on 1 managed practice domain for $8/month flat with unlimited mailboxes, routes, and rules.",
+        rightLabel:
+          "Spin up dedicated custom-domain identities per venture or client engagement without per-seat fees—unlimited domains at $0/mo on Free Forever (BYO keys) or $80/domain/month on Managed.",
+      },
+      {
+        dimension: "Tier boundary & predictable spend",
+        leftLabel:
+          "Pro ($8/month) covers 1 managed domain with managed Convex, Web Mail, spam AI, Resend outbound (shared IP pool), Pro custom labels (50/box), Pro inbox rules (25/box), and email support.",
+        rightLabel:
+          "Free Forever ($0/mo BYO keys) supports unlimited domains using your own Resend, OpenRouter, Convex, and Uploadthing accounts; Managed ($80/domain/month) adds white-glove DNS/migration, mail.config.ts review, 1TB bandwidth/mo, and priority Slack.",
+      },
+      {
+        dimension: "Fast domain setup & CLI discipline",
+        leftLabel:
+          "Store your practice's mail.config.ts in Git, validate schemas via bun run config:validate, and verify MX/SPF/DKIM plus self-only test emails before emailing clients.",
+        rightLabel:
+          "Repeat deterministic onboarding across client domains using @hustlemail/cli (setup, deploy, status, dns, test) with scoped CLOUDFLARE_API_TOKEN auth and RFC 1035 255-char split DKIM formatting.",
+      },
+      {
+        dimension: "Client handoff & drafting safety",
+        leftLabel:
+          "Real-time Convex Web Mail with debounced draft auto-save (sanitized offline backup strictly excluding BCC) and clear Compose custom-domain vs fallback sender indicators.",
+        rightLabel:
+          "Keep every client engagement isolated in its own mail.config.ts repository and MIT-licensed workflow so transitioning a domain to an internal team is clean and audit-ready.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified HustleMail capabilities built for multi-brand advisors",
+    capabilities: [
+      {
+        title: "Zero seat tax on advisory@, billing@ & executive aliases",
+        detail:
+          "Create personal, shared, and forwarding alias boxes freely so proposals, invoicing, board updates, and executive assistants stay cleanly separated without multiplying monthly seat counts.",
+      },
+      {
+        title: "Flexible tier fit across practice and client domains",
+        detail:
+          "Put your primary consulting brand on Pro ($8/month for 1 managed domain), run additional advisory/project domains at $0 platform fee on Free Forever (BYO keys), or escalate high-touch client domains to Managed ($80/domain/month).",
+      },
+      {
+        title: "Repeatable CLI & DNS pre-flight checks",
+        detail:
+          "Use @hustlemail/cli (fail-closed zero-exec parseMailConfig() validation, canonical SPF/DMARC defaults, masked prompts, and 0600 local .env permissions) alongside the interactive DNS Pre-Flight Checklist.",
+      },
+      {
+        title: "Reliable client communication safeguards",
+        detail:
+          "Fail-closed MX/SPF/DKIM checks, Resend domain sync, recipient suppression lists, 23-hour idempotent HMAC retries, and BCC-free offline draft recovery protect sensitive executive threads.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Advisory & Fractional CxO Practice",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) separating founder, advisory, and billing workflows cleanly.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "advisory", type: "shared" },
+    { name: "billing", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    advisory: ["advisory", "founder"],
+    billing: ["billing"],
+    "*": ["founder"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pro ($8/month) includes 1 managed domain with unlimited mailboxes and routes outbound via Resend's shared IP pool (no inbox-placement guarantee). Multi-domain advisors use Free Forever ($0/mo BYO keys for unlimited domains) or Managed ($80/domain/month). Web Mail is live today; desktop IMAP proxy and dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "Can a consultant run multiple custom domains on the $8/month Pro plan?",
+        answer:
+          "No—Pro ($8/month) covers 1 managed domain with unlimited mailboxes, routes, and rules. For multiple domains, use Free Forever ($0/mo BYO keys with unlimited domains), upgrade specific managed domains to Managed ($80/domain/month), or self-host MIT OSS.",
+      },
+      {
+        question:
+          "How do fractional executives separate founder@, advisory@, and billing@ without paying per seat?",
+        answer:
+          "Every HustleMail tier includes unlimited personal, shared, and alias boxes in mail.config.ts. You can give founder@, advisory@, and billing@ dedicated real-time Web Mail boxes at $0/mo (Free BYO) or $8/month flat (Pro for 1 managed domain).",
+      },
+      {
+        question:
+          "How quickly can an independent studio spin up and verify a new client brand domain?",
+        answer:
+          "Initialize and validate mail.config.ts with bun run config:validate and @hustlemail/cli (setup, deploy, dns, test), verify MX/SPF/DKIM with the RFC 1035 255-char DKIM formatter, and confirm custom-domain sending with a self-only test email.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "CLI & mail.config.ts Reference Playbook",
+        description:
+          "Explore all 8 @hustlemail/cli commands, scoped Cloudflare token setup, and zero-exec parseMailConfig() validation.",
+        href: "/docs/cli#cli-command-builder",
+      },
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Zero-downtime MX/SPF/DKIM/DMARC cutover checklists and pure-client 255-char split DKIM formatting.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "DNS Readiness Pre-Flight Checklist",
+        description:
+          "Verify Pro, Free BYO, or Self-Hosted DNS steps on an illustrative example.com setup before switching records.",
+        href: "/demo#dns-checklist",
       },
     ],
   },

@@ -8,15 +8,18 @@
  *   `../../convex/*`, `@/lib/domains`, `@/lib/api/*`, `@/lib/billing*`,
  *   `@/lib/pro-gate`, `@/lib/sent-receipt`, `@/lib/resend-transition`,
  *   `@/lib/analytics`, `@/lib/convex-api`, `next/link`, or `next/navigation` imports.
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads,
+ * - ZERO network calls, ZERO browser storage, ZERO history/navigation mutations,
  *   ZERO editable free-text inputs (strictly `<input type="range">` controls,
- *   `button[role="checkbox"]` toggles, and `<textarea readOnly>` clipboard fallback).
+ *   `button[role="checkbox"]` toggles, and read-only clipboard fallback fields).
+ * - Reads `window.location.search` strictly post-hydration inside `useEffect`
+ *   via `parseSelfHostingPlannerSearchParams` (preserving `force-static` & `0.0000` CLS).
  * - Closed-allowlist zero-PII telemetry (`data-analytics-event`, `data-analytics-surface`,
  *   and SSR-safe `CustomEvent("hustlemail:analytics")`).
  * - Guaranteed `0.0000` CLS across all preset switches, checklist toggles, slider updates,
- *   and clipboard-denied `<textarea readOnly>` fallback swaps (persistent `h-[22rem]` frame,
- *   reserved caption height, `block h-full w-full resize-none` textarea, auto-reset timer
- *   only on `"copied"`, Escape returns focus to Copy button).
+ *   and clipboard-denied fallback swaps (persistent `relative h-[22rem]` frame,
+ *   fixed button widths on `md+`, reserved caption height, `block h-full w-full resize-none`
+ *   textarea, overlaid read-only scenario link fallback with WCAG 2.4.11 `onBlur`
+ *   auto-dismiss, auto-reset timer only on `"copied"`, Escape returns focus to Copy button).
  * @module components/marketing/self-hosting-readiness-planner
  */
 
@@ -28,7 +31,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent,
 } from "react";
 import {
   ArrowRight,
@@ -36,10 +41,12 @@ import {
   Check,
   Copy,
   FileText,
+  Link2,
   Minus,
   Plus,
   RotateCcw,
   Server,
+  X,
 } from "lucide-react";
 import {
   DEFAULT_SELF_HOSTING_STATE,
@@ -62,12 +69,14 @@ import {
   SELF_HOSTING_PLANNER_ANCHOR_ID,
   SELF_HOSTING_PRESETS,
   TOTAL_CHECKLIST_ITEMS,
+  buildSelfHostingPlannerShareUrl,
   buildSelfHostingTelemetryAttributes,
   emitSelfHostingTelemetryEvent,
   evaluateSelfHostingPlan,
   formatSelfHostingChecklistMarkdown,
   formatSelfHostingUsd,
   formatSelfHostingUsdPerMailbox,
+  parseSelfHostingPlannerSearchParams,
   type SelfHostingChecklistItemId,
   type SelfHostingPlannerState,
   type SelfHostingPreset,
@@ -272,17 +281,48 @@ export function SelfHostingReadinessPlanner({
     readonly SelfHostingChecklistItemId[]
   >(() => DEFAULT_SELF_HOSTING_STATE.completedChecklistIds);
   const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
+  const [linkCopyStatus, setLinkCopyStatus] = useState<CopyStatus>("idle");
   const [announcement, setAnnouncement] = useState<string>("");
 
   const copyTimerRef = useRef<number | null>(null);
+  const linkCopyTimerRef = useRef<number | null>(null);
   const sliderAnnounceTimerRef = useRef<number | null>(null);
   const sliderTelemetryTimerRef = useRef<number | null>(null);
   const hasMountedRef = useRef(false);
+  const skipNextSliderAnnouncementRef = useRef(false);
   const completedChecklistIdsRef = useRef<readonly SelfHostingChecklistItemId[]>(
     DEFAULT_SELF_HOSTING_STATE.completedChecklistIds
   );
   const copyButtonRef = useRef<HTMLButtonElement | null>(null);
+  const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
   const fallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const linkFallbackInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parseSelfHostingPlannerSearchParams(window.location.search);
+    if (!parsed.hasExplicitParams) return;
+
+    const sliderChanged =
+      parsed.domains !== DEFAULT_SELF_HOSTING_STATE.domains ||
+      parsed.mailboxes !== DEFAULT_SELF_HOSTING_STATE.mailboxes ||
+      parsed.monthlyInfraUsd !== DEFAULT_SELF_HOSTING_STATE.monthlyInfraUsd ||
+      parsed.monthlyOpsHours !== DEFAULT_SELF_HOSTING_STATE.monthlyOpsHours ||
+      parsed.hourlyOpsRateUsd !== DEFAULT_SELF_HOSTING_STATE.hourlyOpsRateUsd;
+
+    if (sliderChanged) {
+      skipNextSliderAnnouncementRef.current = true;
+    }
+
+    setDomains(parsed.domains);
+    setMailboxes(parsed.mailboxes);
+    setMonthlyInfraUsd(parsed.monthlyInfraUsd);
+    setMonthlyOpsHours(parsed.monthlyOpsHours);
+    setHourlyOpsRateUsd(parsed.hourlyOpsRateUsd);
+    completedChecklistIdsRef.current = parsed.completedChecklistIds;
+    setCompletedChecklistIds(parsed.completedChecklistIds);
+  }, []);
 
   const evaluation = useMemo(
     () =>
@@ -304,9 +344,14 @@ export function SelfHostingReadinessPlanner({
     ]
   );
 
-  const markdown = useMemo(
-    () => formatSelfHostingChecklistMarkdown(evaluation.state),
+  const shareUrl = useMemo(
+    () => buildSelfHostingPlannerShareUrl(evaluation.state),
     [evaluation.state]
+  );
+
+  const markdown = useMemo(
+    () => formatSelfHostingChecklistMarkdown(evaluation.state, shareUrl),
+    [evaluation.state, shareUrl]
   );
 
   const checkedSet = useMemo(
@@ -324,6 +369,9 @@ export function SelfHostingReadinessPlanner({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (linkCopyTimerRef.current !== null) {
+        window.clearTimeout(linkCopyTimerRef.current);
+      }
       if (sliderAnnounceTimerRef.current !== null) {
         window.clearTimeout(sliderAnnounceTimerRef.current);
       }
@@ -333,7 +381,7 @@ export function SelfHostingReadinessPlanner({
     };
   }, []);
 
-  // Post-mount focus & select when entering clipboard-denied fallback (preventScroll avoids viewport jump)
+  // Post-mount focus & select when entering Markdown clipboard-denied fallback (preventScroll avoids viewport jump)
   useEffect(() => {
     if (copyStatus === "fallback" && fallbackTextareaRef.current) {
       fallbackTextareaRef.current.focus({ preventScroll: true });
@@ -341,10 +389,22 @@ export function SelfHostingReadinessPlanner({
     }
   }, [copyStatus]);
 
-  // Debounced polite screen-reader announcement for slider adjustments (skip initial mount)
+  // Post-mount focus & select when entering Scenario Link clipboard-denied fallback
+  useEffect(() => {
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+    }
+  }, [linkCopyStatus]);
+
+  // Debounced polite screen-reader announcement for slider adjustments (skip initial mount & URL hydration)
   useEffect(() => {
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
+      return;
+    }
+    if (skipNextSliderAnnouncementRef.current) {
+      skipNextSliderAnnouncementRef.current = false;
       return;
     }
     if (sliderAnnounceTimerRef.current !== null) {
@@ -378,10 +438,21 @@ export function SelfHostingReadinessPlanner({
     }
   };
 
+  const clearLinkCopiedTimer = () => {
+    if (linkCopyTimerRef.current !== null) {
+      window.clearTimeout(linkCopyTimerRef.current);
+      linkCopyTimerRef.current = null;
+    }
+  };
+
   const resetCopiedIndicatorOnly = () => {
     if (copyStatus === "copied") {
       clearCopiedTimer();
       setCopyStatus("idle");
+    }
+    if (linkCopyStatus === "copied") {
+      clearLinkCopiedTimer();
+      setLinkCopyStatus("idle");
     }
   };
 
@@ -447,7 +518,9 @@ export function SelfHostingReadinessPlanner({
   const handleReset = () => {
     if (isDefault) return;
     clearCopiedTimer();
+    clearLinkCopiedTimer();
     setCopyStatus("idle");
+    setLinkCopyStatus("idle");
     setDomains(DEFAULT_SELF_HOSTING_STATE.domains);
     setMailboxes(DEFAULT_SELF_HOSTING_STATE.mailboxes);
     setMonthlyInfraUsd(DEFAULT_SELF_HOSTING_STATE.monthlyInfraUsd);
@@ -467,6 +540,8 @@ export function SelfHostingReadinessPlanner({
 
   const handleCopyMarkdown = async () => {
     clearCopiedTimer();
+    clearLinkCopiedTimer();
+    setLinkCopyStatus("idle");
     emitSelfHostingTelemetryEvent({
       event: "self_hosting_checklist_copied",
       surface: PLANNER_SURFACE,
@@ -510,6 +585,82 @@ export function SelfHostingReadinessPlanner({
     }
   };
 
+  const handleCopyLink = async () => {
+    clearLinkCopiedTimer();
+    clearCopiedTimer();
+    setCopyStatus("idle");
+    emitSelfHostingTelemetryEvent({
+      event: "self_hosting_link_copied",
+      surface: PLANNER_SURFACE,
+    });
+
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+      setAnnouncement(
+        "Scenario link selected in the read-only box. Press Ctrl+C or Cmd+C to copy."
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(shareUrl);
+        setLinkCopyStatus("copied");
+        setAnnouncement(
+          "Copied canonical self-hosting scenario link to clipboard."
+        );
+        linkCopyTimerRef.current = window.setTimeout(() => {
+          setLinkCopyStatus("idle");
+          linkCopyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    } catch {
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard permission denied. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    }
+  };
+
+  const closeLinkFallbackAndRestoreFocus = () => {
+    setLinkCopyStatus("idle");
+    setAnnouncement("Closed manual copy box.");
+    copyLinkButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleLinkFallbackKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeLinkFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating fallback when focus leaves the container
+  // cleanly (without trapping/stealing focus or dismissing on OS window switches).
+  const handleLinkFallbackBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setLinkCopyStatus("idle");
+  };
+
+  // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
+  const handleLinkFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.target !== linkFallbackInputRef.current) {
+      e.preventDefault();
+    }
+  };
+
   const handleFallbackKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -529,11 +680,15 @@ export function SelfHostingReadinessPlanner({
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
 
   const copyCaptionText =
-    copyStatus === "copied"
-      ? "Copied placeholder-only Markdown checklist. Replace <placeholders> in your secret manager."
-      : copyStatus === "fallback"
-        ? "Clipboard blocked. Text is selected above—press Ctrl+C or Cmd+C to copy, or Esc to close."
-        : "Zero PII, zero live secrets, unquoted KEY=<placeholder> format safe for .env.example.";
+    linkCopyStatus === "copied"
+      ? "Copied canonical scenario link. Shares bounded slider & checklist IDs only (zero PII)."
+      : linkCopyStatus === "fallback"
+        ? "Clipboard blocked. Scenario link is selected above—press Ctrl+C or Cmd+C, or Esc to close."
+        : copyStatus === "copied"
+          ? "Copied placeholder-only Markdown checklist. Replace <placeholders> in your secret manager."
+          : copyStatus === "fallback"
+            ? "Clipboard blocked. Text is selected above—press Ctrl+C or Cmd+C to copy, or Esc to close."
+            : "Zero PII, zero live secrets, unquoted KEY=<placeholder> format safe for .env.example.";
 
   const primaryCta = evaluation.proCoversAllDomains
     ? {
@@ -1014,52 +1169,85 @@ export function SelfHostingReadinessPlanner({
           </div>
         </div>
 
-        {/* Row 4: Pure-Client Zero-PII Markdown Deployment Checklist Export */}
+        {/* Row 4: Pure-Client Zero-PII Markdown Deployment Checklist & Share Link Export */}
         <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0 flex-1">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 min-w-0">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
               <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="truncate font-mono">
                 hustlemail-self-hosting-checklist.md
               </span>
             </div>
-            <button
-              ref={copyButtonRef}
-              type="button"
-              data-testid="sh-copy-markdown"
-              onClick={handleCopyMarkdown}
-              {...buildSelfHostingTelemetryAttributes({
-                event: "self_hosting_checklist_copied",
-                surface: PLANNER_SURFACE,
-              })}
-              className="inline-flex items-center justify-center gap-1.5 shrink-0 min-w-[164px] min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
-            >
-              {copyStatus === "copied" ? (
-                <>
-                  <Check
-                    className="w-3.5 h-3.5 text-emerald-300 shrink-0"
-                    aria-hidden="true"
-                  />
-                  Copied!
-                </>
-              ) : copyStatus === "fallback" ? (
-                <>
-                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  Select Markdown
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  Copy Markdown
-                </>
-              )}
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:flex md:items-center gap-2 shrink-0 min-w-0">
+              <button
+                ref={copyLinkButtonRef}
+                type="button"
+                data-testid="sh-copy-link"
+                onClick={handleCopyLink}
+                {...buildSelfHostingTelemetryAttributes({
+                  event: "self_hosting_link_copied",
+                  surface: PLANNER_SURFACE,
+                })}
+                className="inline-flex items-center justify-center gap-1.5 w-full md:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              >
+                {linkCopyStatus === "copied" ? (
+                  <>
+                    <Check
+                      className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                      aria-hidden="true"
+                    />
+                    Copied link!
+                  </>
+                ) : linkCopyStatus === "fallback" ? (
+                  <>
+                    <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Select link
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Copy scenario link
+                  </>
+                )}
+              </button>
+              <button
+                ref={copyButtonRef}
+                type="button"
+                data-testid="sh-copy-markdown"
+                onClick={handleCopyMarkdown}
+                {...buildSelfHostingTelemetryAttributes({
+                  event: "self_hosting_checklist_copied",
+                  surface: PLANNER_SURFACE,
+                })}
+                className="inline-flex items-center justify-center gap-1.5 w-full md:w-[164px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              >
+                {copyStatus === "copied" ? (
+                  <>
+                    <Check
+                      className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                      aria-hidden="true"
+                    />
+                    Copied!
+                  </>
+                ) : copyStatus === "fallback" ? (
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Select Markdown
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Copy Markdown
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
-          {/* Single persistent locked-height box (0.0000 CLS across <pre> <-> <textarea readOnly>) */}
+          {/* Single persistent locked-height box (0.0000 CLS across <pre> <-> <textarea readOnly> & link fallback overlay) */}
           <div
-            className={`h-[22rem] w-full rounded-xl border overflow-hidden bg-zinc-950 transition-colors ${
-              copyStatus === "fallback"
+            className={`relative h-[22rem] w-full rounded-xl border overflow-hidden bg-zinc-950 transition-colors ${
+              copyStatus === "fallback" || linkCopyStatus === "fallback"
                 ? "border-accent-400"
                 : "border-zinc-700"
             }`}
@@ -1088,6 +1276,51 @@ export function SelfHostingReadinessPlanner({
                 >
                   <code>{markdown}</code>
                 </pre>
+              </div>
+            )}
+
+            {/* Tier-3 scenario-link clipboard fallback overlay anchored inside locked-height frame (0.0000 CLS) */}
+            {linkCopyStatus === "fallback" && (
+              <div
+                role="region"
+                aria-label="Manual copy self-hosting scenario link"
+                data-testid="sh-link-fallback"
+                onKeyDown={handleLinkFallbackKeyDown}
+                onBlur={handleLinkFallbackBlur}
+                onMouseDown={handleLinkFallbackMouseDown}
+                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <label
+                    htmlFor={`${baseId}-link-fallback-input`}
+                    className="text-xs font-semibold text-accent-200 truncate"
+                  >
+                    Copy scenario link (Ctrl+C / Cmd+C)
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="sh-link-fallback-close"
+                    aria-label="Close manual scenario link box"
+                    onClick={closeLinkFallbackAndRestoreFocus}
+                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                    <span>Close</span>
+                  </button>
+                </div>
+                <input
+                  ref={linkFallbackInputRef}
+                  id={`${baseId}-link-fallback-input`}
+                  data-testid="sh-link-fallback-input"
+                  type="text"
+                  readOnly
+                  spellCheck={false}
+                  value={shareUrl}
+                  aria-label="Canonical self-hosting scenario URL"
+                  aria-describedby={`${baseId}-copy-caption`}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                />
               </div>
             )}
           </div>

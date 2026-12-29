@@ -1,14 +1,16 @@
 /**
  * Pure, zero-import Self-Hosting Readiness & Managed-Pro TCO Planner engine,
  * verified repository env-var inventories, pre-flight checklist model,
- * `.env.example`-safe Markdown exporter, and closed-allowlist zero-PII telemetry
- * helpers for `/docs/self-hosting#self-hosting-readiness-planner`.
+ * prototype-safe URL scenario deep-link helpers, `.env.example`-safe Markdown
+ * exporter, and closed-allowlist zero-PII telemetry helpers for
+ * `/docs/self-hosting#self-hosting-readiness-planner`.
  *
  * Security & Isolation invariants:
  * - ZERO imports or `export ... from` statements of any kind (safe under Vercel
  *   Root Directory `apps/web` and cross-tested 1:1 against `lib/pricing-tiers.ts`,
- *   `apps/web/**`, `convex/**`, and `packages/cli/src/**` in `acquisition.test.js`).
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads,
+ *   `lib/seo.ts`, `apps/web/**`, `convex/**`, and `packages/cli/src/**` in
+ *   `acquisition.test.js`).
+ * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history globals,
  *   ZERO `Date.now()` / `new Date(` / `Math.random()` / `crypto.*`.
  * - Strictly bounded numeric inputs and closed-enum IDs (zero free-text PII).
  * - Unquoted `KEY=<placeholder>` Markdown env templates (`gitleaks`-clean, zero
@@ -18,8 +20,17 @@
  */
 
 /* -------------------------------------------------------------------------- */
-/*  Canonical Mirrored Tier Constants (1:1 Tested Against pricing-tiers.ts)   */
+/*  Canonical Mirrored Constants (1:1 Tested Against pricing-tiers & seo)     */
 /* -------------------------------------------------------------------------- */
+
+export const SELF_HOSTING_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
+export const SELF_HOSTING_CANONICAL_PATH = "/docs/self-hosting" as const;
+export const SELF_HOSTING_PLANNER_ANCHOR_ID =
+  "self-hosting-readiness-planner" as const;
+
+export const MAX_SELF_HOSTING_SEARCH_LENGTH = 512 as const;
+export const MAX_SELF_HOSTING_CHECKS_LENGTH = 320 as const;
+export const MAX_SELF_HOSTING_CHECKS_TOKENS = 24 as const;
 
 export const SELF_HOSTING_FREE_MONTHLY_USD = 0 as const;
 export const SELF_HOSTING_PRO_MONTHLY_USD = 8 as const;
@@ -67,6 +78,7 @@ export const SELF_HOSTING_TELEMETRY_EVENTS = Object.freeze([
   "self_hosting_checklist_toggled",
   "self_hosting_tco_adjusted",
   "self_hosting_checklist_copied",
+  "self_hosting_link_copied",
   "self_hosting_planner_reset",
   "self_hosting_cta_clicked",
 ] as const);
@@ -88,6 +100,7 @@ export const ALLOWED_SELF_HOSTING_SURFACE_EVENTS: Readonly<
     "self_hosting_checklist_toggled",
     "self_hosting_tco_adjusted",
     "self_hosting_checklist_copied",
+    "self_hosting_link_copied",
     "self_hosting_planner_reset",
     "self_hosting_cta_clicked",
   ] as const),
@@ -1049,6 +1062,266 @@ export function evaluateSelfHostingPlan(
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Pure-Client Prototype-Safe Shareable Scenario Deep-Link Helpers           */
+/* -------------------------------------------------------------------------- */
+
+const SELF_HOSTING_UNSIGNED_INT_RE = /^\d{1,9}$/;
+const SELF_HOSTING_CHECK_ID_RE = /^[a-z0-9_]{1,40}$/;
+const SELF_HOSTING_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const MAX_SELF_HOSTING_PRESET_LENGTH = 48;
+
+export interface ParsedSelfHostingPlannerParams
+  extends SelfHostingPlannerState {
+  readonly hasExplicitParams: boolean;
+}
+
+function getSingleSearchParam(
+  params: URLSearchParams,
+  key: string
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  return values[0];
+}
+
+function freezeParsedSelfHostingParams(
+  state: SelfHostingPlannerState,
+  hasExplicitParams: boolean
+): ParsedSelfHostingPlannerParams {
+  return Object.freeze({
+    domains: state.domains,
+    mailboxes: state.mailboxes,
+    monthlyInfraUsd: state.monthlyInfraUsd,
+    monthlyOpsHours: state.monthlyOpsHours,
+    hourlyOpsRateUsd: state.hourlyOpsRateUsd,
+    completedChecklistIds: state.completedChecklistIds,
+    hasExplicitParams,
+  });
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `/docs/self-hosting`
+ * planner query parameters:
+ * `?sh_preset=`, `?sh_domains=`, `?sh_mailboxes=`, `?sh_infra=`, `?sh_ops=`,
+ * `?sh_rate=`, and `?sh_checks=`.
+ *
+ * Precedence: `DEFAULT_SELF_HOSTING_STATE` -> valid `sh_preset` -> valid
+ * explicit numeric/checklist overrides. Duplicate keys (HPP), decoded or raw
+ * control chars, `#`, negative/malformed/float numbers, overlong inputs, and
+ * prototype keys fail closed silently with zero arbitrary string echo.
+ */
+export function parseSelfHostingPlannerSearchParams(
+  search: string
+): ParsedSelfHostingPlannerParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_SELF_HOSTING_SEARCH_LENGTH ||
+    SELF_HOSTING_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedSelfHostingParams(DEFAULT_SELF_HOSTING_STATE, false);
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0) {
+    return freezeParsedSelfHostingParams(DEFAULT_SELF_HOSTING_STATE, false);
+  }
+
+  const params = new URLSearchParams(query);
+
+  let domains = DEFAULT_SELF_HOSTING_STATE.domains;
+  let mailboxes = DEFAULT_SELF_HOSTING_STATE.mailboxes;
+  let monthlyInfraUsd = DEFAULT_SELF_HOSTING_STATE.monthlyInfraUsd;
+  let monthlyOpsHours = DEFAULT_SELF_HOSTING_STATE.monthlyOpsHours;
+  let hourlyOpsRateUsd = DEFAULT_SELF_HOSTING_STATE.hourlyOpsRateUsd;
+  let completedChecklistIds: readonly SelfHostingChecklistItemId[] =
+    DEFAULT_SELF_HOSTING_STATE.completedChecklistIds;
+  let hasExplicitParams = false;
+
+  const rawPreset = getSingleSearchParam(params, "sh_preset");
+  if (
+    rawPreset !== null &&
+    rawPreset.length > 0 &&
+    rawPreset.length <= MAX_SELF_HOSTING_PRESET_LENGTH &&
+    !SELF_HOSTING_CONTROL_CHAR_RE.test(rawPreset)
+  ) {
+    const preset = getSelfHostingPreset(rawPreset);
+    if (preset) {
+      domains = preset.domains;
+      mailboxes = preset.mailboxes;
+      monthlyInfraUsd = preset.monthlyInfraUsd;
+      monthlyOpsHours = preset.monthlyOpsHours;
+      hourlyOpsRateUsd = preset.hourlyOpsRateUsd;
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawDomains = getSingleSearchParam(params, "sh_domains");
+  if (rawDomains !== null && SELF_HOSTING_UNSIGNED_INT_RE.test(rawDomains)) {
+    const parsed = Number(rawDomains);
+    if (Number.isSafeInteger(parsed)) {
+      domains = clampInt(
+        parsed,
+        domains,
+        SELF_HOSTING_MIN_DOMAINS,
+        SELF_HOSTING_MAX_DOMAINS
+      );
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawMailboxes = getSingleSearchParam(params, "sh_mailboxes");
+  if (
+    rawMailboxes !== null &&
+    SELF_HOSTING_UNSIGNED_INT_RE.test(rawMailboxes)
+  ) {
+    const parsed = Number(rawMailboxes);
+    if (Number.isSafeInteger(parsed)) {
+      mailboxes = clampInt(
+        parsed,
+        mailboxes,
+        SELF_HOSTING_MIN_MAILBOXES,
+        SELF_HOSTING_MAX_MAILBOXES
+      );
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawInfra = getSingleSearchParam(params, "sh_infra");
+  if (rawInfra !== null && SELF_HOSTING_UNSIGNED_INT_RE.test(rawInfra)) {
+    const parsed = Number(rawInfra);
+    if (Number.isSafeInteger(parsed)) {
+      monthlyInfraUsd = clampSteppedInt(
+        parsed,
+        monthlyInfraUsd,
+        SELF_HOSTING_MIN_INFRA_USD,
+        SELF_HOSTING_MAX_INFRA_USD,
+        SELF_HOSTING_INFRA_STEP_USD
+      );
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawOps = getSingleSearchParam(params, "sh_ops");
+  if (rawOps !== null && SELF_HOSTING_UNSIGNED_INT_RE.test(rawOps)) {
+    const parsed = Number(rawOps);
+    if (Number.isSafeInteger(parsed)) {
+      monthlyOpsHours = clampInt(
+        parsed,
+        monthlyOpsHours,
+        SELF_HOSTING_MIN_OPS_HOURS,
+        SELF_HOSTING_MAX_OPS_HOURS
+      );
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawRate = getSingleSearchParam(params, "sh_rate");
+  if (rawRate !== null && SELF_HOSTING_UNSIGNED_INT_RE.test(rawRate)) {
+    const parsed = Number(rawRate);
+    if (Number.isSafeInteger(parsed)) {
+      hourlyOpsRateUsd = clampSteppedInt(
+        parsed,
+        hourlyOpsRateUsd,
+        SELF_HOSTING_MIN_HOURLY_RATE_USD,
+        SELF_HOSTING_MAX_HOURLY_RATE_USD,
+        SELF_HOSTING_HOURLY_RATE_STEP_USD
+      );
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawChecks = getSingleSearchParam(params, "sh_checks");
+  if (
+    rawChecks !== null &&
+    rawChecks.length > 0 &&
+    rawChecks.length <= MAX_SELF_HOSTING_CHECKS_LENGTH &&
+    !SELF_HOSTING_CONTROL_CHAR_RE.test(rawChecks)
+  ) {
+    const segments = rawChecks.split(",");
+    if (segments.length <= MAX_SELF_HOSTING_CHECKS_TOKENS) {
+      const validIds: string[] = [];
+      for (const token of segments) {
+        if (
+          SELF_HOSTING_CHECK_ID_RE.test(token) &&
+          ALLOWED_CHECKLIST_ITEM_IDS.has(token)
+        ) {
+          validIds.push(token);
+        }
+      }
+      const sanitized = sanitizeChecklistIds(validIds);
+      if (sanitized.length > 0) {
+        completedChecklistIds = sanitized;
+        hasExplicitParams = true;
+      }
+    }
+  }
+
+  const normalizedState: SelfHostingPlannerState = Object.freeze({
+    domains,
+    mailboxes,
+    monthlyInfraUsd,
+    monthlyOpsHours,
+    hourlyOpsRateUsd,
+    completedChecklistIds,
+  });
+
+  return freezeParsedSelfHostingParams(normalizedState, hasExplicitParams);
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs/self-hosting#self-hosting-readiness-planner`,
+ * omitting default values cleanly so shared links stay short, readable, and
+ * strictly within the allowlisted ASCII charset.
+ */
+export function buildSelfHostingPlannerShareUrl(
+  input: SelfHostingPlannerInput = {}
+): string {
+  const state = normalizeSelfHostingState(input);
+  const matchedPresetId = matchSelfHostingPreset(state);
+  const queryParts: string[] = [];
+
+  if (matchedPresetId !== null) {
+    if (matchedPresetId !== SELF_HOSTING_PRESETS[0].id) {
+      queryParts.push(`sh_preset=${matchedPresetId}`);
+    }
+  } else {
+    if (state.domains !== DEFAULT_SELF_HOSTING_STATE.domains) {
+      queryParts.push(`sh_domains=${state.domains}`);
+    }
+    if (state.mailboxes !== DEFAULT_SELF_HOSTING_STATE.mailboxes) {
+      queryParts.push(`sh_mailboxes=${state.mailboxes}`);
+    }
+    if (state.monthlyInfraUsd !== DEFAULT_SELF_HOSTING_STATE.monthlyInfraUsd) {
+      queryParts.push(`sh_infra=${state.monthlyInfraUsd}`);
+    }
+    if (state.monthlyOpsHours !== DEFAULT_SELF_HOSTING_STATE.monthlyOpsHours) {
+      queryParts.push(`sh_ops=${state.monthlyOpsHours}`);
+    }
+    if (
+      state.hourlyOpsRateUsd !== DEFAULT_SELF_HOSTING_STATE.hourlyOpsRateUsd
+    ) {
+      queryParts.push(`sh_rate=${state.hourlyOpsRateUsd}`);
+    }
+  }
+
+  if (state.completedChecklistIds.length > 0) {
+    const safeChecks = state.completedChecklistIds.filter(
+      (id) =>
+        SELF_HOSTING_CHECK_ID_RE.test(id) && ALLOWED_CHECKLIST_ITEM_IDS.has(id)
+    );
+    if (safeChecks.length > 0) {
+      queryParts.push(`sh_checks=${safeChecks.join(",")}`);
+    }
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${SELF_HOSTING_SHARE_ORIGIN}${SELF_HOSTING_CANONICAL_PATH}${queryString}#${SELF_HOSTING_PLANNER_ANCHOR_ID}`;
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Pure-Client Zero-PII Markdown Deployment Checklist Exporter               */
 /* -------------------------------------------------------------------------- */
 
@@ -1056,13 +1329,19 @@ export function evaluateSelfHostingPlan(
  * Generates a deterministic, `.env.example`-safe Markdown deployment checklist.
  * - Zero free-text user input, zero PII, zero timestamps, zero real secrets.
  * - Strictly unquoted `KEY=<placeholder>` assignments (`gitleaks`-clean).
+ * - Always reconstructs the canonical reopen URL strictly from normalized state
+ *   (ignoring any untrusted `_shareUrl` argument) so arbitrary link injection
+ *   and PII echo are impossible.
  * - Prototype-safe iteration over fixed constant arrays only.
  */
 export function formatSelfHostingChecklistMarkdown(
-  input: SelfHostingPlannerInput = {}
+  input: SelfHostingPlannerInput = {},
+  _shareUrl?: string
 ): string {
+  void _shareUrl;
   const evaluation = evaluateSelfHostingPlan(input);
   const { state } = evaluation;
+  const safeShareUrl = buildSelfHostingPlannerShareUrl(state);
 
   const checkedMap: Record<string, true> = Object.create(null);
   for (const id of state.completedChecklistIds) {
@@ -1086,7 +1365,8 @@ export function formatSelfHostingChecklistMarkdown(
     `- Workload: ${state.domains} custom ${state.domains === 1 ? "domain" : "domains"}, ${state.mailboxes} ${state.mailboxes === 1 ? "mailbox" : "mailboxes"}`,
     `- Pre-flight checklist: ${evaluation.completedCount}/${evaluation.totalChecklistItems} ready (${evaluation.readinessPercent}%)`,
     `- Illustrative self-host estimate (user inputs, not guaranteed savings): ${formatSelfHostingUsd(evaluation.selfHostInfraMonthlyUsd)}/mo infra + ${state.monthlyOpsHours} hrs/mo x ${formatSelfHostingUsd(state.hourlyOpsRateUsd)}/hr = ${formatSelfHostingUsd(evaluation.selfHostTotalMonthlyUsd)}/mo (${evaluation.selfHostAnnualOpsHours} ops hrs/yr)`,
-    `- Verified HustleMail tiers: Free Forever $0/mo (BYO keys, unlimited domains) | Pro $8/mo (1 managed domain, unlimited mailboxes) | Managed $80/domain/mo (${formatSelfHostingUsd(evaluation.managedMonthlyUsd)}/mo for ${state.domains} ${state.domains === 1 ? "domain" : "domains"})`,
+    `- Verified HustleMail tiers: Free Forever ${formatSelfHostingUsd(SELF_HOSTING_FREE_MONTHLY_USD)}/mo (BYO keys, unlimited domains) | Pro ${formatSelfHostingUsd(SELF_HOSTING_PRO_MONTHLY_USD)}/mo (${SELF_HOSTING_PRO_INCLUDED_DOMAINS} managed domain, unlimited mailboxes) | Managed ${formatSelfHostingUsd(SELF_HOSTING_MANAGED_PER_DOMAIN_MONTHLY_USD)}/domain/mo (${formatSelfHostingUsd(evaluation.managedMonthlyUsd)}/mo for ${state.domains} ${state.domains === 1 ? "domain" : "domains"})`,
+    `- Reopen this exact scenario: ${safeShareUrl}`,
     "",
     "## 2. Shipped Architecture Truth Note",
     "",

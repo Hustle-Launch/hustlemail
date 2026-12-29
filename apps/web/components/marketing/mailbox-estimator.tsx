@@ -20,7 +20,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent,
 } from "react";
 import {
   ArrowRight,
@@ -409,6 +411,28 @@ export function MailboxEstimator({
     if (e.key === "Escape") {
       e.preventDefault();
       closeFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating fallback when focus leaves the container
+  // cleanly (without stealing focus or dismissing on OS window switches).
+  const handleFallbackContainerBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setCopyStatus("idle");
+    setFallbackKind(null);
+  };
+
+  // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
+  const handleFallbackContainerMouseDown = (
+    e: MouseEvent<HTMLDivElement>
+  ) => {
+    if (
+      e.target !== fallbackInputRef.current &&
+      e.target !== fallbackTextareaRef.current
+    ) {
+      e.preventDefault();
     }
   };
 
@@ -831,6 +855,8 @@ export function MailboxEstimator({
                 }
                 data-testid="estimator-copy-fallback"
                 onKeyDown={handleFallbackContainerKeyDown}
+                onBlur={handleFallbackContainerBlur}
+                onMouseDown={handleFallbackContainerMouseDown}
                 className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
