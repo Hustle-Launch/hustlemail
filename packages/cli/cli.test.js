@@ -12,23 +12,49 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { generateExampleConfig } from "@hustlemail/config";
 import {
+  CANONICAL_DKIM_HOST,
+  CANONICAL_DKIM_PLACEHOLDER,
+  CANONICAL_DKIM_SELECTORS,
+  CANONICAL_DMARC_HOST,
+  CANONICAL_INBOUND_MX_HOST,
+  CANONICAL_MX_PRIORITY,
+  CANONICAL_RESEND_SEND_MX_HOST,
+  CANONICAL_RESEND_SEND_SPF_VALUE,
+  CANONICAL_ROOT_SPF_VALUE,
+  CANONICAL_WEBMAIL_CNAME_TARGET,
+  CANONICAL_WEBMAIL_SUBDOMAIN_LABEL,
   DEFAULT_CLOUDFLARE_TIMEOUT_MS,
   DEFAULT_SUBPROCESS_MAX_BUFFER,
   DEFAULT_SUBPROCESS_TIMEOUT_MS,
+  MAX_MAIL_CONFIG_BYTES,
   NPM_INSTALL_TIMEOUT_MS,
   appendSecretToEnvFile,
+  buildCanonicalDnsRecords,
+  buildCanonicalEmailDnsRecords,
   buildCloudflareAuthHeaders,
+  buildDmarcRecordValue,
+  buildWebmailCnameRecord,
   createCloudflareRecord,
   extractDomainFromMailConfig,
+  findDmarcRecords,
   findResendDomain,
+  findSpfRecords,
   getCloudflareZoneId,
+  hasAuthorizedSpfInclude,
   installResendCli,
   isCiEnvironment,
   isEnvFileGitignored,
   isNonInteractive,
+  isValidDkimTxtRecord,
+  isValidDmarcTxtRecord,
+  joinTxtRecords,
+  loadAndValidateMailConfig,
+  parseAndValidateMailConfigSource,
   parseResendDomainDetail,
   parseResendDomainList,
+  parseStaticMailConfigSource,
   redactSecrets,
   resolveCloudflareAuth,
   runResendCli,
@@ -44,6 +70,7 @@ import {
   validateResendApiKey,
   validateResendDomainId,
   validateSubdomainHost,
+  writeMailConfigFileSafe,
 } from "./src/helpers";
 
 const CLI_ROOT = import.meta.dir;
@@ -90,15 +117,37 @@ describe("@hustlemail/cli source-code security regression guards", () => {
       expect(code).not.toMatch(/\bexec\s*\(/);
       expect(code).not.toMatch(/\bshell\s*:\s*true\b/);
       expect(code).not.toMatch(/\bcurl\b/i);
+      expect(code).not.toMatch(/\beval\s*\(/);
+      expect(code).not.toMatch(/\bnew\s+Function\b/);
+      expect(code).not.toMatch(/(?<!\w)Function\s*\(/);
+      expect(code).not.toMatch(/from\s+["'](?:node:)?vm["']/);
+      expect(code).not.toMatch(/require\s*\(\s*["'](?:node:)?vm["']\s*\)/);
+      expect(code).not.toMatch(/\bimport\s*\(/);
       expect(raw).not.toContain("hustlemail verify");
       expect(raw).not.toContain("--skip-resend");
+      expect(raw).not.toContain("hustlemail.app");
     }
 
     expect(combinedCode).toContain("execFileSync");
     expect(combinedCode).toContain("AbortSignal.timeout");
     expect(combinedCode).toContain('redirect: "error"');
     expect(combinedCode).toContain("p.password(");
+    expect(combinedCode).toContain("parseMailConfig");
     expect(combinedRaw).toContain("hustlemail test ");
+
+    // packages/cli/src/index.ts must consume single-source DNS builders & loadAndValidateMailConfig
+    const indexRaw = readFileSync(join(CLI_SRC_DIR, "index.ts"), "utf8");
+    const indexCode = stripCommentsUrlSafe(indexRaw);
+    expect(indexCode).not.toContain("v=spf1");
+    expect(indexCode).not.toContain("v=DMARC1");
+    expect(indexCode).not.toContain("inbound-smtp.us-east-1.amazonaws.com");
+    expect(indexCode).not.toContain("feedback-smtp.us-east-1.amazonses.com");
+    expect(indexCode).not.toContain("extractDomainFromMailConfig");
+    expect(indexCode).toContain("loadAndValidateMailConfig");
+    expect(indexCode).toContain("buildCanonicalDnsRecords");
+    expect(indexCode).toContain("buildCanonicalEmailDnsRecords");
+    expect(indexCode).toContain("buildWebmailCnameRecord");
+    expect(indexCode).toContain("CANONICAL_ROOT_SPF_VALUE");
   });
 
   test("preserves all 8 shipped Commander leaf commands and 3 options in packages/cli/src/index.ts", () => {
@@ -351,7 +400,12 @@ describe("Cloudflare native fetch client (offline mocked fetch)", () => {
       const dupRes = await createCloudflareRecord(
         "0123456789abcdef0123456789abcdef",
         { mode: "token", apiToken: secretTok },
-        { type: "CNAME", name: "mail", content: "hustlemail.app", proxied: false },
+        {
+          type: "CNAME",
+          name: "mail",
+          content: CANONICAL_WEBMAIL_CNAME_TARGET,
+          proxied: false,
+        },
         {
           fetchImpl: async () =>
             new Response(
@@ -367,6 +421,32 @@ describe("Cloudflare native fetch client (offline mocked fetch)", () => {
       expect(dupRes.alreadyExists).toBe(true);
       expect(dupRes.errorCode).toBe(code);
     }
+
+    // Conflict code 81053 (A/AAAA/CNAME collision) sets conflict: true
+    const conflictRes = await createCloudflareRecord(
+      "0123456789abcdef0123456789abcdef",
+      { mode: "token", apiToken: secretTok },
+      {
+        type: "CNAME",
+        name: "mail",
+        content: CANONICAL_WEBMAIL_CNAME_TARGET,
+        proxied: false,
+      },
+      {
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              success: false,
+              errors: [{ code: 81053, message: "An A, AAAA, or CNAME record with that host already exists." }],
+            }),
+            { status: 400 }
+          ),
+      }
+    );
+    expect(conflictRes.success).toBe(false);
+    expect(conflictRes.conflict).toBe(true);
+    expect(conflictRes.alreadyExists).toBe(false);
+    expect(conflictRes.errorCode).toBe(81053);
 
     // HTTP 401 returns non-secret auth hint
     const authFail = await getCloudflareZoneId(
@@ -780,6 +860,522 @@ describe("hardened .env writer & .gitignore detector", () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("single-source canonical DNS defaults, builders, and verification helpers", () => {
+  test("exports unified canonical DNS defaults and builds consistent records across setup/deploy/dns", () => {
+    expect(CANONICAL_INBOUND_MX_HOST).toBe("inbound-smtp.us-east-1.amazonaws.com");
+    expect(CANONICAL_RESEND_SEND_MX_HOST).toBe("feedback-smtp.us-east-1.amazonses.com");
+    expect(CANONICAL_MX_PRIORITY).toBe(10);
+    expect(CANONICAL_RESEND_SEND_SPF_VALUE).toBe("v=spf1 include:amazonses.com ~all");
+    expect(CANONICAL_ROOT_SPF_VALUE).toBe(
+      "v=spf1 include:amazonses.com include:_spf.resend.com ~all"
+    );
+    expect(CANONICAL_DKIM_HOST).toBe("resend._domainkey");
+    expect(CANONICAL_DKIM_SELECTORS).toEqual(["resend", "hustlemail"]);
+    expect(CANONICAL_DMARC_HOST).toBe("_dmarc");
+    expect(CANONICAL_WEBMAIL_SUBDOMAIN_LABEL).toBe("mail");
+    expect(CANONICAL_WEBMAIL_CNAME_TARGET).toBe("mail.hustlelaunch.com");
+
+    expect(buildDmarcRecordValue("Example.COM")).toBe(
+      "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
+    );
+    expect(() => buildDmarcRecordValue("example.com;id")).toThrow();
+
+    const all7 = buildCanonicalDnsRecords("Example.COM");
+    expect(all7).toHaveLength(7);
+    const email6 = buildCanonicalEmailDnsRecords("Example.COM");
+    expect(email6).toHaveLength(6);
+
+    const dkimRec = all7.find((r) => r.name === CANONICAL_DKIM_HOST);
+    expect(dkimRec?.content).toBe(CANONICAL_DKIM_PLACEHOLDER);
+    expect(dkimRec?.requiresLiveValue).toBe(true);
+
+    const rootSpf = all7.find((r) => r.type === "TXT" && r.name === "@");
+    expect(rootSpf?.content).toBe(CANONICAL_ROOT_SPF_VALUE);
+
+    const sendSpf = all7.find((r) => r.type === "TXT" && r.name === "send");
+    expect(sendSpf?.content).toBe(CANONICAL_RESEND_SEND_SPF_VALUE);
+
+    const rootMx = all7.find((r) => r.type === "MX" && r.name === "@");
+    expect(rootMx?.content).toBe(CANONICAL_INBOUND_MX_HOST);
+    expect(rootMx?.priority).toBe(10);
+
+    const dmarc = all7.find((r) => r.name === "_dmarc");
+    expect(dmarc?.content).toBe("v=DMARC1; p=none; rua=mailto:dmarc@example.com");
+
+    const cname = all7.find((r) => r.type === "CNAME");
+    expect(cname).toEqual(buildWebmailCnameRecord("mail"));
+    expect(cname?.content).toBe("mail.hustlelaunch.com");
+    expect(cname?.proxied).toBe(false);
+
+    // Live region overrides + valid live DKIM + custom webmail record name
+    const custom = buildCanonicalDnsRecords("acme-studio.example", {
+      dkimValue: "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A",
+      sendMxHost: "feedback-smtp.eu-west-1.amazonses.com",
+      sendMxPriority: 20,
+      sendSpfValue: "v=spf1 include:amazonses.com ~all",
+      webmailRecordName: "app",
+    });
+    expect(custom.find((r) => r.name === "resend._domainkey")?.content).toBe(
+      "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A"
+    );
+    expect(custom.find((r) => r.type === "MX" && r.name === "send")?.content).toBe(
+      "feedback-smtp.eu-west-1.amazonses.com"
+    );
+    expect(custom.find((r) => r.type === "MX" && r.name === "send")?.priority).toBe(20);
+    expect(custom.find((r) => r.type === "CNAME")?.name).toBe("app");
+
+    // Revoked/placeholder DKIM falls back to placeholder and never passes validation
+    const revoked = buildCanonicalDnsRecords("example.com", {
+      dkimValue: "v=DKIM1; k=rsa; p=",
+    });
+    expect(revoked.find((r) => r.name === "resend._domainkey")?.content).toBe(
+      CANONICAL_DKIM_PLACEHOLDER
+    );
+    expect(() => buildCanonicalDnsRecords("bad domain")).toThrow();
+    expect(() => buildWebmailCnameRecord("bad host")).toThrow();
+  });
+
+  test("handles multi-chunk TXT joins, anchored SPF spoof rejection, revoked DKIM rejection, anchored DMARC, and live Resend region parsing", () => {
+    const joinedSpf = joinTxtRecords([
+      ["v=spf1 ", "include:_spf.resend.com ~all"],
+      ["other-txt"],
+    ]);
+    expect(findSpfRecords(joinedSpf)).toEqual(["v=spf1 include:_spf.resend.com ~all"]);
+    expect(hasAuthorizedSpfInclude(joinedSpf[0])).toBe(true);
+
+    // Valid authorized SPF includes
+    expect(hasAuthorizedSpfInclude("v=spf1 include:amazonses.com include:_spf.resend.com ~all")).toBe(true);
+    expect(hasAuthorizedSpfInclude("v=spf1 +include:amazonses.com ~all")).toBe(true);
+    expect(hasAuthorizedSpfInclude("v=spf1 include:resend.com ~all")).toBe(true);
+
+    // Spoofed / negated / unanchored SPF must FAIL
+    for (const badSpf of [
+      "v=spf1 include:_spf.resend.com.evil.com ~all",
+      "v=spf1 include:amazonses.com.attacker.test ~all",
+      "v=spf1 -include:amazonses.com ~all",
+      "v=spf1 ~include:_spf.resend.com ~all",
+      "v=spf1 include:mailgun.org ~all",
+      "prefix v=spf1 include:_spf.resend.com ~all",
+    ]) {
+      expect(hasAuthorizedSpfInclude(badSpf)).toBe(false);
+    }
+
+    // DKIM joined multi-chunk + revoked key rejection
+    const joinedDkim = joinTxtRecords([
+      ["v=DKIM1; ", "k=rsa; p=MIIBIjANBgkqhkiG"],
+      ["v=DKIM1; ", "k=rsa; p="],
+    ]);
+    expect(isValidDkimTxtRecord(joinedDkim[0])).toBe(true);
+    expect(isValidDkimTxtRecord(joinedDkim[1])).toBe(false);
+    expect(isValidDkimTxtRecord("p=<your-public-key> (get from Resend dashboard)")).toBe(false);
+    expect(isValidDkimTxtRecord("p=MIGfMA0GCSqGSIb3DQEBAQUAA4GN")).toBe(true);
+
+    // DMARC joined multi-chunk + anchored policy check
+    const joinedDmarc = joinTxtRecords([
+      ["v=DMARC", "1; p=none; rua=mailto:dmarc@example.com"],
+      ["note v=DMARC1; p=none"],
+      ["v=DMARC1; p=invalid"],
+    ]);
+    expect(findDmarcRecords(joinedDmarc)).toEqual([
+      "v=DMARC1; p=none; rua=mailto:dmarc@example.com",
+      "v=DMARC1; p=invalid",
+    ]);
+    expect(isValidDmarcTxtRecord(joinedDmarc[0])).toBe(true);
+    expect(isValidDmarcTxtRecord(joinedDmarc[1])).toBe(false);
+    expect(isValidDmarcTxtRecord(joinedDmarc[2])).toBe(false);
+
+    // parseResendDomainDetail extracts live region SPF MX/TXT alongside DKIM
+    const regionDetail = parseResendDomainDetail(
+      JSON.stringify({
+        data: {
+          id: "dom_eu1",
+          records: [
+            { record: "DKIM", type: "TXT", value: "p=MIGfMA0GCSqGSIb3DQEBAQUAA4GN" },
+            {
+              record: "SPF",
+              type: "MX",
+              value: "feedback-smtp.eu-west-1.amazonses.com",
+              priority: "10",
+            },
+            {
+              record: "SPF",
+              type: "TXT",
+              value: "v=spf1 include:amazonses.com ~all",
+            },
+          ],
+        },
+      })
+    );
+    expect(regionDetail).toEqual({
+      id: "dom_eu1",
+      dkimValue: "p=MIGfMA0GCSqGSIb3DQEBAQUAA4GN",
+      sendMxHost: "feedback-smtp.eu-west-1.amazonses.com",
+      sendMxPriority: 10,
+      sendSpfValue: "v=spf1 include:amazonses.com ~all",
+      errorMessage: undefined,
+    });
+  });
+});
+
+describe("zero-code-execution mail.config.ts parser & @hustlemail/config parseMailConfig() loader", () => {
+  test("validates generateExampleConfig(), repo root mail.config.ts, and all valid TS static export forms", () => {
+    // 1. generateExampleConfig("example.com")
+    const starter = parseAndValidateMailConfigSource(
+      generateExampleConfig("example.com")
+    );
+    expect(starter.ok).toBe(true);
+    if (starter.ok) {
+      expect(starter.value.domain).toBe("example.com");
+      expect(starter.value.boxNames).toEqual(["hello", "support", "team"]);
+      expect(starter.value.boxCount).toBe(3);
+      expect(starter.value.hasInlineOutboundApiKey).toBe(false);
+      // parseMailConfig defaults populated
+      expect(starter.value.config.spam?.model).toBe(
+        "meta-llama/llama-3.2-3b-instruct:free"
+      );
+      expect(starter.value.config.attachments?.storageProvider).toBe("convex");
+    }
+
+    // 2. Actual repository root mail.config.ts (`export const mail = { ... }`)
+    const rootConfigPath = join(CLI_ROOT, "../../mail.config.ts");
+    const rootLoaded = loadAndValidateMailConfig(rootConfigPath);
+    expect(rootLoaded.ok).toBe(true);
+    if (rootLoaded.ok) {
+      expect(rootLoaded.value.domain).toBe("t3.chat");
+      expect(rootLoaded.value.boxCount).toBe(14);
+    }
+
+    // 3. Rich TS syntax: inline type imports, comments & URLs inside strings, escaped quotes,
+    //    plain backticks with \${literal}, contextual `type:` keys, leading-dot float,
+    //    numeric separators, trailing commas, `as const satisfies MailConfig`, BOM
+    const richTs = `\uFEFFimport { defineMailConfig, type MailConfig, } from "@hustlemail/config";
+import type * as Cfg from "@hustlemail/config";
+
+const cfg: Cfg.MailConfig = defineMailConfig({
+  domain: "Acme-Studio.Example", // trailing comment
+  boxes: [
+    "hello@acme-studio.example",
+    {
+      name: "support",
+      displayName: "Ops \\"Lead\\" 'Team\\'s'",
+      type: "shared",
+      forwardTo: ["founder", "ops@example.org"],
+    },
+  ],
+  routes: {
+    support: ["support"],
+    "*": ["hello"],
+  },
+  spam: {
+    provider: "openrouter",
+    threshold: .7,
+  },
+  attachments: {
+    maxSize: 10_485_760,
+    largeFileStrategy: "bounce",
+    bounceMessage: \`See https://mail.hustlelaunch.com /* ok */ \\$\{static}\`,
+  },
+  outbound: {
+    provider: "resend",
+    replyTo: "support@acme-studio.example",
+  },
+}) as const satisfies Cfg.MailConfig;
+
+export default cfg;
+// trailing comment without newline`;
+
+    const richRes = parseAndValidateMailConfigSource(richTs);
+    expect(richRes.ok).toBe(true);
+    if (richRes.ok) {
+      expect(richRes.value.domain).toBe("acme-studio.example");
+      expect(richRes.value.boxNames).toEqual(["hello", "support"]);
+      expect(richRes.value.config.attachments?.bounceMessage).toBe(
+        "See https://mail.hustlelaunch.com /* ok */ ${static}"
+      );
+    }
+
+    // 4. `export const config: MailConfig = { ... }` + deprecated `mailboxes` normalization
+    const namedExport = parseAndValidateMailConfigSource(`
+      export const config: MailConfig = {
+        domain: "example.org",
+        mailboxes: ["ops", { name: "triage", type: "shared" }],
+      };
+    `);
+    expect(namedExport.ok).toBe(true);
+    if (namedExport.ok) {
+      expect(namedExport.value.domain).toBe("example.org");
+      expect(namedExport.value.boxNames).toEqual(["ops", "triage"]);
+    }
+
+    // 5. `const c = { ... }; export default defineMailConfig(c);`
+    const constWrapped = parseAndValidateMailConfigSource(`
+      const c = { domain: "example.com", boxes: ["hello"] };
+      export default defineMailConfig(c);
+    `);
+    expect(constWrapped.ok).toBe(true);
+  });
+
+  test("fails fast on schema & semantic errors (bad domain, empty/invalid/duplicate boxes, forwardTo, spam, attachments, replyTo)", () => {
+    const invalidCases = [
+      // Missing domain
+      `export default defineMailConfig({ boxes: ["hello"] });`,
+      // Invalid domain
+      `export default defineMailConfig({ domain: "example.com;id", boxes: ["hello"] });`,
+      // Missing boxes/mailboxes
+      `export default defineMailConfig({ domain: "example.com" });`,
+      // Empty boxes
+      `export default defineMailConfig({ domain: "example.com", boxes: [] });`,
+      // Invalid box local-part
+      `export default defineMailConfig({ domain: "example.com", boxes: ["bad;box"] });`,
+      `export default defineMailConfig({ domain: "example.com", boxes: ["has space"] });`,
+      // Cross-domain box email
+      `export default defineMailConfig({ domain: "example.com", boxes: ["ops@other.example"] });`,
+      // Duplicate boxes (case-insensitive)
+      `export default defineMailConfig({ domain: "example.com", boxes: ["support", "Support"] });`,
+      // Duplicate boxes (local-part vs same-domain full email)
+      `export default defineMailConfig({ domain: "example.com", boxes: ["support", "support@example.com"] });`,
+      // Invalid forwardTo
+      `export default defineMailConfig({ domain: "example.com", boxes: [{ name: "hello", type: "alias", forwardTo: ["bad email@"] }] });`,
+      // Invalid displayName with ANSI/control
+      `export default defineMailConfig({ domain: "example.com", boxes: [{ name: "hello", displayName: "Ops\\u001b[31m" }] });`,
+      // Invalid spam.threshold (>1 and <0)
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"], spam: { threshold: 1.5 } });`,
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"], spam: { threshold: -0.1 } });`,
+      // Invalid users[].email
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"], users: [{ email: "not-an-email", name: "Ops" }] });`,
+      // Invalid outbound.replyTo & provider
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"], outbound: { provider: "resend", replyTo: "bad-reply" } });`,
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"], outbound: { provider: "smtp" } });`,
+      // Invalid attachments.maxSize (bad string and negative number)
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"], attachments: { maxSize: "huge" } });`,
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"], attachments: { maxSize: -5 } });`,
+    ];
+
+    for (const src of invalidCases) {
+      const res = parseAndValidateMailConfigSource(src);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.code).toBe("validation_error");
+        expect(res.error.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test("rejects arbitrary code execution, template interpolation, prototype pollution, duplicate keys, nesting DoS, and never leaks inline apiKey", () => {
+    const inlineNonReSecret = ["super", "secret", "token", "999999"].join("_");
+    const inlineReSecret = makeSyntheticResendKey("inline");
+
+    const maliciousPayloads = [
+      // Leading executable statement (must NEVER execute process.exit(99))
+      `process.exit(99); export default defineMailConfig({ domain: "example.com", boxes: ["hello"] });`,
+      // Trailing executable statement
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"] }); process.exit(99);`,
+      // Inline IIFE
+      `export default defineMailConfig({ domain: (() => { process.exit(99); return "example.com"; })(), boxes: ["hello"] });`,
+      // Template literal interpolation
+      `export default defineMailConfig({ domain: \`\${process.exit(99)}.example.com\`, boxes: ["hello"] });`,
+      // Dynamic environment reference
+      `export default defineMailConfig({ domain: "example.com", boxes: ["hello"], outbound: { provider: "resend", apiKey: process.env.RESEND_API_KEY } });`,
+      // Bare side-effect import
+      `import "./pwn.js"; export default { domain: "example.com", boxes: ["hello"] };`,
+      // Prototype pollution (plain & unicode/hex-escaped keys)
+      `export default { domain: "example.com", boxes: ["hello"], "__proto__": { polluted: true } };`,
+      `export default { domain: "example.com", boxes: ["hello"], "\\u005f_proto__": { polluted: true } };`,
+      `export default { domain: "example.com", boxes: ["hello"], "\\x5f_proto__": { polluted: true } };`,
+      `export default { domain: "example.com", boxes: ["hello"], constructor: {} };`,
+      `export default { domain: "example.com", boxes: ["hello"], prototype: {} };`,
+      // Duplicate object keys
+      `export default { domain: "a.example.com", domain: "b.example.com", boxes: ["hello"] };`,
+      // Sparse array
+      `export default { domain: "example.com", boxes: [, "hello"] };`,
+      // Method / shorthand
+      `export default { domain: "example.com", boxes: ["hello"], hack() {} };`,
+      // NUL byte & NUL escape
+      `export default { domain: "example.com\u0000", boxes: ["hello"] };`,
+      `export default { domain: "example.com\\u0000", boxes: ["hello"] };`,
+      `export default { domain: "example.com\\x00", boxes: ["hello"] };`,
+      // Nesting depth DoS (>16 levels)
+      `export default { domain: "example.com", boxes: ${"[".repeat(20)}"hello"${"]".repeat(20)} };`,
+      // Non-finite numeric overflow
+      `export default { domain: "example.com", boxes: ["hello"], spam: { threshold: 1e309 } };`,
+      // Malformed numeric suffix
+      `export default { domain: "example.com", boxes: ["hello"], spam: { threshold: 123abc } };`,
+      // Unterminated block comment
+      `/* never closed export default { domain: "example.com", boxes: ["hello"] };`,
+    ];
+
+    for (const payload of maliciousPayloads) {
+      const res = parseAndValidateMailConfigSource(payload);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.code).toBe("parse_error");
+      }
+    }
+
+    // Direct parser smoke check returns null-prototype object
+    const parsedObj = parseStaticMailConfigSource(
+      `export default { domain: "example.com", boxes: ["hello"] };`
+    );
+    expect(Object.getPrototypeOf(parsedObj)).toBeNull();
+
+    // Inline outbound.apiKey must NEVER leak on syntax errors OR Zod validation errors
+    const syntaxWithSecret = parseAndValidateMailConfigSource(`
+      export default defineMailConfig({
+        domain: "example.com",
+        boxes: ["hello"],
+        outbound: { provider: "resend", apiKey: "${inlineNonReSecret}" },
+        broken: @@@
+      });
+    `);
+    expect(syntaxWithSecret.ok).toBe(false);
+    if (!syntaxWithSecret.ok) {
+      expect(syntaxWithSecret.error).not.toContain(inlineNonReSecret);
+    }
+
+    const zodErrWithSecret = parseAndValidateMailConfigSource(`
+      export default defineMailConfig({
+        domain: "example.com",
+        boxes: ["hello"],
+        outbound: { provider: "bad_${inlineNonReSecret}", apiKey: "${inlineNonReSecret}" },
+      });
+    `);
+    expect(zodErrWithSecret.ok).toBe(false);
+    if (!zodErrWithSecret.ok) {
+      expect(zodErrWithSecret.error).not.toContain(inlineNonReSecret);
+    }
+
+    const validWithSecret = parseAndValidateMailConfigSource(`
+      export default defineMailConfig({
+        domain: "example.com",
+        boxes: ["hello"],
+        outbound: { provider: "resend", apiKey: "${inlineReSecret}" },
+      });
+    `);
+    expect(validWithSecret.ok).toBe(true);
+    if (validWithSecret.ok) {
+      expect(validWithSecret.value.hasInlineOutboundApiKey).toBe(true);
+    }
+  });
+
+  test("loadAndValidateMailConfig() & writeMailConfigFileSafe() enforce ENOENT, O_NOFOLLOW symlink rejection, regular-file check, and 128 KiB cap", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hustlemail-cfg-io-"));
+    try {
+      // 1. Missing file -> code: "not_found"
+      const missing = loadAndValidateMailConfig(join(dir, "mail.config.ts"));
+      expect(missing.ok).toBe(false);
+      if (!missing.ok) expect(missing.code).toBe("not_found");
+
+      // 2. Directory named mail.config.ts -> code: "io_error"
+      const dirAsFile = join(dir, "dir-config");
+      mkdirSync(dirAsFile);
+      const dirRes = loadAndValidateMailConfig(dirAsFile);
+      expect(dirRes.ok).toBe(false);
+      if (!dirRes.ok) expect(dirRes.code).toBe("io_error");
+
+      // 3. Symlinked mail.config.ts -> rejected on BOTH read and write
+      const realTarget = join(dir, "target.ts");
+      writeFileSync(realTarget, generateExampleConfig("example.com"));
+      const symPath = join(dir, "sym.config.ts");
+      symlinkSync(realTarget, symPath);
+      const symRead = loadAndValidateMailConfig(symPath);
+      expect(symRead.ok).toBe(false);
+      if (!symRead.ok) {
+        expect(symRead.code).toBe("io_error");
+        expect(symRead.error).toMatch(/symlink/i);
+      }
+      expect(() => writeMailConfigFileSafe(symPath, "overwrite")).toThrow(
+        /symlink/i
+      );
+      expect(readFileSync(realTarget, "utf8")).toContain("example.com");
+
+      // 4. Oversized file (> 128 KiB) -> rejected before parsing
+      const bigPath = join(dir, "big.config.ts");
+      const padding = " ".repeat(MAX_MAIL_CONFIG_BYTES + 256);
+      writeFileSync(
+        bigPath,
+        `${padding}export default { domain: "example.com", boxes: ["hello"] };`
+      );
+      const bigRes = loadAndValidateMailConfig(bigPath);
+      expect(bigRes.ok).toBe(false);
+      if (!bigRes.ok) {
+        expect(bigRes.code).toBe("io_error");
+        expect(bigRes.error).toMatch(/size limit/i);
+      }
+
+      // 5. Valid regular file written safely -> loads cleanly
+      const validPath = join(dir, "mail.config.ts");
+      writeMailConfigFileSafe(validPath, generateExampleConfig("example.com"));
+      const loaded = loadAndValidateMailConfig(validPath);
+      expect(loaded.ok).toBe(true);
+      if (loaded.ok) {
+        expect(loaded.value.domain).toBe("example.com");
+        expect(loaded.value.boxCount).toBe(3);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("offline CLI subprocess smoke checks", () => {
+  test("dns prints unified canonical SPF & mail.hustlelaunch.com, and malicious mail.config.ts exits 1 (never 99) without leaking inline apiKey", () => {
+    const cliEntry = join(CLI_ROOT, "src/index.ts");
+    const validDir = mkdtempSync(join(tmpdir(), "hustlemail-cli-e2e-ok-"));
+    const evilDir = mkdtempSync(join(tmpdir(), "hustlemail-cli-e2e-evil-"));
+    const leakSentinel = ["inline", "secret", "sentinel", "777777"].join("_");
+
+    try {
+      writeFileSync(
+        join(validDir, "mail.config.ts"),
+        generateExampleConfig("example.com")
+      );
+      const dnsRun = Bun.spawnSync(["bun", cliEntry, "dns"], {
+        cwd: validDir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const dnsOut = dnsRun.stdout.toString();
+      expect(dnsRun.exitCode).toBe(0);
+      expect(dnsOut).toContain(CANONICAL_ROOT_SPF_VALUE);
+      expect(dnsOut).toContain(CANONICAL_WEBMAIL_CNAME_TARGET);
+      expect(dnsOut).toContain("3 validated boxes");
+      expect(dnsOut).not.toContain("hustlemail.app");
+
+      // Malicious payload attempting process.exit(99) + inline secret
+      writeFileSync(
+        join(evilDir, "mail.config.ts"),
+        `process.exit(99);
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: ["hello"],
+  outbound: { provider: "resend", apiKey: "${leakSentinel}" },
+});`
+      );
+
+      for (const args of [["dns"], ["status"], ["deploy"]]) {
+        const res = Bun.spawnSync(["bun", cliEntry, ...args], {
+          cwd: evilDir,
+          env: {
+            ...process.env,
+            CI: "true",
+            HUSTLEMAIL_DNS_PROVIDER: "manual",
+            RESEND_API_KEY: makeSyntheticResendKey("smoke"),
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const combined = `${res.stdout.toString()}\n${res.stderr.toString()}`;
+        expect(res.exitCode).toBe(1);
+        expect(res.exitCode).not.toBe(99);
+        expect(combined).not.toContain(leakSentinel);
+      }
+    } finally {
+      rmSync(validDir, { recursive: true, force: true });
+      rmSync(evilDir, { recursive: true, force: true });
     }
   });
 });

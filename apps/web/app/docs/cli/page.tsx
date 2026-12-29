@@ -746,7 +746,6 @@ export default function DocsCliPage() {
               </code>
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
-              Because{" "}
               <code className="font-mono text-zinc-100 bg-transparent p-0">
                 deploy
               </code>
@@ -758,15 +757,20 @@ export default function DocsCliPage() {
               <code className="font-mono text-zinc-100 bg-transparent p-0">
                 dns
               </code>{" "}
-              extract and validate{" "}
-              <code className="font-mono text-zinc-100 bg-transparent p-0">
-                domain
+              statically parse{" "}
+              <code className="font-mono text-zinc-100 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
+                mail.config.ts
               </code>{" "}
-              directly rather than executing full Zod schemas, always run{" "}
-              <code className="font-mono text-zinc-100 bg-transparent p-0">
+              with zero arbitrary code execution and validate it through{" "}
+              <code className="font-mono text-zinc-100 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
+                parseMailConfig()
+              </code>{" "}
+              plus strict domain and mailbox checks before touching Cloudflare
+              or Resend. Run{" "}
+              <code className="font-mono text-zinc-100 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
                 bun run config:validate
               </code>{" "}
-              before committing or deploying.
+              in CI to also emit a SHA-256 config digest.
             </p>
           </div>
 

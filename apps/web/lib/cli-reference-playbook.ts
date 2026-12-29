@@ -213,7 +213,7 @@ export const CLI_LIFECYCLE_STEPS: readonly CliLifecycleStepDoc[] =
       status: "Working" as const,
       title: "Scaffold mail.config.ts",
       summary:
-        "Writes starter ./mail.config.ts using generateExampleConfig(domain) from @hustlemail/config and prints 4 initial DNS records.",
+        "Writes and validates starter ./mail.config.ts via generateExampleConfig(domain) + parseMailConfig() and prints all 7 unified canonical DNS records.",
     }),
     Object.freeze({
       order: "02",
@@ -229,7 +229,7 @@ export const CLI_LIFECYCLE_STEPS: readonly CliLifecycleStepDoc[] =
       status: "Working" as const,
       title: "Review Offline DNS Checklist",
       summary:
-        "Reads and validates domain from ./mail.config.ts with zero network calls and prints all 7 required DNS records plus the `hustlemail test <domain>` next step.",
+        "Validates ./mail.config.ts offline via zero-code-execution parseMailConfig() and prints all 7 unified DNS records (root SPF include:_spf.resend.com + mail.hustlelaunch.com CNAME).",
     }),
     Object.freeze({
       order: "04",
@@ -237,7 +237,7 @@ export const CLI_LIFECYCLE_STEPS: readonly CliLifecycleStepDoc[] =
       status: "Working" as const,
       title: "Provision Resend & Optional Cloudflare DNS",
       summary:
-        "Runs Resend CLI via execFileSync (env-only key) and automates Cloudflare DNS via native fetch with scoped CLOUDFLARE_API_TOKEN (legacy Global API Key fallback) or manual output.",
+        "Fails fast via zero-code-execution parseMailConfig(), runs Resend CLI via execFileSync (env-only key), and provisions unified DNS records via Cloudflare native fetch or manual output.",
     }),
     Object.freeze({
       order: "05",
@@ -245,7 +245,7 @@ export const CLI_LIFECYCLE_STEPS: readonly CliLifecycleStepDoc[] =
       status: "Working" as const,
       title: "Run CI-Ready DNS + Provider Gate",
       summary:
-        "Verifies live MX, SPF, DKIM (resend & hustlemail selectors), DMARC, and optional Resend status with strict exit 0/1 results.",
+        "Verifies live MX, anchored SPF tokens, non-revoked DKIM (resend & hustlemail selectors), anchored DMARC, and optional Resend status with strict exit 0/1 results.",
     }),
     Object.freeze({
       order: "06",
@@ -253,7 +253,7 @@ export const CLI_LIFECYCLE_STEPS: readonly CliLifecycleStepDoc[] =
       status: "MVP Stub" as const,
       title: "Check Status vs. Live Dashboard Ops",
       summary:
-        "status checks live DNS + optional Resend status (always exits 0 once config exists); logs and users list|add are local MVP stubs—use bunx convex logs and /dashboard in production.",
+        "status validates ./mail.config.ts via parseMailConfig() and checks live DNS + Resend (exits 0 once valid); logs and users list|add remain local MVP stubs—use bunx convex logs and /dashboard in production.",
     }),
   ]);
 
@@ -276,22 +276,22 @@ export const CLI_TRUTHFULNESS_NOTES: readonly CliTruthfulnessCardDoc[] =
         "packages/cli/src/helpers.ts and index.ts run all Resend CLI calls via execFileSync with env-only RESEND_API_KEY (stripped from npm installs, Cloudflare keys stripped from Resend) and all Cloudflare v4 API calls via native fetch with AbortSignal.timeout and redirect: 'error'. Scoped CLOUDFLARE_API_TOKEN (Zone:Read + DNS:Edit) is preferred over legacy X-Auth-Email/X-Auth-Key fallback.",
     }),
     Object.freeze({
-      item: "Strict input validation, masked password() prompts & 0600 .env",
+      item: "Zero-code-execution parseMailConfig(), unified DNS & 0600 .env",
       badge: "Hardened" as const,
       reality:
-        "Domains, subdomains, mailbox local-parts, emails, Resend domain IDs, Cloudflare zone IDs, and DNS providers are strictly validated before API calls or file writes. Interactive secret prompts use masked password() inputs, caught errors scrub raw tokens/keys, and ./.env writes reject symlinks/newlines, enforce mode 0600 via fchmodSync, and warn if .env is not gitignored.",
+        "deploy, status, and dns load ./mail.config.ts with O_NOFOLLOW + O_NONBLOCK + 128 KiB cap and validate static literals through @hustlemail/config parseMailConfig() plus strict domain, non-empty/unique-box, and forwardTo checks without executing arbitrary code. setup, deploy, dns, status, and test share canonical DNS defaults (root SPF v=spf1 include:amazonses.com include:_spf.resend.com ~all, CNAME mail.hustlelaunch.com, DMARC, MX). Interactive secret prompts use masked password() inputs and 0600 .env writes.",
     }),
     Object.freeze({
       item: "`logs`, `users list`, and `users add <email>` remain local stubs",
       badge: "MVP Stub" as const,
       reality:
-        "All three commands print hardcoded sample output or echo locally (users add now validates email and display name) with zero Convex, Clerk, Resend, or mail.config.ts writes. Use `bunx convex logs` and the Web Dashboard for live logs and team RBAC.",
+        "All three commands print hardcoded sample output or echo locally (users add validates email and display name) with zero Convex, Clerk, Resend, or mail.config.ts writes. Use `bunx convex logs` and the Web Dashboard for live logs and team RBAC.",
     }),
     Object.freeze({
-      item: "No dotenv auto-loader under Node, regex domain extract & SPF/CNAME notes",
+      item: "No dotenv auto-loader under Node & static-literal config boundary",
       badge: "Quirk" as const,
       reality:
-        "@hustlemail/cli has no dotenv dependency—under `node packages/cli/dist/index.js` export env vars in your shell (`bun` auto-loads ./.env). deploy, status, and dns extract and validate `domain` from comment-stripped mail.config.ts rather than executing full Zod schemas (always run `bun run config:validate`). setup/dns print root SPF include:amazonses.com ~all while deploy adds include:_spf.resend.com, and CLI CNAME output still prints legacy hustlemail.app instead of mail.hustlelaunch.com. Do not run legacy scripts/setup.sh.",
+        "@hustlemail/cli has no dotenv dependency—under `node packages/cli/dist/index.js` export env vars in your shell (`bun` auto-loads ./.env). To guarantee zero arbitrary code execution, deploy, status, and dns accept static literal mail.config.ts files only (rejecting function calls or environment-variable references inside the config file); use `bun run config:validate` if you also need a SHA-256 digest. Do not run legacy scripts/setup.sh.",
     }),
   ]);
 
@@ -377,14 +377,14 @@ export const CLI_CONFIG_SCHEMA_SUMMARY: readonly CliConfigFieldDoc[] =
       requirement: "Required (min 1)",
       defaultOrShape: 'string (e.g. "example.com")',
       cliInteraction:
-        "Comment-stripped and RFC-validated by deploy, status, and dns; run bun run config:validate for full @hustlemail/config Zod validation.",
+        "Validated by deploy, status, and dns via zero-code-execution parseMailConfig() plus strict RFC hostname checks; run bun run config:validate to also emit config_sha256.",
     }),
     Object.freeze({
       field: "boxes (+ deprecated mailboxes)",
       requirement: "Required* (9 total keys)",
       defaultOrShape: 'Array<string | { name, displayName?, type: "personal"|"shared"|"alias", forwardTo? }>',
       cliInteraction:
-        "MailConfigSchema defines 8 primary fields plus deprecated `mailboxes` alias normalized into `boxes`. Empty array `[]` passes Zod refine truthiness.",
+        "MailConfigSchema normalizes deprecated `mailboxes` into `boxes` (and allows `[]` in standalone Zod), while `@hustlemail/cli` fail-closed requires >=1 valid local-part or same-domain box address with case-insensitive uniqueness and valid forwardTo targets.",
     }),
     Object.freeze({
       field: "routes & catchAll",
@@ -449,7 +449,7 @@ export const CLI_DOCS_FAQS: readonly FaqEntry[] = Object.freeze([
     question:
       "Does `hustlemail deploy` or `hustlemail setup` validate `mail.config.ts` with Zod?",
     answer:
-      "Not directly. deploy, status, and dns strip comments from mail.config.ts and validate the extracted domain with strict RFC hostname checks, rather than executing mail.config.ts through Zod. Always run `bun run config:validate` (scripts/validate-mail-config.ts) to run full MailConfigSchema validation and emit a SHA-256 config hash before deploying.",
+      "Yes. deploy, status, and dns read ./mail.config.ts with O_NOFOLLOW symlink rejection and a 128 KiB cap, statically parse the exported config object with zero arbitrary code execution, and validate it through @hustlemail/config parseMailConfig() plus strict RFC domain, non-empty/unique mailbox, forwardTo, and attachment size checks before touching Cloudflare or Resend. setup also validates generated starter configs. Run `bun run config:validate` (scripts/validate-mail-config.ts) when you also want a SHA-256 config hash in CI.",
   }),
   Object.freeze({
     question:

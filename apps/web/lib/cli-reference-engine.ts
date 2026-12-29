@@ -321,7 +321,7 @@ export const CLI_VERIFIED_ENV_VARS: readonly CliEnvVarSpec[] = Object.freeze([
     scopeLabel: "Optional override",
     placeholder: "mail.example.com",
     notes:
-      "Validated single label (e.g. mail) or child host under <domain> (rejects apex/foreign hosts) overriding the default mail.<domain> CNAME label created/printed during deploy (target currently prints/writes hustlemail.app with proxied: false on Cloudflare).",
+      "Validated single label (e.g. mail) or child host under the configured domain (rejects apex/foreign hosts) overriding the default mail.<domain> CNAME label targeting mail.hustlelaunch.com (proxied: false on Cloudflare). Override to app.<domain> if mail.<domain> holds an A/AAAA MX target per /docs/dns.",
   }),
   freezeEnvSpec({
     name: "HUSTLEMAIL_INITIAL_BOX",
@@ -625,11 +625,11 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     summaryStatusLabel: "Working",
     summaryConfigLabel: "Writes mail.config.ts",
     summaryBehaviorLabel: "Exit 0/1 · Local file",
-    sourceLines: "packages/cli/src/index.ts (L54-L160)",
+    sourceLines: "packages/cli/src/index.ts (L71-L200)",
     prerequisites:
-      "Built workspace CLI; non-interactive runs require [domain] and exit 1 if ./mail.config.ts already exists.",
+      "Built workspace CLI; non-interactive runs require [domain] and exit 1 if ./mail.config.ts already exists (or is a symlink).",
     summary:
-      "Validates the domain with strict RFC hostname checks, scaffolds ./mail.config.ts via generateExampleConfig(domain) from @hustlemail/config, and prints 4 starter DNS records.",
+      "Validates the domain with strict RFC hostname checks, scaffolds and schema-validates ./mail.config.ts via generateExampleConfig(domain) + parseMailConfig(), and prints all 7 unified canonical DNS records.",
     conversionBadge: "Working Self-Host Workflow",
     conversionNote:
       "Skip manual config scaffolding and DNS edits: Managed Pro ($8/mo) provisions 1 custom domain with unlimited mailboxes in the dashboard.",
@@ -647,18 +647,18 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
       {
         code: "0",
         meaning:
-          "Created ./mail.config.ts and printed DNS note, or user cancelled an interactive prompt cleanly.",
+          "Created ./mail.config.ts and printed unified DNS note, or user cancelled an interactive prompt cleanly.",
       },
       {
         code: "1",
         meaning:
-          "Invalid [domain], missing [domain] or existing ./mail.config.ts in non-interactive mode, or filesystem write error.",
+          "Invalid [domain], missing [domain] or existing/symlinked ./mail.config.ts in non-interactive mode, or filesystem write error.",
       },
     ],
     guardrails: [
-      "Validates both CLI [domain] arguments and interactive input via validateDomainName() before calling generateExampleConfig(domain).",
-      "Generated starter omits spam.model and attachments.storageProvider: passes bun run config:validate at runtime via parseMailConfig(), while strict TS typechecking of defineMailConfig() expects defaulted nested keys.",
-      "Starter DNS note prints legacy CNAME mail -> hustlemail.app and root SPF include:amazonses.com ~all; verify production DNS targets in /docs/dns before cutover.",
+      "Validates [domain] via validateDomainName(), verifies the generated config through parseAndValidateMailConfigSource() + parseMailConfig(), and refuses symlinked targets via O_NOFOLLOW.",
+      "Generated starter omits spam.model and attachments.storageProvider: passes both CLI parseMailConfig() and bun run config:validate at runtime via Zod defaults, while strict TS defineMailConfig() expects defaulted nested keys.",
+      "Prints all 7 unified canonical DNS records (root SPF v=spf1 include:amazonses.com include:_spf.resend.com ~all, Resend send MX/TXT, root MX, DKIM placeholder, DMARC, and CNAME mail -> mail.hustlelaunch.com) matching dns and deploy 1:1.",
     ],
     scenarios: [
       freezeScenario({
@@ -674,9 +674,9 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         optionArgs: [],
         configPresetId: "starter-example",
         checklistLines: [
-          "Writes ./mail.config.ts via generateExampleConfig('example.com') in current directory",
-          "Prints starter MX, root SPF (include:amazonses.com ~all), DKIM placeholder, and CNAME note",
-          "Next: run `bun run config:validate` to verify MailConfigSchema and print config_sha256",
+          "Writes ./mail.config.ts via generateExampleConfig('example.com') with O_NOFOLLOW symlink protection",
+          "Prints all 7 unified DNS records including root SPF (include:_spf.resend.com) and mail -> mail.hustlelaunch.com",
+          "Next: run `bun run config:validate` for full TS execution and SHA-256 config digest",
         ],
       }),
       freezeScenario({
@@ -684,7 +684,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         label: "Interactive Prompt",
         modeBadge: "TTY Prompt",
         description:
-          "Prompts for domain with regex format check and confirms before overwriting existing mail.config.ts.",
+          "Prompts for domain with strict RFC hostname validation and confirms before overwriting existing mail.config.ts.",
         runnerPrefix: "bun packages/cli/dist/index.js",
         subcommandTokens: ["setup"],
         envAssignments: [],
@@ -693,7 +693,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         configPresetId: "starter-example",
         checklistLines: [
           "Prompts for domain interactively with strict RFC hostname validation (no whitespace/metachars)",
-          "If ./mail.config.ts exists, prompts overwrite confirmation (default: No; cancel exits 0)",
+          "If ./mail.config.ts exists, prompts overwrite confirmation (refuses symlinks; cancel exits 0)",
           "Next: commit mail.config.ts without secrets and run `bun run config:validate`",
         ],
       }),
@@ -711,7 +711,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         configPresetId: "agency-studio",
         checklistLines: [
           "Invokes built packages/cli/dist/index.js directly without global npm install",
-          "Creates ./mail.config.ts for acme-studio.example and prints DNS setup note",
+          "Creates validated ./mail.config.ts for acme-studio.example and prints unified 7-record DNS note",
           "Next: inspect mail.config.ts and verify with `bun run config:validate`",
         ],
       }),
@@ -730,13 +730,13 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     runtimeStatus: "working",
     statusBadge: "Working",
     summaryStatusLabel: "Working",
-    summaryConfigLabel: "Requires config",
+    summaryConfigLabel: "Validates config",
     summaryBehaviorLabel: "Exit 0/1 · Offline",
-    sourceLines: "packages/cli/src/index.ts (L1169-L1234)",
+    sourceLines: "packages/cli/src/index.ts (L1232-L1277)",
     prerequisites:
-      "Requires valid ./mail.config.ts in process.cwd() (exits 1 if missing or invalid domain). Makes zero network or DNS calls.",
+      "Requires a valid, regular (non-symlink, <=128 KiB) ./mail.config.ts passing static parseMailConfig() validation. Makes zero network or DNS calls.",
     summary:
-      "Offline checklist printout showing 7 DNS records for the comment-stripped, RFC-validated domain in ./mail.config.ts: DKIM, send SPF MX/TXT, root MX/SPF, DMARC, and webmail CNAME.",
+      "Offline checklist printout that validates ./mail.config.ts with zero code execution via @hustlemail/config parseMailConfig() and prints all 7 unified canonical DNS records plus validated mailbox count.",
     conversionBadge: "Working Offline Checklist",
     conversionNote:
       "Need live RFC 6376 verification and 255-char DKIM splits? Managed Pro ($8/mo) validates DNS continuously in Settings without CLI setup.",
@@ -745,17 +745,19 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     exitCodes: [
       {
         code: "0",
-        meaning: "Found valid ./mail.config.ts and printed all 7 DNS records.",
+        meaning:
+          "Validated ./mail.config.ts via parseMailConfig() and printed all 7 unified DNS records.",
       },
       {
         code: "1",
-        meaning: "./mail.config.ts is missing or its domain fails RFC hostname validation.",
+        meaning:
+          "./mail.config.ts is missing, symlinked/oversized, contains non-static executable expressions, or fails parseMailConfig()/domain/box validation.",
       },
     ],
     guardrails: [
-      "Final hint points directly to `hustlemail test <domain>` (and `hustlemail status`)—the stale unimplemented verify hint has been removed.",
-      "Extracts domain after stripping comments and validates it with validateDomainName(); still run `bun run config:validate` for full Zod schema validation.",
-      "Prints root SPF v=spf1 include:amazonses.com ~all (whereas deploy uses include:amazonses.com include:_spf.resend.com ~all) and legacy CNAME mail -> hustlemail.app.",
+      "Loads ./mail.config.ts via O_NOFOLLOW + 128 KiB cap and a zero-code-execution static parser fed into @hustlemail/config parseMailConfig() (rejecting invalid domains, empty/duplicate boxes, prototype keys, and arbitrary code).",
+      "Prints the exact same 7 canonical DNS records as setup and deploy: DKIM, send MX/SPF, root MX, root SPF v=spf1 include:amazonses.com include:_spf.resend.com ~all, DMARC, and mail -> mail.hustlelaunch.com CNAME.",
+      "Final hint points directly to `hustlemail test <domain>` (and `hustlemail status`), with RFC 7208 apex SPF merge and app.<domain> MX/CNAME collision notes.",
     ],
     scenarios: [
       freezeScenario({
@@ -763,7 +765,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         label: "Print 7 DNS Records",
         modeBadge: "Offline",
         description:
-          "Prints DKIM, send SPF MX/TXT, root MX/SPF, DMARC, and webmail CNAME from local mail.config.ts.",
+          "Validates local mail.config.ts via parseMailConfig() and prints all 7 unified DNS records offline.",
         runnerPrefix: "bun packages/cli/dist/index.js",
         subcommandTokens: ["dns"],
         envAssignments: [],
@@ -771,8 +773,8 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         optionArgs: [],
         configPresetId: "starter-example",
         checklistLines: [
-          "Makes zero network calls; exits 1 if ./mail.config.ts is absent or domain is invalid",
-          "Prints 7 records: resend._domainkey TXT, send MX/TXT, @ MX/TXT, _dmarc TXT, mail CNAME",
+          "Makes zero network calls; validates ./mail.config.ts via zero-execution parseMailConfig() (exits 1 on invalid schema)",
+          "Prints 7 unified records including root SPF (include:_spf.resend.com) and mail -> mail.hustlelaunch.com",
           "Follow the printed next step and run `hustlemail test example.com` or `hustlemail status`",
         ],
       }),
@@ -781,7 +783,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         label: "Agency Zone Audit",
         modeBadge: "Node Bin",
         description:
-          "Prints DNS table via built CJS binary before opening Cloudflare or Route 53.",
+          "Prints validated DNS checklist via built CJS binary before opening Cloudflare or Route 53.",
         runnerPrefix: "node packages/cli/dist/index.js",
         subcommandTokens: ["dns"],
         envAssignments: [],
@@ -789,7 +791,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         optionArgs: [],
         configPresetId: "agency-studio",
         checklistLines: [
-          "Extracts domain from ./mail.config.ts via regex (run `bun run config:validate` for Zod checks)",
+          "Validates ./mail.config.ts schema, domain, and unique boxes offline under Node CJS without executing TS code",
           "Cross-check 255-char Route 53/BIND DKIM formatting in /docs/dns#formatter",
           "Verify live propagation afterward with `hustlemail test acme-studio.example`",
         ],
@@ -808,8 +810,8 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         configPresetId: "ops-monitoring",
         checklistLines: [
           "Zero env vars or API keys required; safe to run in air-gapped terminals",
-          "Root SPF output omits include:_spf.resend.com compared to `hustlemail deploy`",
-          "Use Dashboard Settings or /docs/dns for production mail.hustlelaunch.com CNAME targets",
+          "Root SPF includes both amazonses.com and _spf.resend.com, matching deploy and /docs/dns",
+          "Prints canonical mail -> mail.hustlelaunch.com CNAME (use app.<domain> if mail.<domain> is an SMTP A/AAAA target)",
         ],
       }),
     ],
@@ -827,13 +829,13 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     runtimeStatus: "working",
     statusBadge: "Working",
     summaryStatusLabel: "Working",
-    summaryConfigLabel: "Reads or creates",
+    summaryConfigLabel: "Validates/creates",
     summaryBehaviorLabel: "Exit 0/1 · Resend+CF",
-    sourceLines: "packages/cli/src/index.ts (L165-L1052)",
+    sourceLines: "packages/cli/src/index.ts (L205-L1100)",
     prerequisites:
-      "Non-interactive CI requires: ./mail.config.ts, HUSTLEMAIL_DNS_PROVIDER, RESEND_API_KEY, and `resend` CLI on PATH (plus scoped CLOUDFLARE_API_TOKEN or legacy email+key when provider=cloudflare; zero curl needed).",
+      "Non-interactive CI requires: valid ./mail.config.ts (passing parseMailConfig()), HUSTLEMAIL_DNS_PROVIDER, RESEND_API_KEY, and `resend` CLI on PATH (plus scoped CLOUDFLARE_API_TOKEN or legacy email+key when provider=cloudflare; zero curl needed).",
     summary:
-      "Hardened deploy using execFileSync (env-only RESEND_API_KEY) and native fetch for Cloudflare DNS (scoped CLOUDFLARE_API_TOKEN Bearer auth preferred, legacy fallback supported), masked password() prompts, and 0o600 .env writes.",
+      "Hardened deploy that fail-closed validates ./mail.config.ts via zero-code-execution parseMailConfig() before touching Cloudflare or Resend, runs Resend CLI via execFileSync, and provisions unified DNS records (root SPF + mail.hustlelaunch.com CNAME) via native fetch.",
     conversionBadge: "Hardened Self-Host Flow",
     conversionNote:
       "Skip Resend CLI, Cloudflare API tokens, and local .env management: Managed Pro ($8/mo) provisions 1 custom domain with unlimited mailboxes.",
@@ -863,13 +865,13 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
       {
         code: "1",
         meaning:
-          "Invalid or missing ./mail.config.ts, invalid domain/subdomain/mailbox/provider/key, missing HUSTLEMAIL_DNS_PROVIDER or RESEND_API_KEY or Cloudflare creds/zone in non-interactive mode, or declining interactive prompts.",
+          "Missing, symlinked/oversized, or schema-invalid ./mail.config.ts (failing parseMailConfig(), domain, or unique-box checks), invalid env vars/options, missing non-interactive credentials/zone, or declining interactive prompts.",
       },
     ],
     guardrails: [
-      "Zero execSync and zero curl subprocesses: Resend CLI runs via execFileSync with env-only RESEND_API_KEY and redacted errors; Cloudflare API runs via native fetch with AbortSignal.timeout and redirect: 'error'.",
-      "Scoped CLOUDFLARE_API_TOKEN (Zone:Read + DNS:Edit) takes precedence over legacy X-Auth-Email/X-Auth-Key fallback; missing DKIM keys are skipped instead of pushed as placeholders, and duplicate codes 81057/81058 are detected cleanly.",
-      "Interactive secret prompts use masked password() inputs and append RESEND_API_KEY to ./.env with symlink rejection, mode 0600 (fchmodSync), and a .gitignore warning. Resend plan-limit hints point to HUSTLEMAIL_DNS_PROVIDER=manual or Managed Pro ($8/mo).",
+      "Fails fast before any API call if ./mail.config.ts is symlinked, >128 KiB, contains executable code, or fails @hustlemail/config parseMailConfig() + domain/box/duplicate checks; warns without leaking if inline outbound.apiKey is set.",
+      "Uses unified canonical DNS builders (preferring live Resend region send MX/SPF values when returned, root SPF include:amazonses.com include:_spf.resend.com ~all, and mail.hustlelaunch.com CNAME), detects Cloudflare duplicate codes 81057/81058 and CNAME conflict 81053, and skips placeholder/revoked DKIM.",
+      "Zero execSync and zero curl: Resend CLI runs via execFileSync (env-only RESEND_API_KEY), Cloudflare uses native fetch with scoped CLOUDFLARE_API_TOKEN Bearer precedence, interactive prompts mask secrets, and ./.env writes enforce mode 0600 via fchmodSync.",
     ],
     scenarios: [
       freezeScenario({
@@ -891,8 +893,8 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         optionArgs: [],
         configPresetId: "starter-example",
         checklistLines: [
-          "Requires existing ./mail.config.ts; warns cleanly if `resend` CLI is absent in CI without hanging",
-          "Runs Resend CLI via execFileSync (env-only RESEND_API_KEY) and prints 6 DNS records + CNAME",
+          "Validates ./mail.config.ts via zero-execution parseMailConfig() before touching Resend; warns cleanly if `resend` CLI is absent in CI",
+          "Runs Resend CLI via execFileSync (env-only RESEND_API_KEY) and prints 6 unified email DNS records + mail.hustlelaunch.com CNAME",
           "Triggers `resend domains verify` and attempts self-test email; verify live DNS via `hustlemail test example.com`",
         ],
       }),
@@ -914,9 +916,9 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         optionArgs: [],
         configPresetId: "agency-studio",
         checklistLines: [
-          "Uses native fetch + AbortSignal.timeout with Authorization: Bearer <CLOUDFLARE_API_TOKEN> (zero curl needed)",
-          "Legacy CLOUDFLARE_EMAIL + CLOUDFLARE_GLOBAL_API_KEY fallback activates only when CLOUDFLARE_API_TOKEN is unset",
-          "Skips DKIM push if no valid DKIM key returned, detects duplicate codes 81057/81058, and redacts caught errors",
+          "Validates ./mail.config.ts via parseMailConfig(), then calls Cloudflare v4 via native fetch + Bearer token (zero curl)",
+          "Creates unified SPF (include:_spf.resend.com) and mail.hustlelaunch.com CNAME (surfaces 81053 conflict hint for app.<domain>)",
+          "Skips invalid/placeholder DKIM, detects duplicates 81057/81058, prefers live Resend region records, and redacts caught errors",
         ],
       }),
       freezeScenario({
@@ -936,7 +938,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         optionArgs: [],
         configPresetId: "ops-monitoring",
         checklistLines: [
-          "MAIL_DOMAIN is validated and suggested only interactively when ./mail.config.ts is missing",
+          "MAIL_DOMAIN is validated and suggested only interactively when ./mail.config.ts is absent (refuses symlinks)",
           "Prompts secrets with masked password() inputs and appends RESEND_API_KEY to .env with mode 0600",
           "Warns if .env is not covered by .gitignore; HUSTLEMAIL_INITIAL_BOX does not write mailboxes to Convex",
         ],
@@ -958,11 +960,11 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     summaryStatusLabel: "Working",
     summaryConfigLabel: "No config needed",
     summaryBehaviorLabel: "Exit 0/1 · CI Gate",
-    sourceLines: "packages/cli/src/index.ts (L1239-L1410)",
+    sourceLines: "packages/cli/src/index.ts (L1282-L1467)",
     prerequisites:
       "Does NOT require ./mail.config.ts. Optional RESEND_API_KEY + `resend` CLI on PATH enables live Resend verification check via execFileSync.",
     summary:
-      "CI-ready live check validating <domain> strictly before verifying MX, SPF (amazonses.com / _spf.resend.com / resend.com), DKIM (resend & hustlemail selectors), DMARC, and optional Resend verification.",
+      "CI-ready live check validating <domain> strictly before verifying MX, anchored SPF tokens (amazonses.com / _spf.resend.com / resend.com), non-revoked DKIM (resend & hustlemail selectors), anchored DMARC, and optional Resend verification.",
     conversionBadge: "CI-Ready DNS Verifier",
     conversionNote:
       "HustleMail Pro ($8/mo) runs stepped MX, SPF, 2048-bit RSA DKIM, and Resend checks automatically with zero scripts to maintain.",
@@ -987,18 +989,18 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
       {
         code: "0",
         meaning:
-          "Zero failures (MX, SPF, DKIM, and optional Resend check passed; warnings like missing DMARC still exit 0).",
+          "Zero failures (MX, SPF, DKIM, and optional Resend check passed; warnings like missing/duplicate DMARC or multiple SPF records still exit 0).",
       },
       {
         code: "1",
         meaning:
-          "Invalid <domain> or --provider, missing MX, missing SPF, missing DKIM at both selectors, or unverified/missing Resend domain when RESEND_API_KEY is set.",
+          "Invalid <domain> or --provider, missing MX, missing SPF, missing/revoked DKIM at both selectors, or unverified/missing Resend domain when RESEND_API_KEY is set.",
       },
     ],
     guardrails: [
-      "Joins multi-segment TXT records before inspecting SPF, sanitizes remote DNS/API text before printing, and checks both resend._domainkey and hustlemail._domainkey.",
+      "Joins multi-chunk TXT records via shared helpers, enforces anchored v=spf1 exact token matching (rejecting prefix/negation spoofs) + multi-SPF RFC 7208 warnings, requires non-empty base64 p= on DKIM (rejecting revoked p=), and checks anchored DMARC policies.",
+      "Missing or ENODATA/ENOTFOUND MX, SPF, and DMARC guidance prints the exact canonical defaults shared with setup/deploy/dns (inbound-smtp.us-east-1.amazonaws.com, v=spf1 include:amazonses.com include:_spf.resend.com ~all, and v=DMARC1; p=none; rua=mailto:dmarc@<domain>).",
       "When RESEND_API_KEY is set with --provider resend: invokes `resend domains list --json` via execFileSync (env-only key); malformed optional key warns and skips Resend without breaking DNS checks.",
-      "SMTP port probing is intentionally skipped for Resend; `hustlemail test <domain>` is the canonical CI verification gate linked by `hustlemail dns`.",
     ],
     scenarios: [
       freezeScenario({
@@ -1015,7 +1017,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         configPresetId: "starter-example",
         checklistLines: [
           "Requires `resend` CLI on PATH when RESEND_API_KEY is set; no ./mail.config.ts required",
-          "Checks MX, SPF, DKIM (resend._domainkey then hustlemail._domainkey), DMARC, and Resend status",
+          "Checks MX, anchored SPF tokens, non-revoked DKIM (resend/hustlemail), anchored DMARC, and Resend status",
           "Exits 1 if MX/SPF/DKIM fail or Resend status !== 'verified'; exits 0 on pass or warnings-only",
         ],
       }),
@@ -1033,8 +1035,8 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         configPresetId: "starter-example",
         checklistLines: [
           "Zero credentials needed; skips Resend API check and prints '(SMTP port check skipped)'",
-          "Warns (exit 0) if DMARC is absent or SPF lacks amazonses.com / _spf.resend.com / resend.com",
-          "Fails (exit 1) if MX, SPF, or both DKIM selectors are missing",
+          "Warns (exit 0) if DMARC is absent, duplicate SPF/DMARC exist, or SPF lacks exact Resend/SES include token",
+          "Fails (exit 1) with canonical MX/SPF/DKIM guidance if MX, SPF, or both DKIM selectors are missing",
         ],
       }),
       freezeScenario({
@@ -1070,13 +1072,13 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     runtimeStatus: "working",
     statusBadge: "Working",
     summaryStatusLabel: "Working",
-    summaryConfigLabel: "Requires config",
+    summaryConfigLabel: "Validates config",
     summaryBehaviorLabel: "Exit 0/1 · DNS+API",
-    sourceLines: "packages/cli/src/index.ts (L1057-L1164)",
+    sourceLines: "packages/cli/src/index.ts (L1105-L1227)",
     prerequisites:
-      "Requires valid ./mail.config.ts in process.cwd() (exits 1 if missing or invalid domain). Optional RESEND_API_KEY + `resend` CLI on PATH queries Resend status via execFileSync.",
+      "Requires a valid, regular (non-symlink, <=128 KiB) ./mail.config.ts passing static parseMailConfig() validation. Optional RESEND_API_KEY + `resend` CLI queries Resend status via execFileSync.",
     summary:
-      "Reads and validates domain from ./mail.config.ts, optionally fetches Resend domain status via execFileSync (`resend domains list --json` with env-only key), and runs quick DNS checks for MX, SPF, DKIM, and DMARC.",
+      "Validates ./mail.config.ts with zero code execution via @hustlemail/config parseMailConfig(), displays validated domain and mailbox count, optionally fetches Resend status via execFileSync, and runs shared multi-chunk DNS checks for MX, SPF, DKIM, and DMARC.",
     conversionBadge: "Quick Local Snapshot",
     conversionNote:
       "Want continuous live DNS & Resend readiness badges without CLI polling? Managed Pro ($8/mo) surfaces live domain health in /dashboard.",
@@ -1086,16 +1088,17 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
       {
         code: "0",
         meaning:
-          "Found valid ./mail.config.ts and printed status summary (exits 0 even when DNS records or Resend verification are missing).",
+          "Validated ./mail.config.ts via parseMailConfig() and printed status summary (exits 0 even when DNS records or Resend verification are missing).",
       },
       {
         code: "1",
-        meaning: "./mail.config.ts is missing or its domain fails RFC hostname validation.",
+        meaning:
+          "./mail.config.ts is missing, symlinked/oversized, contains executable code, or fails parseMailConfig()/domain/box validation.",
       },
     ],
     guardrails: [
-      "Unlike `hustlemail test <domain>`, `status` exits 0 once a valid ./mail.config.ts exists—do not rely on `status` exit codes in CI.",
-      "SPF accepts any TXT starting with v=spf1, and DKIM checks resend._domainkey ONLY (case-sensitive 'DKIM1' or startsWith('p=') over flattened TXT chunks).",
+      "Unlike `hustlemail test <domain>`, `status` exits 0 once a valid ./mail.config.ts passes parseMailConfig()—do not rely on `status` exit codes in CI.",
+      "Shares multi-chunk TXT joining, anchored SPF token matching, non-revoked DKIM checks across both resend._domainkey and hustlemail._domainkey, and anchored DMARC checks with `hustlemail test`.",
       "Without a valid RESEND_API_KEY (or if `resend` CLI errors), prints Status: unknown non-fatally and still runs all 4 DNS checks.",
     ],
     scenarios: [
@@ -1104,7 +1107,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         label: "DNS + Resend Status",
         modeBadge: "Full Check",
         description:
-          "Queries Resend domain status via RESEND_API_KEY plus MX, SPF, DKIM, and DMARC.",
+          "Validates mail.config.ts, prints mailbox count, and queries Resend status plus MX, SPF, DKIM, and DMARC.",
         runnerPrefix: "bun packages/cli/dist/index.js",
         subcommandTokens: ["status"],
         envAssignments: [["RESEND_API_KEY", "<RESEND_API_KEY>"]],
@@ -1112,9 +1115,9 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         optionArgs: [],
         configPresetId: "starter-example",
         checklistLines: [
-          "Exits 1 if ./mail.config.ts is missing; requires `resend` CLI on PATH for Resend status",
-          "Checks MX, SPF (any v=spf1), DKIM (resend._domainkey only), and DMARC via dns.promises",
-          "Always exits 0 once mail.config.ts exists—use `hustlemail test example.com` for CI fail gates",
+          "Exits 1 if ./mail.config.ts is missing or fails parseMailConfig(); prints validated domain + box count",
+          "Checks MX, anchored SPF token, non-revoked DKIM (resend & hustlemail selectors), and anchored DMARC",
+          "Always exits 0 once mail.config.ts is valid—use `hustlemail test example.com` for CI fail gates",
         ],
       }),
       freezeScenario({
@@ -1131,8 +1134,8 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         configPresetId: "starter-example",
         checklistLines: [
           "Prints Status: unknown when RESEND_API_KEY is unset and continues to DNS checks",
-          "Extracts domain after stripping comments and validates RFC hostname (exits 1 if invalid)",
-          "DKIM check inspects resend._domainkey only (run `test` to also check hustlemail._domainkey)",
+          "Validates ./mail.config.ts via zero-execution parseMailConfig() (exits 1 on invalid schema or boxes)",
+          "Joins multi-chunk TXT records and inspects both resend._domainkey and hustlemail._domainkey",
         ],
       }),
       freezeScenario({
@@ -1149,7 +1152,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
         configPresetId: "agency-studio",
         checklistLines: [
           "Confirms Resend status transitions from pending to verified after DNS propagation",
-          "Non-fatal if `resend` CLI fails; prints status icon and 4 DNS indicator rows",
+          "Non-fatal if `resend` CLI fails; prints validated box summary, status icon, and 4 DNS rows",
           "Follow with `hustlemail test acme-studio.example` for strict pass/fail exit code",
         ],
       }),
@@ -1170,7 +1173,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     summaryStatusLabel: "MVP Stub (Demo)",
     summaryConfigLabel: "No config needed",
     summaryBehaviorLabel: "Exit 0 · Local stub",
-    sourceLines: "packages/cli/src/index.ts (L1415-L1441)",
+    sourceLines: "packages/cli/src/index.ts (L1472-L1498)",
     prerequisites:
       "None—local MVP placeholder stub only. For real runtime logs, use `bunx convex logs` and the Resend Dashboard.",
     summary:
@@ -1271,7 +1274,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     summaryStatusLabel: "MVP Stub (Demo)",
     summaryConfigLabel: "No config needed",
     summaryBehaviorLabel: "Exit 0 · Local stub",
-    sourceLines: "packages/cli/src/index.ts (L1444-L1460)",
+    sourceLines: "packages/cli/src/index.ts (L1501-L1517)",
     prerequisites:
       "None—local MVP placeholder stub only. Manage real team members and mailbox RBAC in the Web Dashboard.",
     summary:
@@ -1364,7 +1367,7 @@ export const CLI_REFERENCE_COMMANDS: readonly CliCommandSpec[] = Object.freeze([
     summaryStatusLabel: "MVP Stub (Demo)",
     summaryConfigLabel: "No config needed",
     summaryBehaviorLabel: "Exit 0/1 · Local echo",
-    sourceLines: "packages/cli/src/index.ts (L1465-L1489)",
+    sourceLines: "packages/cli/src/index.ts (L1522-L1546)",
     prerequisites:
       "None—local MVP placeholder stub only. Invite real team members through the Web Dashboard consent flow.",
     summary:

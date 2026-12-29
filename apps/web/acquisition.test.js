@@ -2121,23 +2121,45 @@ describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/
     walkCliSrc(cliSrcDir);
     expect(cliSrcFiles.length).toBeGreaterThanOrEqual(2);
 
-    // 0. Hardening regression guards across packages/cli/src/**
+    // 0. Hardening & single-source DNS/config regression guards across packages/cli/src/**
     const liveCliEnvSet = new Set();
     const envRefRe =
       /\b(?:process\.)?env(?:\.([A-Z][A-Z0-9_]+)|\[["']([A-Z][A-Z0-9_]+)["']\])/g;
+    let combinedCliCode = "";
     for (const file of cliSrcFiles) {
       const raw = readFileSync(file, "utf8");
       const stripped = stripUrlSafeComments(raw);
+      combinedCliCode += `\n${stripped}`;
       expect(stripped).not.toMatch(/\bexecSync\b/);
       expect(stripped).not.toMatch(/\bexec\s*\(/);
       expect(stripped).not.toMatch(/\bshell\s*:\s*true\b/);
+      expect(stripped).not.toMatch(/\beval\s*\(/);
+      expect(stripped).not.toMatch(/\bnew\s+Function\b/);
+      expect(stripped).not.toMatch(/(?<!\w)Function\s*\(/);
+      expect(stripped).not.toMatch(/from\s+["'](?:node:)?vm["']/);
+      expect(stripped).not.toMatch(/require\s*\(\s*["'](?:node:)?vm["']\s*\)/);
+      expect(stripped).not.toMatch(/\bimport\s*\(/);
       expect(raw).not.toContain("hustlemail verify");
       expect(raw).not.toContain("--skip-resend");
+      expect(raw).not.toContain("hustlemail.app");
       let m;
       while ((m = envRefRe.exec(stripped)) !== null) {
         liveCliEnvSet.add(m[1] ?? m[2]);
       }
     }
+
+    // 0b. Single-source DNS defaults & @hustlemail/config parseMailConfig() wiring parity
+    expect(combinedCliCode).toContain("parseMailConfig");
+    expect(combinedCliCode).toContain("loadAndValidateMailConfig");
+    expect(combinedCliCode).toContain(
+      'CANONICAL_ROOT_SPF_VALUE =\n  "v=spf1 include:amazonses.com include:_spf.resend.com ~all"'
+    );
+    expect(combinedCliCode).toContain(
+      'CANONICAL_WEBMAIL_CNAME_TARGET = "mail.hustlelaunch.com"'
+    );
+    expect(cliCode).not.toContain("v=spf1");
+    expect(cliCode).not.toContain("extractDomainFromMailConfig");
+    expect(cliCode).toContain("loadAndValidateMailConfig");
 
     // 1. Package metadata parity
     expect(cliPkg.name).toBe(CLI_PACKAGE_NAME);
@@ -2426,6 +2448,11 @@ describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/
       expect(FORBIDDEN_CLI_CLAIMS_RE.test(src)).toBe(false);
       expect(CLI_SECRET_RE.test(src)).toBe(false);
       expect(CLI_PII_AND_STUB_LEAK_RE.test(src)).toBe(false);
+      expect(src).not.toContain("hustlemail.app");
+      expect(src).not.toContain("comment-stripped");
+      expect(src).not.toContain("extractDomainFromMailConfig");
+      expect(src).not.toContain("omits include:_spf.resend.com");
+      expect(src).not.toContain("rather than executing full Zod schemas");
       if (
         rel === "lib/cli-reference-engine.ts" ||
         rel === "components/marketing/cli-command-builder.tsx" ||
@@ -5352,6 +5379,9 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
     expect(content).toContain("all 25 public HTML URLs");
     expect(content).toContain("all 14 CLI environment variables");
     expect(content).not.toContain("all 12 CLI environment variables");
+    expect(content).not.toContain("hustlemail.app");
+    expect(content).toContain("mail.hustlelaunch.com");
+    expect(content).toContain("parseMailConfig()");
     for (const rawUrl of urlMatches) {
       expect(isSafeHref(rawUrl)).toBe(true);
       if (rawUrl.startsWith(SITE_URL)) {

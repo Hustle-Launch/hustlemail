@@ -7,18 +7,35 @@
 import { Command } from "commander";
 import * as p from "@clack/prompts";
 import chalk from "chalk";
-import { writeFileSync, existsSync, readFileSync } from "fs";
+import { lstatSync } from "fs";
 import { join } from "path";
 import { promises as dns } from "dns";
 import { generateExampleConfig } from "@hustlemail/config";
 import {
+  CANONICAL_DKIM_SELECTORS,
+  CANONICAL_INBOUND_MX_HOST,
+  CANONICAL_MX_PRIORITY,
+  CANONICAL_ROOT_SPF_VALUE,
+  CANONICAL_WEBMAIL_CNAME_TARGET,
+  CANONICAL_WEBMAIL_SUBDOMAIN_LABEL,
   appendSecretToEnvFile,
+  buildCanonicalDnsRecords,
+  buildCanonicalEmailDnsRecords,
+  buildDmarcRecordValue,
+  buildWebmailCnameRecord,
   createCloudflareRecord,
-  extractDomainFromMailConfig,
+  findDmarcRecords,
   findResendDomain,
+  findSpfRecords,
   getCloudflareZoneId,
+  hasAuthorizedSpfInclude,
   installResendCli,
   isNonInteractive,
+  isValidDkimTxtRecord,
+  isValidDmarcTxtRecord,
+  joinTxtRecords,
+  loadAndValidateMailConfig,
+  parseAndValidateMailConfigSource,
   parseResendDomainDetail,
   parseResendDomainList,
   redactSecrets,
@@ -35,8 +52,8 @@ import {
   validateResendApiKey,
   validateResendDomainId,
   validateSubdomainHost,
+  writeMailConfigFileSafe,
   type CloudflareAuthConfig,
-  type CloudflareRecordType,
   type DnsProvider,
 } from "./helpers";
 
@@ -99,7 +116,26 @@ program
 
     const configPath = join(process.cwd(), "mail.config.ts");
 
-    if (existsSync(configPath)) {
+    let configEntryExists = false;
+    try {
+      const lstats = lstatSync(configPath);
+      if (lstats.isSymbolicLink() || !lstats.isFile()) {
+        console.error(
+          chalk.red(
+            "ERROR: Refusing to overwrite symlink or non-regular mail.config.ts"
+          )
+        );
+        process.exit(1);
+      }
+      configEntryExists = true;
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.error(chalk.red(`ERROR: ${redactSecrets(err)}`));
+        process.exit(1);
+      }
+    }
+
+    if (configEntryExists) {
       if (nonInteractive) {
         console.error(
           chalk.red(
@@ -125,31 +161,35 @@ program
 
     // Generate config file (domain strictly validated above)
     const configContent = generateExampleConfig(domain);
-    writeFileSync(configPath, configContent);
+    const starterValidation = parseAndValidateMailConfigSource(configContent);
+    if (!starterValidation.ok) {
+      s.stop("Configuration error");
+      console.error(
+        chalk.red(`ERROR: Generated mail.config.ts failed validation: ${starterValidation.error}`)
+      );
+      process.exit(1);
+    }
+    writeMailConfigFileSafe(configPath, configContent);
 
     s.stop("Created mail.config.ts");
 
-    // Show DNS records
+    // Show unified canonical DNS records (matches `dns` and `deploy`)
+    const setupDnsRecords = buildCanonicalDnsRecords(domain);
+    const formattedRecords = setupDnsRecords
+      .map(
+        (r) =>
+          `${chalk.cyan(`${r.type} Record (${r.description})`)}\n  Host: ${r.name}\n  Value: ${r.content}${r.priority !== undefined ? `\n  Priority: ${r.priority}` : ""}`
+      )
+      .join("\n\n");
+
     p.note(
       `
 ${chalk.bold("Add these DNS records to your domain:")}
 
-${chalk.cyan("MX Record")}
-  Host: @
-  Value: inbound-smtp.us-east-1.amazonaws.com
-  Priority: 10
+${formattedRecords}
 
-${chalk.cyan("TXT Record (SPF)")}
-  Host: @
-  Value: v=spf1 include:amazonses.com ~all
-
-${chalk.cyan("TXT Record (DKIM)")}
-  Host: resend._domainkey
-  Value: (will be generated on deploy)
-
-${chalk.cyan("CNAME Record (Web Mail)")}
-  Host: mail
-  Value: hustlemail.app
+${chalk.dim("Note: If an apex SPF TXT record already exists, merge includes into that single record (RFC 7208).")}
+${chalk.dim(`If @ MX points to mail.${domain} (self-hosted SMTP), use app.${domain} for the webmail CNAME.`)}
 `,
       "DNS Configuration"
     );
@@ -174,11 +214,12 @@ program
       process.stdin.isTTY
     );
 
-    // Step 1: Check for mail.config.ts
+    // Step 1: Load and validate mail.config.ts via zero-code-execution parser + @hustlemail/config
     const configPath = join(process.cwd(), "mail.config.ts");
     let domain = "";
 
-    if (!existsSync(configPath)) {
+    const loadedConfig = loadAndValidateMailConfig(configPath);
+    if (!loadedConfig.ok && loadedConfig.code === "not_found") {
       if (isNonInteractiveMode) {
         console.error(
           chalk.red("ERROR: mail.config.ts not found and running non-interactively")
@@ -245,22 +286,33 @@ program
 
       s.start("Creating mail.config.ts");
       const configContent = generateExampleConfig(domain);
-      writeFileSync(configPath, configContent);
-      s.stop("Created mail.config.ts");
-    } else {
-      s.start("Validating configuration");
-      try {
-        const configContent = readFileSync(configPath, "utf-8");
-        const extracted = extractDomainFromMailConfig(configContent);
-        if (!extracted.valid) {
-          throw new Error(extracted.error);
-        }
-        domain = extracted.value;
-        s.stop(`Configuration valid for ${domain}`);
-      } catch (e) {
+      const generatedCheck = parseAndValidateMailConfigSource(configContent);
+      if (!generatedCheck.ok) {
         s.stop("Configuration error");
-        p.cancel(`Failed to parse mail.config.ts: ${redactSecrets(e)}`);
+        p.cancel(`Generated mail.config.ts failed validation: ${generatedCheck.error}`);
         process.exit(1);
+      }
+      writeMailConfigFileSafe(configPath, configContent);
+      s.stop(`Created mail.config.ts (${generatedCheck.value.boxCount} boxes)`);
+    } else if (!loadedConfig.ok) {
+      console.error(
+        chalk.red(`ERROR: Invalid mail.config.ts — ${loadedConfig.error}`)
+      );
+      process.exit(1);
+    } else {
+      domain = loadedConfig.value.domain;
+      const boxLabel = loadedConfig.value.boxCount === 1 ? "box" : "boxes";
+      console.log(
+        chalk.dim(
+          `  → Configuration valid for ${domain} (${loadedConfig.value.boxCount} ${boxLabel})`
+        )
+      );
+      if (loadedConfig.value.hasInlineOutboundApiKey) {
+        console.log(
+          chalk.yellow(
+            "  ⚠ Warning: outbound.apiKey is set in mail.config.ts — avoid committing secrets to git; supply RESEND_API_KEY via runtime environment variables instead."
+          )
+        );
       }
     }
 
@@ -619,6 +671,9 @@ program
     // Step 6: Create or fetch domain in Resend via execFileSync + env-only RESEND_API_KEY
     let resendDomainId = "";
     let dkimKey = "";
+    let liveSendMxHost: string | undefined;
+    let liveSendMxPriority: number | undefined;
+    let liveSendSpfValue: string | undefined;
 
     s.start("Configuring domain in Resend");
     if (hasResendCli) {
@@ -664,6 +719,11 @@ program
                   dkimKey = dkimCheck.value;
                 }
               }
+              if (created.sendMxHost) liveSendMxHost = created.sendMxHost;
+              if (created.sendMxPriority !== undefined) {
+                liveSendMxPriority = created.sendMxPriority;
+              }
+              if (created.sendSpfValue) liveSendSpfValue = created.sendSpfValue;
               s.stop(`Created domain ${domain} in Resend`);
             } else if (created.errorMessage) {
               throw new Error(created.errorMessage);
@@ -715,19 +775,28 @@ program
           }
         }
 
-        // Fetch DKIM key if we have a validated domain ID but no DKIM key yet
-        if (resendDomainId && !dkimKey) {
+        // Fetch DKIM + live region SPF/MX records if we have a validated domain ID
+        if (resendDomainId && (!dkimKey || !liveSendMxHost || !liveSendSpfValue)) {
           try {
             const domainInfo = runResendCli(
               ["domains", "get", resendDomainId, "--json"],
               resendApiKey
             );
             const detail = parseResendDomainDetail(domainInfo);
-            if (detail.dkimValue) {
+            if (!dkimKey && detail.dkimValue) {
               const dkimCheck = validateDkimRecordValue(detail.dkimValue);
               if (dkimCheck.valid) {
                 dkimKey = dkimCheck.value;
               }
+            }
+            if (!liveSendMxHost && detail.sendMxHost) {
+              liveSendMxHost = detail.sendMxHost;
+            }
+            if (liveSendMxPriority === undefined && detail.sendMxPriority !== undefined) {
+              liveSendMxPriority = detail.sendMxPriority;
+            }
+            if (!liveSendSpfValue && detail.sendSpfValue) {
+              liveSendSpfValue = detail.sendSpfValue;
             }
           } catch {
             // Non-fatal
@@ -749,55 +818,13 @@ program
       );
     }
 
-    // Step 7: DNS records
-    const dnsRecords: Array<{
-      type: CloudflareRecordType;
-      name: string;
-      content: string;
-      priority?: number;
-      description: string;
-      requiresLiveValue?: boolean;
-    }> = [
-      {
-        type: "TXT",
-        name: "resend._domainkey",
-        content: dkimKey || "(get from Resend dashboard)",
-        description: "DKIM",
-        requiresLiveValue: true,
-      },
-      {
-        type: "MX",
-        name: "send",
-        content: "feedback-smtp.us-east-1.amazonses.com",
-        priority: 10,
-        description: "SPF MX",
-      },
-      {
-        type: "TXT",
-        name: "send",
-        content: "v=spf1 include:amazonses.com ~all",
-        description: "SPF TXT",
-      },
-      {
-        type: "MX",
-        name: "@",
-        content: "inbound-smtp.us-east-1.amazonaws.com",
-        priority: 10,
-        description: "Inbound MX (for receiving)",
-      },
-      {
-        type: "TXT",
-        name: "@",
-        content: "v=spf1 include:amazonses.com include:_spf.resend.com ~all",
-        description: "Root SPF",
-      },
-      {
-        type: "TXT",
-        name: "_dmarc",
-        content: `v=DMARC1; p=none; rua=mailto:dmarc@${domain}`,
-        description: "DMARC",
-      },
-    ];
+    // Step 7: Unified canonical email DNS records (preferring live Resend region values when present)
+    const dnsRecords = buildCanonicalEmailDnsRecords(domain, {
+      dkimValue: dkimKey || undefined,
+      sendMxHost: liveSendMxHost,
+      sendMxPriority: liveSendMxPriority,
+      sendSpfValue: liveSendSpfValue,
+    });
 
     if (dnsProvider === "cloudflare" && cfZoneId && cfAuth) {
       s.start("Configuring DNS records via Cloudflare");
@@ -837,6 +864,11 @@ program
       }
 
       s.stop(`DNS records: ${successCount} created, ${failCount} failed`);
+      console.log(
+        chalk.dim(
+          "  → Note: If an apex SPF TXT record already existed, merge includes into a single record (RFC 7208)."
+        )
+      );
     } else if (dnsProvider !== "manual") {
       s.start(`Attempting to configure DNS via ${dnsProvider}`);
       await sleep(1000);
@@ -848,26 +880,31 @@ program
         console.log(`    Type:  ${record.type}`);
         console.log(`    Name:  ${record.name}`);
         console.log(`    Value: ${record.content}`);
-        if (record.priority) {
+        if (record.priority !== undefined) {
           console.log(`    Priority: ${record.priority}`);
         }
         console.log();
       }
+      console.log(
+        chalk.dim(
+          "  Note: If an apex SPF TXT record already exists, merge includes into that single record (RFC 7208).\n"
+        )
+      );
     } else {
       p.note(
-        dnsRecords
+        `${dnsRecords
           .map(
             (r) =>
-              `${chalk.cyan(r.description)}\n  Type: ${r.type}\n  Name: ${r.name}\n  Value: ${r.content}${r.priority ? `\n  Priority: ${r.priority}` : ""}`
+              `${chalk.cyan(r.description)}\n  Type: ${r.type}\n  Name: ${r.name}\n  Value: ${r.content}${r.priority !== undefined ? `\n  Priority: ${r.priority}` : ""}`
           )
-          .join("\n\n"),
+          .join("\n\n")}\n\n${chalk.dim("Note: If an apex SPF TXT record already exists, merge includes into that single record (RFC 7208).")}`,
         "DNS Configuration"
       );
     }
 
     // Step 8: Webmail subdomain (validated against rootDomain)
-    let webmailSubdomain = `mail.${domain}`;
-    let webmailRecordName = "mail";
+    let webmailSubdomain = `${CANONICAL_WEBMAIL_SUBDOMAIN_LABEL}.${domain}`;
+    let webmailRecordName: string = CANONICAL_WEBMAIL_SUBDOMAIN_LABEL;
     const envWebmailSubdomain = process.env.HUSTLEMAIL_WEBMAIL_SUBDOMAIN;
 
     if (envWebmailSubdomain) {
@@ -890,8 +927,8 @@ program
     } else if (!isNonInteractiveMode) {
       const subInput = await p.text({
         message: "Webmail subdomain:",
-        placeholder: `mail.${domain}`,
-        initialValue: `mail.${domain}`,
+        placeholder: `${CANONICAL_WEBMAIL_SUBDOMAIN_LABEL}.${domain}`,
+        initialValue: `${CANONICAL_WEBMAIL_SUBDOMAIN_LABEL}.${domain}`,
         validate: (v) => {
           const check = validateSubdomainHost(v, domain);
           return check.valid ? undefined : check.error;
@@ -911,30 +948,41 @@ program
       webmailRecordName = subCheck.value.recordName;
     }
 
-    // Add webmail CNAME
+    // Add canonical webmail CNAME targeting mail.hustlelaunch.com
+    const webmailCname = buildWebmailCnameRecord(webmailRecordName);
     if (dnsProvider === "cloudflare" && cfZoneId && cfAuth) {
       const result = await createCloudflareRecord(cfZoneId, cfAuth, {
-        type: "CNAME",
-        name: webmailRecordName,
-        content: "hustlemail.app",
-        proxied: false,
+        type: webmailCname.type,
+        name: webmailCname.name,
+        content: webmailCname.content,
+        proxied: webmailCname.proxied,
       });
       if (result.success) {
         console.log(
-          chalk.dim(`  ✓ Webmail CNAME: ${webmailSubdomain} → hustlemail.app`)
+          chalk.dim(
+            `  ✓ Webmail CNAME: ${webmailSubdomain} → ${CANONICAL_WEBMAIL_CNAME_TARGET}`
+          )
+        );
+      } else if (result.conflict) {
+        console.log(
+          chalk.yellow(
+            `  ✗ Webmail CNAME conflict on ${webmailSubdomain} (A/AAAA/CNAME already exists) — set HUSTLEMAIL_WEBMAIL_SUBDOMAIN=app.${domain} to avoid MX/CNAME collisions.`
+          )
         );
       } else if (result.alreadyExists) {
         console.log(chalk.dim(`  ○ Webmail CNAME: already exists`));
       } else {
         console.log(
           chalk.yellow(
-            `  → Add CNAME manually: ${webmailSubdomain} → hustlemail.app`
+            `  → Add CNAME manually: ${webmailSubdomain} → ${CANONICAL_WEBMAIL_CNAME_TARGET}`
           )
         );
       }
     } else {
       console.log(
-        chalk.dim(`  → Add CNAME: ${webmailSubdomain} → hustlemail.app`)
+        chalk.dim(
+          `  → Add CNAME: ${webmailSubdomain} → ${CANONICAL_WEBMAIL_CNAME_TARGET}`
+        )
       );
     }
 
@@ -1061,18 +1109,16 @@ program
     p.intro(chalk.bgHex("#FF6B35").black(" hustlemail Status "));
 
     const configPath = join(process.cwd(), "mail.config.ts");
-    if (!existsSync(configPath)) {
-      p.cancel("No mail.config.ts found. Run `hustlemail setup` first.");
+    const loadedConfig = loadAndValidateMailConfig(configPath);
+    if (!loadedConfig.ok) {
+      if (loadedConfig.code === "not_found") {
+        p.cancel("No mail.config.ts found. Run `hustlemail setup` first.");
+      } else {
+        p.cancel(`Invalid mail.config.ts: ${loadedConfig.error}`);
+      }
       process.exit(1);
     }
-
-    const configContent = readFileSync(configPath, "utf-8");
-    const extracted = extractDomainFromMailConfig(configContent);
-    if (!extracted.valid) {
-      p.cancel(`Invalid mail.config.ts domain: ${extracted.error}`);
-      process.exit(1);
-    }
-    const domain = extracted.value;
+    const { domain, boxNames, boxCount } = loadedConfig.value;
 
     const s = p.spinner();
     s.start("Checking domain status");
@@ -1114,15 +1160,20 @@ program
       resendStatus.length > 0
         ? resendStatus.charAt(0).toUpperCase() + resendStatus.slice(1)
         : "Unknown";
+    const boxPreview =
+      boxCount <= 5
+        ? boxNames.join(", ")
+        : `${boxNames.slice(0, 5).join(", ")}, +${boxCount - 5} more`;
 
     console.log(`
 ${chalk.bold("Domain:")} ${domain}
+${chalk.bold("Boxes:")}  ${boxCount} (${boxPreview})
 ${chalk.bold("Status:")} ${statusColor(`${statusIcon} ${statusLabel}`)}
 
 ${chalk.bold("DNS Records:")}
 `);
 
-    // Quick DNS checks
+    // Quick DNS checks using shared multi-chunk TXT join and anchored matchers
     const checks = [
       {
         name: "MX",
@@ -1131,22 +1182,34 @@ ${chalk.bold("DNS Records:")}
       {
         name: "SPF",
         check: async () => {
-          const txt = await dns.resolveTxt(domain);
-          return txt.flat().some((r) => r.toLowerCase().startsWith("v=spf1"));
+          const rows = joinTxtRecords(await dns.resolveTxt(domain));
+          const spfRecords = findSpfRecords(rows);
+          return spfRecords.some((r) => hasAuthorizedSpfInclude(r));
         },
       },
       {
         name: "DKIM",
         check: async () => {
-          const txt = await dns.resolveTxt(`resend._domainkey.${domain}`);
-          return txt.flat().some((r) => r.includes("DKIM1") || r.startsWith("p="));
+          for (const selector of CANONICAL_DKIM_SELECTORS) {
+            try {
+              const rows = joinTxtRecords(
+                await dns.resolveTxt(`${selector}._domainkey.${domain}`)
+              );
+              if (rows.some((r) => isValidDkimTxtRecord(r))) {
+                return true;
+              }
+            } catch {
+              // Try next selector
+            }
+          }
+          return false;
         },
       },
       {
         name: "DMARC",
         check: async () => {
-          const txt = await dns.resolveTxt(`_dmarc.${domain}`);
-          return txt.flat().some((r) => r.toLowerCase().startsWith("v=dmarc1"));
+          const rows = joinTxtRecords(await dns.resolveTxt(`_dmarc.${domain}`));
+          return findDmarcRecords(rows).some((r) => isValidDmarcTxtRecord(r));
         },
       },
     ];
@@ -1171,64 +1234,44 @@ program
   .description("Show required DNS records")
   .action(async () => {
     const configPath = join(process.cwd(), "mail.config.ts");
+    const loadedConfig = loadAndValidateMailConfig(configPath);
 
-    if (!existsSync(configPath)) {
-      console.error(
-        chalk.red("No mail.config.ts found. Run `hustlemail setup` first.")
-      );
+    if (!loadedConfig.ok) {
+      if (loadedConfig.code === "not_found") {
+        console.error(
+          chalk.red("No mail.config.ts found. Run `hustlemail setup` first.")
+        );
+      } else {
+        console.error(
+          chalk.red(`Invalid mail.config.ts: ${loadedConfig.error}`)
+        );
+      }
       process.exit(1);
     }
+    const { domain, boxCount } = loadedConfig.value;
+    const records = buildCanonicalDnsRecords(domain);
+    const boxLabel = boxCount === 1 ? "box" : "boxes";
 
-    const configContent = readFileSync(configPath, "utf-8");
-    const extracted = extractDomainFromMailConfig(configContent);
-    if (!extracted.valid) {
-      console.error(
-        chalk.red(`Invalid mail.config.ts domain: ${extracted.error}`)
-      );
-      process.exit(1);
-    }
-    const domain = extracted.value;
+    const lines = records
+      .map((record, index) => {
+        const priorityLine =
+          record.priority !== undefined
+            ? `\n   Priority: ${record.priority}`
+            : "";
+        return `${chalk.cyan(`${index + 1}. ${record.description}`)} (${record.purpose})
+   Type:     ${record.type}
+   Host:     ${record.name}
+   Value:    ${record.content}${priorityLine}`;
+      })
+      .join("\n\n");
 
     console.log(`
-${chalk.bold.underline("Required DNS Records for " + domain)}
+${chalk.bold.underline("Required DNS Records for " + domain)} ${chalk.dim(`(${boxCount} validated ${boxLabel})`)}
 
-${chalk.cyan("1. DKIM Record")} (email signing)
-   Type:     TXT
-   Host:     resend._domainkey
-   Value:    p=<your-public-key> (get from Resend dashboard)
+${lines}
 
-${chalk.cyan("2. SPF MX Record")} (Resend bounce handling)
-   Type:     MX
-   Host:     send
-   Value:    feedback-smtp.us-east-1.amazonses.com
-   Priority: 10
-
-${chalk.cyan("3. SPF TXT Record")} (authorizes sending)
-   Type:     TXT
-   Host:     send
-   Value:    v=spf1 include:amazonses.com ~all
-
-${chalk.cyan("4. Root MX Record")} (routes incoming email)
-   Type:     MX
-   Host:     @
-   Value:    inbound-smtp.us-east-1.amazonaws.com
-   Priority: 10
-
-${chalk.cyan("5. Root SPF Record")} (authorizes sending from root domain)
-   Type:     TXT
-   Host:     @
-   Value:    v=spf1 include:amazonses.com ~all
-
-${chalk.cyan("6. DMARC Record")} (recommended)
-   Type:     TXT
-   Host:     _dmarc
-   Value:    v=DMARC1; p=none; rua=mailto:dmarc@${domain}
-
-${chalk.cyan("7. CNAME Record")} (web mail interface)
-   Type:     CNAME
-   Host:     mail
-   Value:    hustlemail.app
-
+${chalk.dim("Note: If an apex SPF TXT record already exists, merge includes into that single record (RFC 7208).")}
+${chalk.dim(`If @ MX points to mail.${domain} (self-hosted SMTP), use app.${domain} for the webmail CNAME.`)}
 ${chalk.dim(`Run \`hustlemail test ${domain}\` (or \`hustlemail status\`) after adding these records.`)}
 `);
   });
@@ -1269,50 +1312,59 @@ program
       console.log(`${chalk.yellow("○")} ${msg}`);
     };
 
+    const canonicalDmarc = buildDmarcRecordValue(domain);
+
     // MX
     try {
       const mx = await dns.resolveMx(domain);
-      if (mx.length === 0) fail(`MX record missing for ${domain}`);
-      else {
+      if (mx.length === 0) {
+        fail(
+          `MX record missing for ${domain} (add MX @: ${CANONICAL_INBOUND_MX_HOST} priority ${CANONICAL_MX_PRIORITY})`
+        );
+      } else {
         const top = mx.sort((a, b) => a.priority - b.priority)[0];
         pass(
           `MX record found: ${sanitizeTerminalText(top.exchange)} (priority ${top.priority})`
         );
       }
     } catch {
-      fail(`MX lookup failed for ${domain}`);
+      fail(
+        `MX lookup failed for ${domain} (add MX @: ${CANONICAL_INBOUND_MX_HOST} priority ${CANONICAL_MX_PRIORITY})`
+      );
     }
 
-    // SPF - accept both Resend and Amazon SES includes
+    // SPF - anchored v=spf1 with exact whitespace-delimited Resend/SES include token
     try {
-      const txt = await dns.resolveTxt(domain);
-      const rows = txt.map((r) => r.join(""));
-      const spf = rows.find((r) => r.toLowerCase().startsWith("v=spf1"));
-      if (!spf) {
-        fail("SPF missing (add TXT @: v=spf1 include:amazonses.com ~all)");
-      } else if (
-        spf.includes("amazonses.com") ||
-        spf.includes("_spf.resend.com") ||
-        spf.includes("resend.com")
-      ) {
-        pass("SPF record found");
+      const rows = joinTxtRecords(await dns.resolveTxt(domain));
+      const spfRecords = findSpfRecords(rows);
+      if (spfRecords.length === 0) {
+        fail(`SPF missing (add TXT @: ${CANONICAL_ROOT_SPF_VALUE})`);
       } else {
-        warn(
-          `SPF found but may need Resend/SES include: ${sanitizeTerminalText(spf).substring(0, 60)}...`
-        );
+        if (spfRecords.length > 1) {
+          warn(
+            `Multiple apex SPF TXT records found (${spfRecords.length}) — merge into a single TXT @ record (RFC 7208)`
+          );
+        }
+        const authorized = spfRecords.find((r) => hasAuthorizedSpfInclude(r));
+        if (authorized) {
+          pass("SPF record found");
+        } else {
+          warn(
+            `SPF found but lacks Resend/SES include (recommended: ${CANONICAL_ROOT_SPF_VALUE}): ${sanitizeTerminalText(spfRecords[0]).substring(0, 60)}...`
+          );
+        }
       }
     } catch {
-      fail("SPF lookup failed");
+      fail(`SPF lookup failed (add TXT @: ${CANONICAL_ROOT_SPF_VALUE})`);
     }
 
-    // DKIM - check both resend._domainkey and hustlemail._domainkey
+    // DKIM - check canonical selectors (resend._domainkey and hustlemail._domainkey)
     let dkimFound = false;
-    for (const selector of ["resend", "hustlemail"]) {
+    for (const selector of CANONICAL_DKIM_SELECTORS) {
       const dkimHost = `${selector}._domainkey.${domain}`;
       try {
-        const txt = await dns.resolveTxt(dkimHost);
-        const rows = txt.map((r) => r.join(""));
-        const dkim = rows.find((r) => /DKIM1/i.test(r) || r.startsWith("p="));
+        const rows = joinTxtRecords(await dns.resolveTxt(dkimHost));
+        const dkim = rows.find((r) => isValidDkimTxtRecord(r));
         if (dkim) {
           pass(`DKIM key found at ${dkimHost}`);
           dkimFound = true;
@@ -1324,25 +1376,30 @@ program
     }
     if (!dkimFound) {
       fail(
-        `DKIM not found at resend._domainkey.${domain} or hustlemail._domainkey.${domain}`
+        `DKIM not found at resend._domainkey.${domain} or hustlemail._domainkey.${domain} (or check your per-domain Dashboard DKIM selector)`
       );
     }
 
     // DMARC
     const dmarcHost = `_dmarc.${domain}`;
     try {
-      const txt = await dns.resolveTxt(dmarcHost);
-      const rows = txt.map((r) => r.join(""));
-      const dmarc = rows.find((r) => /v=DMARC1/i.test(r));
-      if (!dmarc) {
-        warn(
-          `DMARC missing (recommended: add TXT ${dmarcHost}: v=DMARC1; p=none)`
-        );
+      const rows = joinTxtRecords(await dns.resolveTxt(dmarcHost));
+      const dmarcRecords = findDmarcRecords(rows);
+      const validDmarc = dmarcRecords.find((r) => isValidDmarcTxtRecord(r));
+      if (!validDmarc) {
+        warn(`DMARC missing (recommended: add TXT ${dmarcHost}: ${canonicalDmarc})`);
       } else {
+        if (dmarcRecords.length > 1) {
+          warn(
+            `Multiple DMARC TXT records found at ${dmarcHost} (${dmarcRecords.length}) — publish only one DMARC policy record`
+          );
+        }
         pass("DMARC policy found");
       }
     } catch {
-      warn("DMARC not set (recommended for email deliverability)");
+      warn(
+        `DMARC not set (recommended: add TXT ${dmarcHost}: ${canonicalDmarc})`
+      );
     }
 
     // Resend domain verification status via execFileSync + env-only RESEND_API_KEY
