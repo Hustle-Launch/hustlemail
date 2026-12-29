@@ -1,14 +1,15 @@
 /**
  * Pure, zero-import CLI & `mail.config.ts` Command Reference catalog, POSIX
  * single-quote-safe shell command generator, verified RFC-2606 `mail.config.ts`
- * snippet generator, Markdown CLI runbook exporter, and closed-allowlist zero-PII
- * telemetry helpers for `/docs/cli#cli-command-builder`.
+ * snippet generator, prototype-safe URL scenario deep-link helpers, Markdown
+ * CLI runbook exporter, and closed-allowlist zero-PII telemetry helpers for
+ * `/docs/cli#cli-command-builder`.
  *
  * Security, Isolation & Truthfulness invariants:
  * - ZERO imports or `export ... from` statements of any kind (safe under Vercel
  *   Root Directory `apps/web` and 1:1 parity-tested against `packages/cli/src/index.ts`,
  *   `packages/cli/package.json`, and `packages/config/src/index.ts` in `acquisition.test.js`).
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads,
+ * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history globals,
  *   ZERO `Date.now()` / `new Date(` / `Math.random()` / `crypto.*`.
  * - Documents strictly the 8 runnable leaf commands across 7 top-level Commander entries
  *   and 14 environment variables shipped in `packages/cli/src/**` today—honestly
@@ -26,8 +27,15 @@
  */
 
 /* -------------------------------------------------------------------------- */
-/*  Canonical Package Constants (1:1 Parity-Tested Against packages/*)        */
+/*  Canonical Package & Share URL Constants (1:1 Parity-Tested)               */
 /* -------------------------------------------------------------------------- */
+
+export const CLI_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
+export const CLI_DOCS_CANONICAL_PATH = "/docs/cli" as const;
+export const CLI_DOCS_BUILDER_ANCHOR_ID = "cli-command-builder" as const;
+
+export const MAX_CLI_SEARCH_LENGTH = 512 as const;
+export const MAX_CLI_TOKEN_LENGTH = 64 as const;
 
 export const CLI_PACKAGE_NAME = "@hustlemail/cli" as const;
 export const CLI_PACKAGE_VERSION = "0.1.0" as const;
@@ -66,6 +74,7 @@ export const CLI_REF_TELEMETRY_EVENTS = Object.freeze([
   "cli_ref_command_copied",
   "cli_ref_config_copied",
   "cli_ref_markdown_copied",
+  "cli_ref_link_copied",
   "cli_ref_builder_reset",
   "cli_ref_cta_clicked",
 ] as const);
@@ -91,6 +100,7 @@ export const ALLOWED_CLI_REF_SURFACE_EVENTS: Readonly<
     "cli_ref_command_copied",
     "cli_ref_config_copied",
     "cli_ref_markdown_copied",
+    "cli_ref_link_copied",
     "cli_ref_builder_reset",
     "cli_ref_cta_clicked",
   ] as const),
@@ -1720,14 +1730,265 @@ export function formatCliMailConfigTs(
 }
 
 /**
+ * Pure, prototype-safe, closed-allowlist URL scenario deep-link helpers for
+ * `/docs/cli#cli-command-builder` (`cli_stage`, `cli_cmd`, `cli_scenario`,
+ * `cli_tab`).
+ *
+ * Security invariants:
+ * - Rejects overlong strings, raw or decoded control chars, `#` fragments,
+ *   double-leading-`?` smuggling, prototype keys, unknown tokens, and HPP
+ *   duplicate keys on any allowlisted `cli_*` parameter (failing closed
+ *   silently to defaults with zero arbitrary string echo).
+ */
+
+const CLI_ALLOWLISTED_QUERY_KEYS = Object.freeze([
+  "cli_stage",
+  "cli_cmd",
+  "cli_scenario",
+  "cli_tab",
+] as const);
+
+const CLI_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const CLI_TOKEN_RE = /^[a-z0-9-]{1,64}$/;
+
+export interface CliBuilderShareState {
+  readonly stage: CliStageId;
+  readonly commandId: string;
+  readonly scenarioId: string;
+  readonly activeTab: CliOutputTabId;
+}
+
+export interface CliBuilderShareInput {
+  readonly stage?: unknown;
+  readonly commandId?: unknown;
+  readonly scenarioId?: unknown;
+  readonly activeTab?: unknown;
+}
+
+export interface ParsedCliBuilderParams extends CliBuilderShareState {
+  readonly hasExplicitParams: boolean;
+}
+
+export const DEFAULT_CLI_BUILDER_STATE: CliBuilderShareState = Object.freeze({
+  stage: DEFAULT_CLI_STAGE,
+  commandId: DEFAULT_CLI_COMMAND_ID,
+  scenarioId: DEFAULT_CLI_SCENARIO_ID,
+  activeTab: DEFAULT_CLI_OUTPUT_TAB,
+});
+
+function getSingleCliSearchParam(
+  params: URLSearchParams,
+  key: string
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  const val = values[0];
+  if (
+    val.length === 0 ||
+    val.length > MAX_CLI_TOKEN_LENGTH ||
+    CLI_CONTROL_CHAR_RE.test(val) ||
+    !CLI_TOKEN_RE.test(val)
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function freezeParsedCliParams(
+  state: CliBuilderShareState,
+  hasExplicitParams: boolean
+): ParsedCliBuilderParams {
+  return Object.freeze({
+    stage: state.stage,
+    commandId: state.commandId,
+    scenarioId: state.scenarioId,
+    activeTab: state.activeTab,
+    hasExplicitParams,
+  });
+}
+
+export function normalizeCliBuilderState(
+  input?: CliBuilderShareInput | null
+): CliBuilderShareState {
+  const safe =
+    input !== null && typeof input === "object"
+      ? (input as CliBuilderShareInput)
+      : {};
+
+  let stage: CliStageId = normalizeCliStage(safe.stage);
+  const explicitCmd = getCliCommandById(safe.commandId);
+
+  let command: CliCommandSpec;
+  if (explicitCmd) {
+    command = explicitCmd;
+    if (stage !== "all" && command.stage !== stage) {
+      stage = DEFAULT_CLI_STAGE;
+    }
+  } else if (stage !== "all") {
+    command = getCliCommandsByStage(stage)[0] ?? CLI_REFERENCE_COMMANDS[0];
+  } else {
+    command = CLI_REFERENCE_COMMANDS[0];
+  }
+
+  const scenario =
+    (typeof safe.scenarioId === "string"
+      ? CLI_SCENARIO_MAP_BY_COMMAND.get(command.id)?.get(safe.scenarioId)
+      : undefined) ?? command.scenarios[0];
+
+  const activeTab: CliOutputTabId = normalizeCliOutputTab(safe.activeTab);
+
+  return Object.freeze({
+    stage,
+    commandId: command.id,
+    scenarioId: scenario.id,
+    activeTab,
+  });
+}
+
+/**
+ * Parses `/docs/cli` query parameters (`cli_stage`, `cli_cmd`, `cli_scenario`,
+ * `cli_tab`) strictly against closed allowlists with up-front HPP duplicate-key
+ * rejection and zero arbitrary string echo.
+ */
+export function parseCliBuilderSearchParams(
+  search: string
+): ParsedCliBuilderParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_CLI_SEARCH_LENGTH ||
+    CLI_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedCliParams(DEFAULT_CLI_BUILDER_STATE, false);
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0 || query.startsWith("?")) {
+    return freezeParsedCliParams(DEFAULT_CLI_BUILDER_STATE, false);
+  }
+
+  const params = new URLSearchParams(query);
+
+  // Up-front HPP protection: any duplicated allowlisted key fails closed to defaults
+  for (const key of CLI_ALLOWLISTED_QUERY_KEYS) {
+    if (params.getAll(key).length > 1) {
+      return freezeParsedCliParams(DEFAULT_CLI_BUILDER_STATE, false);
+    }
+  }
+
+  let stage: CliStageId = DEFAULT_CLI_STAGE;
+  let cliStageValid = false;
+  let command: CliCommandSpec = CLI_REFERENCE_COMMANDS[0];
+  let cliCmdValid = false;
+  let scenario: CliScenarioPreset = command.scenarios[0];
+  let activeTab: CliOutputTabId = DEFAULT_CLI_OUTPUT_TAB;
+  let hasExplicitParams = false;
+
+  const rawStage = getSingleCliSearchParam(params, "cli_stage");
+  if (rawStage !== null && CLI_STAGE_SET.has(rawStage)) {
+    stage = rawStage as CliStageId;
+    cliStageValid = true;
+    hasExplicitParams = true;
+  }
+
+  const rawCmd = getSingleCliSearchParam(params, "cli_cmd");
+  const matchedCmd = rawCmd !== null ? getCliCommandById(rawCmd) : undefined;
+  if (matchedCmd) {
+    command = matchedCmd;
+    scenario = matchedCmd.scenarios[0];
+    cliCmdValid = true;
+    hasExplicitParams = true;
+    if (stage !== "all" && matchedCmd.stage !== stage) {
+      stage = DEFAULT_CLI_STAGE;
+    }
+  } else if (cliStageValid && stage !== "all") {
+    const stageCommands = getCliCommandsByStage(stage);
+    if (stageCommands.length > 0) {
+      command = stageCommands[0];
+      scenario = command.scenarios[0];
+    }
+  }
+
+  // Gate cli_scenario against partial-confusion when cli_cmd or cli_stage is invalid
+  const allowScenarioParam =
+    cliCmdValid ||
+    (!params.has("cli_cmd") && (!params.has("cli_stage") || cliStageValid));
+  if (allowScenarioParam) {
+    const rawScenario = getSingleCliSearchParam(params, "cli_scenario");
+    if (rawScenario !== null) {
+      const matchedScenario = CLI_SCENARIO_MAP_BY_COMMAND.get(command.id)?.get(
+        rawScenario
+      );
+      if (matchedScenario) {
+        scenario = matchedScenario;
+        hasExplicitParams = true;
+      }
+    }
+  }
+
+  const rawTab = getSingleCliSearchParam(params, "cli_tab");
+  if (rawTab !== null && CLI_OUTPUT_TAB_SET.has(rawTab)) {
+    activeTab = rawTab as CliOutputTabId;
+    hasExplicitParams = true;
+  }
+
+  return freezeParsedCliParams(
+    Object.freeze({
+      stage,
+      commandId: command.id,
+      scenarioId: scenario.id,
+      activeTab,
+    }),
+    hasExplicitParams
+  );
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs/cli#cli-command-builder`, omitting default
+ * values so shared links stay compact and strictly within the allowlisted ASCII charset.
+ */
+export function buildCliBuilderShareUrl(
+  state?: CliBuilderShareInput | null
+): string {
+  const normalized = normalizeCliBuilderState(state);
+  const stageCommands = getCliCommandsByStage(normalized.stage);
+  const defaultCommandForStage =
+    stageCommands[0] ?? CLI_REFERENCE_COMMANDS[0];
+  const resolvedCommand = resolveCliCommand(normalized.commandId);
+  const queryParts: string[] = [];
+
+  if (normalized.stage !== DEFAULT_CLI_STAGE) {
+    queryParts.push(`cli_stage=${normalized.stage}`);
+  }
+  if (normalized.commandId !== defaultCommandForStage.id) {
+    queryParts.push(`cli_cmd=${normalized.commandId}`);
+  }
+  if (normalized.scenarioId !== resolvedCommand.scenarios[0].id) {
+    queryParts.push(`cli_scenario=${normalized.scenarioId}`);
+  }
+  if (normalized.activeTab !== DEFAULT_CLI_OUTPUT_TAB) {
+    queryParts.push(`cli_tab=${normalized.activeTab}`);
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${CLI_SHARE_ORIGIN}${CLI_DOCS_CANONICAL_PATH}${queryString}#${CLI_DOCS_BUILDER_ANCHOR_ID}`;
+}
+
+/**
  * Generates a complete, zero-PII Markdown CLI runbook for the selected command
  * and RFC-2606 scenario, including verified flags, env vars, exit codes, POSIX-safe
- * command block, typed `mail.config.ts` block, and security/truthfulness notes.
+ * command block, typed `mail.config.ts` block, canonical reopen link, and
+ * security/truthfulness notes. Always reconstructs the canonical reopen URL
+ * strictly from normalized allowlist state (ignoring any untrusted `_shareUrl`).
  */
 export function formatCliCommandSpecMarkdown(
   commandId: unknown,
-  scenarioId?: unknown
+  scenarioId?: unknown,
+  _shareUrl?: string
 ): string {
+  void _shareUrl;
   const { command, scenario } = resolveCliCommandAndScenario(
     commandId,
     scenarioId
@@ -1735,6 +1996,10 @@ export function formatCliCommandSpecMarkdown(
 
   const cmdSnippet = buildCliCommandSnippet(command.id, scenario.id);
   const configSnippet = formatCliMailConfigTs(command.id, scenario.id);
+  const safeShareUrl = buildCliBuilderShareUrl({
+    commandId: command.id,
+    scenarioId: scenario.id,
+  });
 
   const argLines =
     command.argsAndOptions.length > 0
@@ -1763,6 +2028,7 @@ export function formatCliCommandSpecMarkdown(
     `- **Runtime Status**: ${command.statusBadge} (${command.summaryStatusLabel})`,
     `- **Selected Scenario**: ${scenario.label} (${scenario.modeBadge})`,
     `- **Prerequisites**: ${command.prerequisites}`,
+    `- **Reopen in CLI Builder**: ${safeShareUrl}`,
     "",
     "## Summary",
     command.summary,

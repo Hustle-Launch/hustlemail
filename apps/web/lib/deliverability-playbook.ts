@@ -22,11 +22,12 @@ import {
   PRO_SIGNUP_HREF,
 } from "@/lib/pricing-tiers";
 
-export * from "./deliverability-engine";
+import {
+  DELIVERABILITY_CANONICAL_PATH,
+  DELIVERABILITY_SIMULATOR_ANCHOR_ID,
+} from "./deliverability-engine";
 
-export const DELIVERABILITY_CANONICAL_PATH = "/docs/deliverability" as const;
-export const DELIVERABILITY_SIMULATOR_ANCHOR_ID =
-  "outbound-deliverability-simulator" as const;
+export * from "./deliverability-engine";
 
 export {
   OUTBOUND_DELIVERY_NOTE_FULL,

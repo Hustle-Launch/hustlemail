@@ -87,7 +87,7 @@ export const COMPARE_HUB_META = {
   title: "Compare HustleMail Architectures & Pricing Models",
   metaTitle: "Compare HustleMail",
   description:
-    "Compare flat-rate vs per-seat email, Gmail Send-As aliases, mail.config.ts vs admin consoles, BYO keys vs Pro, shared aliases, catch-all, and self-hosted OSS.",
+    "Compare flat-rate vs per-seat email, Cloudflare Email Routing, Gmail Send-As aliases, mail.config.ts, BYO vs Pro, shared boxes, and self-hosted OSS.",
   eyebrow: "Architecture & Pricing Comparisons",
   summary:
     "Objective architectural breakdowns grounded in HustleMail's open-source codebase and published pricing: Free Forever ($0 BYO keys), Pro ($8/month for 1 managed domain with unlimited mailboxes), Managed ($80/domain/month), and MIT Self-Hosted OSS.",
@@ -116,7 +116,7 @@ export const USE_CASES_HUB_META = {
   title: "HustleMail Use Cases for Founders, Developers & Agencies",
   metaTitle: "Use Cases",
   description:
-    "See how founders, consultants, fractional executives, developers, SaaS teams, multi-brand portfolios, support desks, and agencies run unlimited domain email.",
+    "See how founders, e-commerce and local businesses, consultants, developers, SaaS teams, portfolios, support desks, and agencies run domain email.",
   eyebrow: "Buyer-Intent Guides",
   summary:
     "Practical deployment patterns built on verified HustleMail capabilities—from Day 1 founder role inboxes and multi-client advisory practices to unified SaaS domains, support/ops routing, multi-brand portfolios, and white-glove agency operations.",
@@ -1053,6 +1053,162 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-cloudflare-email-routing",
+    defaultEstimatorPreset: "solo-founder",
+    eyebrow: "Full Mailboxes vs Forward-Only Routing",
+    title: "HustleMail vs Cloudflare Email Routing",
+    metaTitle: "HustleMail vs Cloudflare Email Routing",
+    metaDescription:
+      "Compare HustleMail custom-domain mailboxes ($0 BYO or $8/mo Pro) vs Cloudflare Email Routing: inbound forwarding vs Web Mail, outbound sending, CLI & API.",
+    summary:
+      "Cloudflare Email Routing forwards inbound custom-domain mail to an existing destination inbox, but provides no hosted mailbox UI, no native outbound sending layer, and no shared team inbox. HustleMail pairs cleanly with Cloudflare DNS to deliver real-time custom-domain mailboxes, verified Resend outbound, a CLI, REST API, and Git-tracked mail.config.ts.",
+    cardTag: "vs Cloudflare Routing",
+    ogSubtitle:
+      "Dedicated inbound + outbound mailboxes, Web Mail, CLI, REST API & mail.config.ts vs forward-only Cloudflare Email Routing.",
+    ogBadges: ["Full Inbox + Outbound", "CLI · REST API · Git", "$0 BYO · $8/mo Pro"],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "Dedicated HustleMail custom-domain mailboxes vs Cloudflare Email Routing",
+    leftColumnTitle: "HustleMail Dedicated Mailboxes (Inbound + Outbound)",
+    rightColumnTitle: "Cloudflare Email Routing (Forward-Only Inbound)",
+    comparisonRows: [
+      {
+        dimension: "Inbound storage & unified Web Mail UI",
+        leftLabel:
+          "Shipped Resend Inbound webhooks (Svix-verified POST /webhooks/resend) deliver directly into real-time Convex Web Mail with per-box threads, full-text search, keyboard shortcuts, draft recovery (excluding BCC), up to 50 Pro WCAG-AA labels, and up to 25 Pro inbox rules per mailbox.",
+        rightLabel:
+          "Forward-only inbound routing passes messages to an external destination mailbox with no native hosted mailbox storage, unified team inbox UI, shared labels, or multi-member RBAC.",
+      },
+      {
+        dimension: "Outbound sending & SPF/DKIM/DMARC alignment",
+        leftLabel:
+          "Native custom-domain outbound through Resend with fail-closed MX/SPF/2048-bit RSA DKIM checks, fallback-to-custom sender promotion, self-only test emails, domain-scoped suppressions, and 23-hour HMAC idempotent retries.",
+        rightLabel:
+          "No built-in outbound SMTP or custom-domain reply layer—sending as @yourdomain requires bolting on a separate outbound provider, custom reply-from config, and independent bounce tracking.",
+      },
+      {
+        dimension: "Config-as-code, CLI & REST API workflows",
+        leftLabel:
+          "Declare unlimited boxes, fan-out routes, OpenRouter spam thresholds, and attachment policies in Zod-validated mail.config.ts; deploy via @hustlemail/cli (including scoped CLOUDFLARE_API_TOKEN DNS automation) and integrate 10 Next.js API routes + 3 Convex HTTP actions.",
+        rightLabel:
+          "Managed through Cloudflare routing rules and optional custom Workers scripts focused on inbound forwarding, without a typed mailbox/rule schema or full send/retry REST API.",
+      },
+      {
+        dimension: "Cloudflare DNS compatibility & flat-rate tiers",
+        leftLabel:
+          "Keep Cloudflare as your authoritative DNS provider while replacing forward-only apex MX records with HustleMail MX/SPF/DKIM/DMARC—at $0/mo Free Forever (BYO keys, unlimited domains), $8/month Pro (1 managed domain, unlimited mailboxes), or $80/domain/month Managed.",
+        rightLabel:
+          "Suited to lightweight personal forwarding on Cloudflare zones, but graduating to writable team boxes, clean custom replies, and shared ops desks requires adding a dedicated mailbox host.",
+      },
+    ],
+    capabilitiesHeading:
+      "What HustleMail adds on top of your existing Cloudflare DNS zone",
+    capabilities: [
+      {
+        title: "Keep Cloudflare DNS with scoped token CLI automation",
+        detail:
+          "Run @hustlemail/cli deploy with a scoped CLOUDFLARE_API_TOKEN (Zone:Read + DNS:Edit) over native fetch to publish unified MX, SPF, 255-char split DKIM, DMARC, and mail.hustlelaunch.com CNAME records without leaving Cloudflare DNS.",
+      },
+      {
+        title: "End-to-end inbound + outbound under one domain",
+        detail:
+          "Receive mail through Svix-verified Resend Inbound webhooks into dedicated real-time Web Mail boxes and reply directly from verified @yourdomain addresses without forwarding-hop SPF breaks.",
+      },
+      {
+        title: "Two-stage spam AI, shared boxes & Pro inbox rules",
+        detail:
+          "Combine allowlists, blocklists, and OpenRouter AI spam scoring with explicit mail.config.ts routes, controlled '*' catch-all fallback, up to 50 custom labels, and up to 25 automated rules per box on Pro ($8/month).",
+      },
+      {
+        title: "Predictable domain pricing & MIT self-host exit",
+        detail:
+          "Start at $0/mo on Free Forever (BYO Resend, OpenRouter, Convex, Uploadthing), run 1 managed domain with unlimited mailboxes on Pro ($8/month), or scale white-glove ops on Managed ($80/domain/month)—with full MIT source code portability.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Upgrading From Forward-Only Routing",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) replacing forward-only rules with writable personal/shared mailboxes and Resend outbound.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "support", type: "shared" },
+    { name: "billing", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    support: ["support", "founder"],
+    billing: ["billing"],
+    "*": ["support"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pro ($8/month for 1 managed domain) includes unlimited mailboxes and routes outbound via Resend's shared IP pool (no inbox-placement guarantee). Shipped inbound uses Resend Inbound webhooks delivered to Convex (POST /webhooks/resend) with real-time Web Mail; standalone port-25 SMTP (packages/smtp), desktop IMAP proxy, and Managed ($80/domain/month) dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "Can I keep Cloudflare DNS when switching from Cloudflare Email Routing to HustleMail?",
+        answer:
+          "Yes. You keep Cloudflare as your authoritative DNS host and simply replace Cloudflare Email Routing's forward-only apex MX records with HustleMail's verified MX, SPF, 255-char split DKIM, and DMARC records—which @hustlemail/cli deploy can publish automatically using a scoped CLOUDFLARE_API_TOKEN.",
+      },
+      {
+        question:
+          "What can HustleMail do that Cloudflare Email Routing does not provide?",
+        answer:
+          "Cloudflare Email Routing is forward-only for inbound mail and has no hosted mailbox UI or native outbound sending. HustleMail provides real-time Convex Web Mail, writable personal and shared mailboxes, Resend custom-domain outbound with bounce suppression and 23-hour HMAC retries, OpenRouter spam AI, Pro custom labels and rules, a CLI, REST API, and Zod-validated mail.config.ts.",
+      },
+      {
+        question:
+          "What does HustleMail cost compared to stitching together forwarding and an outbound relay?",
+        answer:
+          "HustleMail offers Free Forever ($0/mo with your own Resend, OpenRouter, Convex, and Uploadthing keys across unlimited domains), Pro ($8/month flat for 1 managed domain with unlimited mailboxes), Managed ($80/domain/month for white-glove migration and DNS assistance), and MIT Self-Hosted OSS.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Step-by-step Cloudflare DNS cutover, merged SPF limits, and RFC 1035 255-char split DKIM formatting.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "Outbound Deliverability & Retry Playbook",
+        description:
+          "Simulate Resend domain sync, fallback-to-custom sender promotion, bounce suppressions, and HMAC retries.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "CLI & mail.config.ts Reference Playbook",
+        description:
+          "Build POSIX-safe @hustlemail/cli commands including scoped CLOUDFLARE_API_TOKEN DNS automation.",
+        href: "/docs/cli#cli-command-builder",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Trace OpenRouter spam thresholds, shared-box routing, catch-all fallback, and Pro inbox rules live.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -1968,6 +2124,166 @@ export default defineMailConfig({
         title: "DNS Readiness Pre-Flight Checklist",
         description:
           "Verify Pro, Free BYO, or Self-Hosted DNS steps on an illustrative example.com setup before switching records.",
+        href: "/demo#dns-checklist",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "ecommerce-and-local-business-domain-email",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Use Case · E-Commerce & Local Businesses",
+    title: "E-Commerce & Local Business Domain Email",
+    metaTitle: "E-Commerce & Local Business Domain Email",
+    metaDescription:
+      "Run orders@, support@, returns@, wholesale@, and hello@ for e-commerce brands and local businesses without per-seat fees—$0 BYO, $8/mo Pro, or $80/domain.",
+    summary:
+      "E-commerce storefronts and local service businesses depend on clear customer-facing addresses—orders@, support@, returns@, wholesale@, and hello@—yet per-seat mail suites charge extra for every desk and seasonal hire. HustleMail runs unlimited role and staff mailboxes in real-time Web Mail with flat-rate domain pricing.",
+    cardTag: "E-Commerce & Local",
+    ogSubtitle:
+      "Run orders@, support@, returns@, wholesale@, and hello@ across storefronts without per-seat mailbox inflation.",
+    ogBadges: [
+      "orders@ · support@ · returns@",
+      "$0 BYO · $8/mo Pro",
+      "Zero Per-Seat Bloat",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: {
+      label: "Estimate Storefront Cost",
+      href: "/pricing#estimator",
+    },
+    comparisonHeading:
+      "Single-storefront and multi-location domain email on HustleMail vs per-seat suites",
+    leftColumnTitle: "HustleMail Storefront & Role Architecture",
+    rightColumnTitle: "Traditional Per-Seat Business Mail",
+    comparisonRows: [
+      {
+        dimension: "Department desks (orders@, support@, returns@, wholesale@)",
+        leftLabel:
+          "Create unlimited personal, shared, and forwarding alias boxes on 1 managed storefront domain for $8/month flat on Pro—or $0/mo on Free Forever (BYO keys)—so every department gets a real writable mailbox.",
+        rightLabel:
+          "Each dedicated department box or staff seat adds recurring monthly per-mailbox fees, forcing storefronts to dump orders, returns, and wholesale inquiries into one noisy inbox.",
+      },
+      {
+        dimension: "Seasonal staff, fulfillment & local dispatch teams",
+        leftLabel:
+          "Add or rotate storefront associates and fulfillment teammates via verified Clerk consent invitations and mailbox RBAC without scaling your monthly seat bill.",
+        rightLabel:
+          "Holiday fulfillment hires, front-desk shifts, and part-time estimators trigger extra paid seat licenses every time headcount fluctuates.",
+      },
+      {
+        dimension: "Customer reply trust & bounce hygiene",
+        leftLabel:
+          "Verified MX, merged SPF, 255-char split RSA-2048 DKIM, Resend custom-domain sync, self-only test emails, domain-scoped suppression lists, and 23-hour HMAC idempotent retries keep order and quote replies clean.",
+        rightLabel:
+          "Unaligned forwarding aliases and manually maintained distribution lists risk customer replies landing in spam or bouncing silently.",
+      },
+      {
+        dimension: "Multi-storefront & multi-location expansion",
+        leftLabel:
+          "Pro ($8/month) covers 1 managed storefront domain with unlimited mailboxes; multi-brand or multi-location operators run unlimited domains at $0/mo on Free Forever (BYO keys) or $80/domain/month on Managed with white-glove DNS setup.",
+        rightLabel:
+          "Adding a second brand domain or regional service location multiplies per-seat subscriptions and splits admin consoles.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified HustleMail workflows built for storefront & service teams",
+    capabilities: [
+      {
+        title: "Dedicated shared desks for orders, returns & wholesale",
+        detail:
+          "Route orders@, support@, returns@, wholesale@, and hello@ cleanly in mail.config.ts so customer tickets, vendor POs, and local quote requests stay organized in real-time Convex Web Mail.",
+      },
+      {
+        title: "Two-stage spam AI & Pro inbox automation rules",
+        detail:
+          "Filter storefront form spam with allowlists, blocklists, and OpenRouter AI thresholds, then auto-tag urgent returns or wholesale quotes using up to 50 custom WCAG-AA labels and up to 25 Pro inbox rules per mailbox.",
+      },
+      {
+        title: "Protected order attachments & offline draft recovery",
+        detail:
+          "Stream customer photos, invoices, and return labels securely via auth-scoped attachment downloads (zero public storage URLs) and protect long replies with debounced draft auto-save (excluding BCC from local storage).",
+      },
+      {
+        title: "Fail-closed deliverability & pre-flight DNS checks",
+        detail:
+          "Verify core MX/SPF/DKIM and Resend domain status before sending from @yourdomain, run a self-only test email, and rely on automatic domain-scoped hard-bounce suppressions.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Storefront & Local Business Desks",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) separating orders@, support@, returns@, wholesale@, and hello@ with zero per-seat fees.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "orders", displayName: "Order Fulfillment", type: "shared" },
+    { name: "support", displayName: "Customer Support", type: "shared" },
+    { name: "returns", displayName: "Returns Desk", type: "shared" },
+    { name: "wholesale", displayName: "Wholesale & B2B", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["support"] },
+  ],
+  routes: {
+    orders: ["orders", "support"],
+    support: ["support"],
+    returns: ["returns", "support"],
+    wholesale: ["wholesale"],
+    "*": ["support"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pro ($8/month) covers 1 managed storefront domain with unlimited mailboxes, Pro custom labels, and Pro inbox rules, routing outbound via Resend's shared IP pool (no inbox-placement guarantee). Multi-storefront teams use Free Forever ($0/mo BYO keys for unlimited domains) or Managed ($80/domain/month for white-glove migration and DNS assistance). Real-time Web Mail is live today; desktop IMAP proxy and dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "Can our storefront run orders@, support@, returns@, wholesale@, and hello@ for $8/month total?",
+        answer:
+          "Yes. HustleMail Pro costs $8/month flat for 1 managed domain and includes unlimited personal, shared, and alias mailboxes, routes, and rules—so every storefront desk and staff mailbox fits under one flat monthly rate.",
+      },
+      {
+        question:
+          "How should an e-commerce brand or local business with multiple domains choose a HustleMail tier?",
+        answer:
+          "Pro ($8/month) covers 1 managed domain with unlimited mailboxes. Operators running multiple storefronts or regional service domains use Free Forever ($0/mo BYO keys with unlimited domains) or Managed ($80/domain/month) for white-glove migration, DNS setup, mail.config.ts review, 1TB monthly file bandwidth, and priority Slack support.",
+      },
+      {
+        question:
+          "How does HustleMail keep high-volume storefront inboxes organized without losing customer replies?",
+        answer:
+          "Explicit mail.config.ts routes split orders@, returns@, wholesale@, and support@ into dedicated shared mailboxes, OpenRouter spam AI filters noise before it hits the queue, and Pro unlocks up to 50 custom WCAG-AA labels and 25 automated inbox rules per writable mailbox alongside bounce suppression and 23-hour HMAC outbound retries.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Test shared storefront routing, catch-all fallback, OpenRouter spam thresholds, and Pro inbox automation live.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "Outbound Deliverability & Retry Playbook",
+        description:
+          "Trace Resend domain sync, custom-domain sender verification, bounce suppressions, and 23-hour HMAC retries.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "DNS Readiness Pre-Flight Checklist",
+        description:
+          "Walk through MX, SPF, 255-char DKIM, and DMARC readiness steps on an illustrative example.com storefront.",
         href: "/demo#dns-checklist",
       },
     ],

@@ -1,6 +1,7 @@
 /**
- * Pure, zero-import simulation engine, RFC-2606 scenario allowlists, and mirrored
- * runtime helpers for `/docs/deliverability#outbound-deliverability-simulator`.
+ * Pure, zero-import simulation engine, RFC-2606 scenario allowlists, prototype-safe
+ * URL scenario deep-link helpers, and mirrored runtime helpers for
+ * `/docs/deliverability#outbound-deliverability-simulator`.
  *
  * Security & Isolation invariants:
  * - ZERO imports of any kind (safe under both Vercel Root Directory `apps/web` and
@@ -8,11 +9,20 @@
  * - Cross-tested 1:1 against `convex/lib/{delivery,outbound,outbound_worker,resend_domains,
  *   dkim_shared,sent_receipt,pro_gate,limits,domains}.ts` in `tests/convex.test.js` and
  *   `apps/web/acquisition.test.js`.
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads, ZERO free-text PII.
+ * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history globals, ZERO free-text PII.
  * - Prototype-key-safe `ReadonlyMap`/`ReadonlySet` lookups; exact 16-line trace output,
  *   `<= 24`-char badges, and `<= 120`-char step summaries across all 80 states for `0.0px` CLS.
  * @module lib/deliverability-engine
  */
+
+export const DELIVERABILITY_SHARE_ORIGIN =
+  "https://mail.hustlelaunch.com" as const;
+export const DELIVERABILITY_CANONICAL_PATH = "/docs/deliverability" as const;
+export const DELIVERABILITY_SIMULATOR_ANCHOR_ID =
+  "outbound-deliverability-simulator" as const;
+
+export const MAX_DELIVERABILITY_SEARCH_LENGTH = 512 as const;
+export const MAX_DELIVERABILITY_TOKEN_LENGTH = 48 as const;
 
 export const DELIVERABILITY_DOMAIN = "example.com" as const;
 export const DELIVERABILITY_FALLBACK_DOMAIN = "mail.hustlelaunch.com" as const;
@@ -1723,4 +1733,172 @@ export function formatDeliverabilityTraceOutput(
   ];
 
   return lines.join("\n");
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Prototype-Safe Shareable Scenario Deep-Link Helpers           */
+/* -------------------------------------------------------------------------- */
+
+const DELIVERABILITY_ALLOWLISTED_QUERY_KEYS = Object.freeze([
+  "dlv_scenario",
+  "dlv_domain",
+  "dlv_plan",
+  "dlv_mode",
+] as const);
+
+const DELIVERABILITY_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const DELIVERABILITY_TOKEN_RE = /^[a-z0-9-]{1,48}$/;
+
+export interface ParsedDeliverabilityParams extends DeliverabilitySelection {
+  readonly hasExplicitParams: boolean;
+}
+
+function getSingleDeliverabilitySearchParam(
+  params: URLSearchParams,
+  key: string
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  const val = values[0];
+  if (
+    val.length === 0 ||
+    val.length > MAX_DELIVERABILITY_TOKEN_LENGTH ||
+    DELIVERABILITY_CONTROL_CHAR_RE.test(val) ||
+    !DELIVERABILITY_TOKEN_RE.test(val)
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function freezeParsedDeliverabilityParams(
+  selection: DeliverabilitySelection,
+  hasExplicitParams: boolean
+): ParsedDeliverabilityParams {
+  return Object.freeze({
+    scenarioId: selection.scenarioId,
+    domainState: selection.domainState,
+    planId: selection.planId,
+    deliveryMode: selection.deliveryMode,
+    hasExplicitParams,
+  });
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `/docs/deliverability`
+ * simulator query parameters (`dlv_scenario`, `dlv_domain`, `dlv_plan`,
+ * `dlv_mode`). Rejects overlong strings, raw or decoded control chars, `#`,
+ * double-leading-`?` smuggling, prototype keys, unknown IDs, and HPP duplicate
+ * keys on any allowlisted `dlv_*` param — failing closed silently with zero
+ * arbitrary string echo.
+ */
+export function parseDeliverabilitySearchParams(
+  search: string
+): ParsedDeliverabilityParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_DELIVERABILITY_SEARCH_LENGTH ||
+    DELIVERABILITY_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedDeliverabilityParams(
+      DEFAULT_DELIVERABILITY_SELECTION,
+      false
+    );
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0 || query.startsWith("?")) {
+    return freezeParsedDeliverabilityParams(
+      DEFAULT_DELIVERABILITY_SELECTION,
+      false
+    );
+  }
+
+  const params = new URLSearchParams(query);
+
+  // Up-front HPP protection: any duplicated allowlisted key fails closed to defaults
+  for (const key of DELIVERABILITY_ALLOWLISTED_QUERY_KEYS) {
+    if (params.getAll(key).length > 1) {
+      return freezeParsedDeliverabilityParams(
+        DEFAULT_DELIVERABILITY_SELECTION,
+        false
+      );
+    }
+  }
+
+  let scenarioId: DeliverabilityScenarioId =
+    DEFAULT_DELIVERABILITY_SELECTION.scenarioId;
+  let domainState: DeliverabilityDomainStateId =
+    DEFAULT_DELIVERABILITY_SELECTION.domainState;
+  let planId: DeliverabilityPlanId = DEFAULT_DELIVERABILITY_SELECTION.planId;
+  let deliveryMode: DeliverabilityModeId =
+    DEFAULT_DELIVERABILITY_SELECTION.deliveryMode;
+  let hasExplicitParams = false;
+
+  const rawScenario = getSingleDeliverabilitySearchParam(
+    params,
+    "dlv_scenario"
+  );
+  if (rawScenario !== null && SCENARIO_MAP.has(rawScenario)) {
+    scenarioId = rawScenario as DeliverabilityScenarioId;
+    hasExplicitParams = true;
+  }
+
+  const rawDomain = getSingleDeliverabilitySearchParam(params, "dlv_domain");
+  if (rawDomain !== null && DOMAIN_STATE_MAP.has(rawDomain)) {
+    domainState = rawDomain as DeliverabilityDomainStateId;
+    hasExplicitParams = true;
+  }
+
+  const rawPlan = getSingleDeliverabilitySearchParam(params, "dlv_plan");
+  if (rawPlan !== null && PLAN_MAP.has(rawPlan)) {
+    planId = rawPlan as DeliverabilityPlanId;
+    hasExplicitParams = true;
+  }
+
+  const rawMode = getSingleDeliverabilitySearchParam(params, "dlv_mode");
+  if (rawMode !== null && MODE_MAP.has(rawMode)) {
+    deliveryMode = rawMode as DeliverabilityModeId;
+    hasExplicitParams = true;
+  }
+
+  return freezeParsedDeliverabilityParams(
+    Object.freeze({ scenarioId, domainState, planId, deliveryMode }),
+    hasExplicitParams
+  );
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs/deliverability#outbound-deliverability-simulator`,
+ * omitting default values so shared links stay compact and strictly allowlisted.
+ */
+export function buildDeliverabilityShareUrl(
+  rawInput?: Partial<Record<keyof DeliverabilitySelection, unknown>> | null
+): string {
+  const safe =
+    rawInput !== null && typeof rawInput === "object" ? rawInput : {};
+  const scenarioId = normalizeDeliverabilityScenarioId(safe.scenarioId);
+  const domainState = normalizeDeliverabilityDomainState(safe.domainState);
+  const planId = normalizeDeliverabilityPlanId(safe.planId);
+  const deliveryMode = normalizeDeliverabilityModeId(safe.deliveryMode);
+
+  const queryParts: string[] = [];
+  if (scenarioId !== DEFAULT_DELIVERABILITY_SELECTION.scenarioId) {
+    queryParts.push(`dlv_scenario=${scenarioId}`);
+  }
+  if (domainState !== DEFAULT_DELIVERABILITY_SELECTION.domainState) {
+    queryParts.push(`dlv_domain=${domainState}`);
+  }
+  if (planId !== DEFAULT_DELIVERABILITY_SELECTION.planId) {
+    queryParts.push(`dlv_plan=${planId}`);
+  }
+  if (deliveryMode !== DEFAULT_DELIVERABILITY_SELECTION.deliveryMode) {
+    queryParts.push(`dlv_mode=${deliveryMode}`);
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${DELIVERABILITY_SHARE_ORIGIN}${DELIVERABILITY_CANONICAL_PATH}${queryString}#${DELIVERABILITY_SIMULATOR_ANCHOR_ID}`;
 }

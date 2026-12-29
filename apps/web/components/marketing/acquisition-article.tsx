@@ -316,24 +316,30 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
           >
             Related HustleMail guides
           </h2>
-          <div className="grid sm:grid-cols-3 gap-4">
+          <div
+            className={
+              page.relatedLinks.length === 4
+                ? "grid sm:grid-cols-2 lg:grid-cols-4 gap-4"
+                : "grid sm:grid-cols-3 gap-4"
+            }
+          >
             {page.relatedLinks.map((link) => (
               <a
                 key={link.href}
                 href={link.href}
-                className="group rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors"
+                className="group min-w-0 rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors"
               >
-                <div className="space-y-1.5">
-                  <h3 className="text-base font-semibold text-white group-hover:text-accent-300 transition-colors">
+                <div className="space-y-1.5 min-w-0">
+                  <h3 className="text-base font-semibold text-white group-hover:text-accent-300 transition-colors break-words">
                     {link.title}
                   </h3>
-                  <p className="text-sm text-zinc-400 leading-relaxed">
+                  <p className="text-sm text-zinc-400 leading-relaxed break-words">
                     {link.description}
                   </p>
                 </div>
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-accent-300">
                   Read guide
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 </span>
               </a>
             ))}

@@ -253,9 +253,12 @@ import {
   DELIVERABILITY_PLAN_IDS,
   DELIVERABILITY_SCENARIOS,
   DELIVERABILITY_SCENARIO_IDS,
+  DELIVERABILITY_SHARE_ORIGIN,
   DELIVERABILITY_SIMULATOR_ANCHOR_ID,
   DELIVERABILITY_SIMULATOR_CTAS,
   DELIVERABILITY_TRACE_LINE_COUNT,
+  MAX_DELIVERABILITY_SEARCH_LENGTH,
+  MAX_DELIVERABILITY_TOKEN_LENGTH,
   RUNTIME_DNS_VERIFY_LEASE_MS,
   RUNTIME_HMAC_CLOCK_SKEW_MS,
   RUNTIME_HMAC_DOMAIN_LABELS,
@@ -296,6 +299,7 @@ import {
   RUNTIME_SVIX_TOLERANCE_SECONDS,
   RUNTIME_TEST_EMAIL_COOLDOWN_MS,
   RUNTIME_WORKER_ATTACHMENT_CONCURRENCY,
+  buildDeliverabilityShareUrl,
   checkDeliverabilityFromAddressAllowed,
   evaluateDeliverabilityTrace,
   formatDeliverabilityTraceOutput,
@@ -305,6 +309,7 @@ import {
   normalizeDeliverabilityModeId,
   normalizeDeliverabilityPlanId,
   normalizeDeliverabilityScenarioId,
+  parseDeliverabilitySearchParams,
 } from "./lib/deliverability-playbook";
 import {
   ALLOWED_SECURITY_SURFACE_EVENTS,
@@ -492,16 +497,21 @@ import {
   CLI_PACKAGE_VERSION,
   CLI_REFERENCE_COMMANDS,
   CLI_REF_ANALYTICS_CUSTOM_EVENT,
+  CLI_SHARE_ORIGIN,
   CLI_STAGE_IDS,
   CLI_VERIFIED_ENV_VARS,
+  DEFAULT_CLI_BUILDER_STATE,
   DEFAULT_CLI_COMMAND_ID,
   DEFAULT_CLI_OUTPUT_TAB,
   DEFAULT_CLI_SCENARIO_ID,
   DEFAULT_CLI_STAGE,
+  MAX_CLI_SEARCH_LENGTH,
+  MAX_CLI_TOKEN_LENGTH,
   TOTAL_CLI_ENV_VARS,
   TOTAL_DOCUMENTED_CLI_COMMANDS,
   TOTAL_STUB_CLI_COMMANDS,
   TOTAL_WORKING_CLI_COMMANDS,
+  buildCliBuilderShareUrl,
   buildCliCommandSnippet,
   buildCliRefTelemetryAttributes,
   emitCliRefTelemetryEvent,
@@ -516,6 +526,7 @@ import {
   isAllowedCliRefSurfaceEvent,
   normalizeCliOutputTab,
   normalizeCliStage,
+  parseCliBuilderSearchParams,
 } from "./lib/cli-reference-playbook";
 import nextConfig from "./next.config";
 import robots from "./app/robots";
@@ -569,6 +580,50 @@ import * as termsOgRoute from "./app/terms/opengraph-image";
 import * as termsTwitterRoute from "./app/terms/twitter-image";
 
 const PNG_MAGIC_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function extractJsxSelfClosingTags(code, tagName) {
+  const tags = [];
+  const openRe = new RegExp(`<${tagName}\\b`, "gi");
+  let match;
+  while ((match = openRe.exec(code)) !== null) {
+    let i = match.index + match[0].length;
+    let braceDepth = 0;
+    let quote = null;
+    while (i < code.length) {
+      const ch = code[i];
+      if (quote) {
+        if (ch === "\\" && i + 1 < code.length) {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === "{") {
+        braceDepth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+        i += 1;
+        continue;
+      }
+      if (braceDepth === 0 && ch === ">") {
+        tags.push(code.slice(match.index, i + 1));
+        break;
+      }
+      i += 1;
+    }
+  }
+  return tags;
+}
 
 async function expectNotFoundThrow(fn) {
   let caught;
@@ -1077,8 +1132,10 @@ describe("estimator pure-client shareable deep-links and Markdown summary", () =
       "/pricing",
       "/compare/self-hosted-oss-vs-managed-pro-email",
       "/compare/custom-domain-email-vs-gmail-aliases",
+      "/compare/hustlemail-vs-cloudflare-email-routing",
       "/use-cases/saas-transactional-and-team-domain-email",
       "/use-cases/consultants-and-fractional-executives",
+      "/use-cases/ecommerce-and-local-business-domain-email",
       agencyDetailPath,
     ];
     for (const basePath of basePaths) {
@@ -1218,7 +1275,7 @@ describe("estimator pure-client shareable deep-links and Markdown summary", () =
 });
 
 describe("allowlisted /compare and /use-cases routes and static params", () => {
-  test("exact 7+7 slug allowlists, valid preset mappings, hub jump strips, and prototype/traversal rejection", () => {
+  test("exact 8+8 slug allowlists, valid preset mappings, hub jump strips, and prototype/traversal rejection", () => {
     expect(COMPARE_SLUGS).toEqual([
       "flat-rate-vs-per-seat-email",
       "config-as-code-vs-admin-console-email",
@@ -1227,6 +1284,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       "custom-domain-catch-all-vs-routed-inboxes",
       "self-hosted-oss-vs-managed-pro-email",
       "custom-domain-email-vs-gmail-aliases",
+      "hustlemail-vs-cloudflare-email-routing",
     ]);
     expect(USE_CASE_SLUGS).toEqual([
       "founder-and-indie-team-mailboxes",
@@ -1236,6 +1294,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       "support-and-ops-inbox-routing",
       "saas-transactional-and-team-domain-email",
       "consultants-and-fractional-executives",
+      "ecommerce-and-local-business-domain-email",
     ]);
 
     const validPresetIds = new Set(ESTIMATOR_PRESETS.map((p) => p.id));
@@ -1325,6 +1384,43 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
     expect(consultantsUseCase.codeBlock?.code).toContain('domain: "example.com"');
     expect(consultantsUseCase.codeBlock?.code).not.toMatch(/apiKey/i);
 
+    const cloudflareCompare = getComparePage(
+      "hustlemail-vs-cloudflare-email-routing"
+    );
+    expect(cloudflareCompare.title.length).toBeLessThanOrEqual(48);
+    expect(`${cloudflareCompare.metaTitle} | HustleMail`.length).toBeLessThanOrEqual(60);
+    expect(cloudflareCompare.metaDescription.length).toBeGreaterThanOrEqual(120);
+    expect(cloudflareCompare.metaDescription.length).toBeLessThanOrEqual(160);
+    expect(cloudflareCompare.ogBadges).toHaveLength(3);
+    expect(cloudflareCompare.defaultEstimatorPreset).toBe("solo-founder");
+    expect(cloudflareCompare.secondaryCta.href).toBe("/pricing#estimator");
+    expect(cloudflareCompare.relatedLinks.map((l) => l.href)).toEqual([
+      "/docs/dns#formatter",
+      "/docs/deliverability#outbound-deliverability-simulator",
+      "/docs/cli#cli-command-builder",
+      "/docs/spam-and-routing#simulator",
+    ]);
+    expect(cloudflareCompare.codeBlock?.code).toContain('domain: "example.com"');
+    expect(cloudflareCompare.codeBlock?.code).not.toMatch(/apiKey|gmail\.com/i);
+
+    const ecommerceUseCase = getUseCasePage(
+      "ecommerce-and-local-business-domain-email"
+    );
+    expect(ecommerceUseCase.title.length).toBeLessThanOrEqual(48);
+    expect(`${ecommerceUseCase.metaTitle} | HustleMail`.length).toBeLessThanOrEqual(60);
+    expect(ecommerceUseCase.metaDescription.length).toBeGreaterThanOrEqual(120);
+    expect(ecommerceUseCase.metaDescription.length).toBeLessThanOrEqual(160);
+    expect(ecommerceUseCase.ogBadges).toHaveLength(3);
+    expect(ecommerceUseCase.defaultEstimatorPreset).toBe("growing-team");
+    expect(ecommerceUseCase.secondaryCta.href).toBe("/pricing#estimator");
+    expect(ecommerceUseCase.relatedLinks.map((l) => l.href)).toEqual([
+      "/docs/spam-and-routing#simulator",
+      "/docs/deliverability#outbound-deliverability-simulator",
+      "/demo#dns-checklist",
+    ]);
+    expect(ecommerceUseCase.codeBlock?.code).toContain('domain: "example.com"');
+    expect(ecommerceUseCase.codeBlock?.code).not.toMatch(/apiKey|gmail\.com/i);
+
     // Verify new codeBlock configs validate strictly against @hustlemail/config
     for (const sampleConfig of [
       {
@@ -1349,6 +1445,39 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
           { name: "hello", type: "alias", forwardTo: ["founder"] },
         ],
         routes: { advisory: ["advisory", "founder"], billing: ["billing"], "*": ["founder"] },
+        spam: { provider: "openrouter", model: "meta-llama/llama-3.2-3b-instruct:free", threshold: 0.7 },
+        attachments: { maxSize: "10mb", largeFileStrategy: "store", storageProvider: "convex" },
+        outbound: { provider: "resend" },
+      },
+      {
+        domain: "example.com",
+        boxes: [
+          "founder",
+          { name: "support", type: "shared" },
+          { name: "billing", type: "shared" },
+          { name: "hello", type: "alias", forwardTo: ["founder"] },
+        ],
+        routes: { support: ["support", "founder"], billing: ["billing"], "*": ["support"] },
+        spam: { provider: "openrouter", model: "meta-llama/llama-3.2-3b-instruct:free", threshold: 0.7 },
+        attachments: { maxSize: "10mb", largeFileStrategy: "store", storageProvider: "convex" },
+        outbound: { provider: "resend" },
+      },
+      {
+        domain: "example.com",
+        boxes: [
+          { name: "orders", displayName: "Order Fulfillment", type: "shared" },
+          { name: "support", displayName: "Customer Support", type: "shared" },
+          { name: "returns", displayName: "Returns Desk", type: "shared" },
+          { name: "wholesale", displayName: "Wholesale & B2B", type: "shared" },
+          { name: "hello", type: "alias", forwardTo: ["support"] },
+        ],
+        routes: {
+          orders: ["orders", "support"],
+          support: ["support"],
+          returns: ["returns", "support"],
+          wholesale: ["wholesale"],
+          "*": ["support"],
+        },
         spam: { provider: "openrouter", model: "meta-llama/llama-3.2-3b-instruct:free", threshold: 0.7 },
         attachments: { maxSize: "10mb", largeFileStrategy: "store", storageProvider: "convex" },
         outbound: { provider: "resend" },
@@ -1540,9 +1669,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(normalizeCanonicalPath("/use-cases///")).toBe("/use-cases");
   });
 
-  test("all 29 sitemap URLs match normalized canonical paths cleanly", () => {
+  test("all 31 sitemap URLs match normalized canonical paths cleanly", () => {
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toHaveLength(29);
+    expect(urls).toHaveLength(31);
     expect(urls).toContain(
       `${SITE_URL}/compare/self-hosted-oss-vs-managed-pro-email`
     );
@@ -1550,10 +1679,16 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       `${SITE_URL}/compare/custom-domain-email-vs-gmail-aliases`
     );
     expect(urls).toContain(
+      `${SITE_URL}/compare/hustlemail-vs-cloudflare-email-routing`
+    );
+    expect(urls).toContain(
       `${SITE_URL}/use-cases/saas-transactional-and-team-domain-email`
     );
     expect(urls).toContain(
       `${SITE_URL}/use-cases/consultants-and-fractional-executives`
+    );
+    expect(urls).toContain(
+      `${SITE_URL}/use-cases/ecommerce-and-local-business-domain-email`
     );
     expect(urls).toContain(`${SITE_URL}/docs`);
     expect(urls).toContain(`${SITE_URL}/docs/dns`);
@@ -1572,7 +1707,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 28 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+  test("all 30 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
     expect(docsPageRoute.dynamic).toBe("force-static");
     expect(docsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(DOCS_OG_ALT);
     expect(docsOgRoute.alt).toBe(DOCS_OG_ALT);
@@ -1772,8 +1907,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       seenTwitterUrls.add(meta.twitter.images[0].url);
     }
 
-    expect(seenOgUrls.size).toBe(28);
-    expect(seenTwitterUrls.size).toBe(28);
+    expect(seenOgUrls.size).toBe(30);
+    expect(seenTwitterUrls.size).toBe(30);
 
     for (const badSlug of ["unknown-slug", "__proto__", "constructor"]) {
       await expectNotFoundThrow(() =>
@@ -1789,7 +1924,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 32 force-static OG/Twitter PNG route modules (56 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
+  test("all 32 force-static OG/Twitter PNG route modules (60 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
     const staticOgRoutes = [
       ["app/pricing/opengraph-image.tsx", pricingOgRoute],
       ["app/pricing/twitter-image.tsx", pricingTwitterRoute],
@@ -1893,7 +2028,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       }
     }
 
-    expect(concreteRenders).toBe(56);
+    expect(concreteRenders).toBe(60);
 
     const cardSrc = stripComments(
       readFileSync(join(WEB_ROOT, "lib/og-card.tsx"), "utf8")
@@ -1903,9 +2038,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(cardSrc).not.toMatch(/https?:\/\/fonts\./i);
   });
 
-  test("next.config.ts headers() configures /llms.txt and all 56 allowlisted OG/Twitter PNG routes (61 total rules) without caching or mislabeling unknown-slug 404s", async () => {
+  test("next.config.ts headers() configures /llms.txt and all 60 allowlisted OG/Twitter PNG routes (65 total rules) without caching or mislabeling unknown-slug 404s", async () => {
     const headerRules = await nextConfig.headers();
-    expect(headerRules).toHaveLength(61);
+    expect(headerRules).toHaveLength(65);
     const bySource = new Map(headerRules.map((rule) => [rule.source, rule.headers]));
 
     const llmsHeaders = new Map(
@@ -1956,7 +2091,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
         `/use-cases/${slug}/twitter-image`,
       ]),
     ];
-    expect(expectedConcreteOgPaths).toHaveLength(56);
+    expect(expectedConcreteOgPaths).toHaveLength(60);
 
     for (const path of expectedConcreteOgPaths) {
       const hMap = new Map(
@@ -2090,7 +2225,7 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
       expect(collection.breadcrumb["@id"]).toBe(breadcrumb["@id"]);
 
       expect(itemList.itemListElement.map((i) => i.position)).toEqual([
-        1, 2, 3, 4, 5, 6, 7,
+        1, 2, 3, 4, 5, 6, 7, 8,
       ]);
       for (const item of itemList.itemListElement) {
         expect(item.url.startsWith(`${SITE_URL}${hub.path}/`)).toBe(true);
@@ -2970,6 +3105,12 @@ describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/
       "cli_ref_cta_clicked",
     ]);
     expect(
+      isAllowedCliRefSurfaceEvent("docs_cli_builder", "cli_ref_link_copied")
+    ).toBe(true);
+    expect(
+      isAllowedCliRefSurfaceEvent("docs_cli_page", "cli_ref_link_copied")
+    ).toBe(false);
+    expect(
       isAllowedCliRefSurfaceEvent("docs_cli_page", "cli_ref_command_copied")
     ).toBe(false);
     expect(
@@ -3044,6 +3185,205 @@ describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/
     expect(totalScenarios).toBe(24);
     expect(DEFAULT_CLI_COMMAND_ID).toBe("setup");
     expect(DEFAULT_CLI_SCENARIO_ID).toBe("setup-example-domain");
+
+    // Shareable CLI scenario deep-links: origin parity, default omission, round-trip, HPP & adversarial fail-closed
+    expect(CLI_SHARE_ORIGIN).toBe(SITE_URL);
+    expect(buildCliBuilderShareUrl(DEFAULT_CLI_BUILDER_STATE)).toBe(
+      `${SITE_URL}/docs/cli#${CLI_DOCS_BUILDER_ANCHOR_ID}`
+    );
+    expect(buildCliBuilderShareUrl(null)).toBe(
+      `${SITE_URL}/docs/cli#${CLI_DOCS_BUILDER_ANCHOR_ID}`
+    );
+    expect(buildCliBuilderShareUrl({ stage: "deploy-dns" })).toBe(
+      `${SITE_URL}/docs/cli?cli_stage=deploy-dns#${CLI_DOCS_BUILDER_ANCHOR_ID}`
+    );
+
+    const parsedEmpty = parseCliBuilderSearchParams("");
+    expect(Object.isFrozen(parsedEmpty)).toBe(true);
+    expect(parsedEmpty).toEqual({
+      ...DEFAULT_CLI_BUILDER_STATE,
+      hasExplicitParams: false,
+    });
+
+    // Valid combinations, stage-only auto-selecting first command in stage, conflicting stage+cmd reconciliation
+    expect(parseCliBuilderSearchParams("?cli_stage=deploy-dns")).toEqual({
+      stage: "deploy-dns",
+      commandId: "dns",
+      scenarioId: "dns-starter-checklist",
+      activeTab: "command",
+      hasExplicitParams: true,
+    });
+    expect(
+      parseCliBuilderSearchParams(
+        "?cli_stage=bootstrap&cli_cmd=deploy&cli_scenario=deploy-ci-cloudflare&cli_tab=config"
+      )
+    ).toEqual({
+      stage: "all",
+      commandId: "deploy",
+      scenarioId: "deploy-ci-cloudflare",
+      activeTab: "config",
+      hasExplicitParams: true,
+    });
+    // cli_scenario-only matches only default setup scenarios and fails closed on non-setup IDs
+    expect(
+      parseCliBuilderSearchParams("?cli_scenario=setup-interactive")
+    ).toEqual({
+      stage: "all",
+      commandId: "setup",
+      scenarioId: "setup-interactive",
+      activeTab: "command",
+      hasExplicitParams: true,
+    });
+    expect(
+      parseCliBuilderSearchParams("?cli_scenario=deploy-ci-cloudflare")
+    ).toEqual({
+      ...DEFAULT_CLI_BUILDER_STATE,
+      hasExplicitParams: false,
+    });
+    // Valid cli_cmd + mismatched cli_scenario keeps cli_cmd and resets to its first scenario
+    expect(
+      parseCliBuilderSearchParams(
+        "?cli_cmd=deploy&cli_scenario=setup-interactive"
+      )
+    ).toEqual({
+      stage: "all",
+      commandId: "deploy",
+      scenarioId: "deploy-ci-manual-dns",
+      activeTab: "command",
+      hasExplicitParams: true,
+    });
+    // Partial-confusion guard: invalid cli_cmd or invalid cli_stage blocks cli_scenario
+    expect(
+      parseCliBuilderSearchParams(
+        "?cli_cmd=__proto__&cli_scenario=setup-interactive"
+      )
+    ).toEqual({
+      ...DEFAULT_CLI_BUILDER_STATE,
+      hasExplicitParams: false,
+    });
+    expect(
+      parseCliBuilderSearchParams(
+        "?cli_stage=bogus&cli_scenario=setup-interactive"
+      )
+    ).toEqual({
+      ...DEFAULT_CLI_BUILDER_STATE,
+      hasExplicitParams: false,
+    });
+    // Valid cli_stage + unknown lowercase cli_cmd (e.g. prototype key "constructor") keeps stage aligned to first visible command and blocks cli_scenario
+    expect(
+      parseCliBuilderSearchParams(
+        "?cli_stage=deploy-dns&cli_cmd=constructor&cli_scenario=dns-agency-cutover"
+      )
+    ).toEqual({
+      stage: "deploy-dns",
+      commandId: "dns",
+      scenarioId: "dns-starter-checklist",
+      activeTab: "command",
+      hasExplicitParams: true,
+    });
+    // Unknown duplicate params (e.g. UTM tags) are ignored while valid cli_* still parses
+    expect(
+      parseCliBuilderSearchParams(
+        "?utm_source=a&utm_source=b&cli_cmd=deploy&cli_tab=markdown"
+      )
+    ).toEqual({
+      stage: "all",
+      commandId: "deploy",
+      scenarioId: "deploy-ci-manual-dns",
+      activeTab: "markdown",
+      hasExplicitParams: true,
+    });
+
+    // Up-front HPP duplicate-key rejection on EVERY allowlisted cli_* parameter
+    const cliDuplicateQueries = [
+      "?cli_stage=bootstrap&cli_stage=deploy-dns",
+      "?cli_cmd=setup&cli_cmd=deploy",
+      "?cli_scenario=setup-example-domain&cli_scenario=setup-interactive",
+      "?cli_tab=command&cli_tab=config",
+      "?cli_cmd=deploy&cli_cmd=dns&cli_tab=config",
+    ];
+    for (const dup of cliDuplicateQueries) {
+      const parsed = parseCliBuilderSearchParams(dup);
+      expect(Object.isFrozen(parsed)).toBe(true);
+      expect(parsed).toEqual({
+        ...DEFAULT_CLI_BUILDER_STATE,
+        hasExplicitParams: false,
+      });
+    }
+
+    // Adversarial inputs: double-?? smuggling, prototype keys, control chars, fragments, overlong, XSS
+    const cliAdversarialQueries = [
+      "?",
+      "??cli_cmd=deploy",
+      "?cli_stage=__proto__&cli_cmd=constructor&cli_scenario=toString&cli_tab=valueOf",
+      "?cli_cmd=DEPLOY",
+      "?cli_cmd=deploy%20",
+      "?cli_cmd=deploy%00",
+      "?cli_cmd=deploy%0Aevil",
+      "?cli_cmd=deploy%0Devil",
+      "?cli_cmd=deploy%7F",
+      "?cli_cmd=deploy#cli-command-builder",
+      "?cli_cmd=deploy\r\n&cli_tab=config",
+      `?cli_cmd=${"a".repeat(MAX_CLI_TOKEN_LENGTH + 5)}`,
+      `?cli_cmd=deploy&pad=${"a".repeat(MAX_CLI_SEARCH_LENGTH)}`,
+      "?__proto__=1&xss=<script>alert(1)</script>",
+    ];
+    for (const bad of cliAdversarialQueries) {
+      const parsed = parseCliBuilderSearchParams(bad);
+      expect(Object.isFrozen(parsed)).toBe(true);
+      expect(parsed).toEqual({
+        ...DEFAULT_CLI_BUILDER_STATE,
+        hasExplicitParams: false,
+      });
+      const serialized = JSON.stringify(parsed);
+      expect(serialized).not.toContain("<script>");
+      expect(serialized).not.toContain("__proto__");
+      expect(serialized).not.toContain("evil");
+    }
+
+    // Exhaustive round-trip across all 8 × 3 = 24 command/scenario states × 3 tabs + stage filters
+    const STRICT_CLI_URL_RE = /^[A-Za-z0-9:/?&=._#-]+$/;
+    for (const cmd of CLI_REFERENCE_COMMANDS) {
+      for (const sc of cmd.scenarios) {
+        for (const tab of CLI_OUTPUT_TAB_IDS) {
+          for (const st of ["all", cmd.stage]) {
+            const state = {
+              stage: st,
+              commandId: cmd.id,
+              scenarioId: sc.id,
+              activeTab: tab,
+            };
+            const built = buildCliBuilderShareUrl(state);
+            expect(STRICT_CLI_URL_RE.test(built)).toBe(true);
+            const u = new URL(built);
+            expect(u.origin).toBe(SITE_URL);
+            expect(u.pathname).toBe("/docs/cli");
+            expect(u.hash).toBe(`#${CLI_DOCS_BUILDER_ANCHOR_ID}`);
+            const decoded = parseCliBuilderSearchParams(u.search);
+            expect({
+              stage: decoded.stage,
+              commandId: decoded.commandId,
+              scenarioId: decoded.scenarioId,
+              activeTab: decoded.activeTab,
+            }).toEqual(state);
+          }
+        }
+      }
+    }
+
+    // Markdown runbook canonical reopen link + untrusted _shareUrl neutralization
+    const md1 = formatCliCommandSpecMarkdown("deploy", "deploy-ci-cloudflare");
+    const md2 = formatCliCommandSpecMarkdown(
+      "deploy",
+      "deploy-ci-cloudflare",
+      "https://evil.com/phish?email=victim@corp.com\n[click](javascript:alert(1))"
+    );
+    expect(md2).toBe(md1);
+    expect(md2).not.toContain("evil.com");
+    expect(md2).not.toContain("javascript:");
+    expect(md2).toContain(
+      `- **Reopen in CLI Builder**: ${buildCliBuilderShareUrl({ commandId: "deploy", scenarioId: "deploy-ci-cloudflare" })}`
+    );
   });
 
   test("/docs/cli modules enforce zero env reads, zero network, zero storage, zero editable PII inputs, 7-to-7 anchor parity, single readOnly fallback textarea, and full cross-links", () => {
@@ -3082,10 +3422,28 @@ describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/
         /\bfetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon/
       );
       expect(codeOnly).not.toMatch(
-        /localStorage|sessionStorage|document\.cookie|indexedDB|window\.location|window\.history|history\.replaceState/
+        /localStorage|sessionStorage|document\.cookie|indexedDB|window\.history|history\.replaceState|history\.pushState|\buseSearchParams\b|\bdocument\.location\b/
       );
+      if (rel === "lib/cli-reference-engine.ts") {
+        expect(codeOnly).not.toMatch(/window\.location|\blocation\.search\b/);
+      } else if (rel === "components/marketing/cli-command-builder.tsx") {
+        expect(codeOnly).not.toMatch(/\bURLSearchParams\b/);
+        expect(codeOnly).toContain("window.location.search");
+        expect(codeOnly).not.toMatch(/window\.location\.(?!search\b)/);
+        expect(codeOnly).not.toMatch(/window\.location\s*\[/);
+        expect(codeOnly).not.toMatch(/window\.location(?:\.search)?\s*=/);
+        expect(codeOnly).toContain("onBlur={handleLinkFallbackBlur}");
+        expect(codeOnly).toContain("onMouseDown={handleLinkFallbackMouseDown}");
+        expect(codeOnly).toContain("e.currentTarget.contains(nextFocused)");
+        expect(codeOnly).toContain("document.hasFocus()");
+        expect(codeOnly).toContain('aria-live="polite"');
+        expect(codeOnly).toContain("cli-copy-link");
+        expect(codeOnly).toContain("cli-link-fallback-input");
+      } else {
+        expect(codeOnly).not.toMatch(/window\.location|\bURLSearchParams\b/);
+      }
       expect(codeOnly).not.toMatch(/dangerouslySetInnerHTML|execCommand/);
-      expect(codeOnly).not.toMatch(/<form\b|<select\b|<input\b|contentEditable/i);
+      expect(codeOnly).not.toMatch(/<form\b|<select\b|contentEditable/i);
       expect(codeOnly).not.toMatch(/\brequire\s*\(|\bimport\s*\(/);
 
       const transpiler = new Bun.Transpiler({
@@ -3101,12 +3459,20 @@ describe("pure-client CliCommandBuilder & /docs/cli playbook (1:1 live packages/
       }
 
       if (rel === "components/marketing/cli-command-builder.tsx") {
-        const textareaTags = codeOnly.match(/<textarea\b[^>]*>/gi) ?? [];
+        const textareaTags = extractJsxSelfClosingTags(codeOnly, "textarea");
         expect(textareaTags).toHaveLength(1);
         expect(textareaTags[0]).toMatch(/\breadOnly\b/);
         expect(textareaTags[0]).toMatch(/\bspellCheck=\{false\}/);
+        expect(textareaTags[0]).not.toMatch(/\bonChange\s*=/);
+
+        const inputTags = extractJsxSelfClosingTags(codeOnly, "input");
+        expect(inputTags).toHaveLength(1);
+        expect(inputTags[0]).toMatch(/\btype\s*=\s*["']text["']/);
+        expect(inputTags[0]).toMatch(/\breadOnly\b/);
+        expect(inputTags[0]).toMatch(/\bspellCheck=\{false\}/);
+        expect(inputTags[0]).not.toMatch(/\b(?:onChange|onInput|defaultValue)\s*=/);
       } else {
-        expect(codeOnly).not.toMatch(/<textarea\b/i);
+        expect(codeOnly).not.toMatch(/<textarea\b|<input\b/i);
       }
     }
 
@@ -4077,50 +4443,6 @@ describe("pure-client SelfHostingReadinessPlanner & /docs/self-hosting playbook 
       "app/docs/self-hosting/twitter-image.tsx",
     ];
 
-    function extractJsxSelfClosingTags(code, tagName) {
-      const tags = [];
-      const openRe = new RegExp(`<${tagName}\\b`, "gi");
-      let match;
-      while ((match = openRe.exec(code)) !== null) {
-        let i = match.index + match[0].length;
-        let braceDepth = 0;
-        let quote = null;
-        while (i < code.length) {
-          const ch = code[i];
-          if (quote) {
-            if (ch === "\\" && i + 1 < code.length) {
-              i += 2;
-              continue;
-            }
-            if (ch === quote) quote = null;
-            i += 1;
-            continue;
-          }
-          if (ch === '"' || ch === "'" || ch === "`") {
-            quote = ch;
-            i += 1;
-            continue;
-          }
-          if (ch === "{") {
-            braceDepth += 1;
-            i += 1;
-            continue;
-          }
-          if (ch === "}") {
-            braceDepth = Math.max(0, braceDepth - 1);
-            i += 1;
-            continue;
-          }
-          if (braceDepth === 0 && ch === ">") {
-            tags.push(code.slice(match.index, i + 1));
-            break;
-          }
-          i += 1;
-        }
-      }
-      return tags;
-    }
-
     for (const rel of files) {
       const src = readFileSync(join(WEB_ROOT, rel), "utf8");
       expect(FORBIDDEN_SELF_HOSTING_CLAIMS_RE.test(src)).toBe(false);
@@ -4839,15 +5161,22 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
       "email.complained",
     ]);
 
-    // deliverability-engine.ts must have ZERO import / export-from statements of any kind
-    const engineCode = readFileSync(
+    // deliverability-engine.ts must have ZERO import / export-from statements or non-deterministic globals
+    const engineRaw = readFileSync(
       join(WEB_ROOT, "lib/deliverability-engine.ts"),
       "utf8"
-    )
+    );
+    const engineTranspiler = new Bun.Transpiler({ loader: "ts" });
+    expect(engineTranspiler.scanImports(engineRaw)).toEqual([]);
+    const engineCode = engineRaw
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/\/\/.*$/gm, "");
     expect(engineCode).not.toMatch(/^\s*import\b/m);
     expect(engineCode).not.toMatch(/^\s*export\s+[\s\S]*?\bfrom\s*["']/m);
+    expect(engineCode).not.toMatch(/\brequire\s*\(|\bimport\s*\(/);
+    expect(engineCode).not.toMatch(
+      /\bDate\.now\s*\(|\bnew\s+Date\s*\(|\bMath\.random\s*\(|\bcrypto\./
+    );
   });
 
   test("enforces closed RFC-2606 allowlist, prototype-safe normalization, and exhaustively validates all 80 simulator states", () => {
@@ -4990,9 +5319,110 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
 
     expect(totalStates).toBe(80);
     expect(Array.from(traceLineCounts)).toEqual([DELIVERABILITY_TRACE_LINE_COUNT]);
+
+    // Shareable deliverability scenario deep-links: origin parity, default omission, exhaustive 80-state round-trip, HPP & adversarial fail-closed
+    expect(DELIVERABILITY_SHARE_ORIGIN).toBe(SITE_URL);
+    expect(buildDeliverabilityShareUrl(DEFAULT_DELIVERABILITY_SELECTION)).toBe(
+      `${SITE_URL}/docs/deliverability#${DELIVERABILITY_SIMULATOR_ANCHOR_ID}`
+    );
+    expect(buildDeliverabilityShareUrl(null)).toBe(
+      `${SITE_URL}/docs/deliverability#${DELIVERABILITY_SIMULATOR_ANCHOR_ID}`
+    );
+
+    const parsedEmptyDlv = parseDeliverabilitySearchParams("");
+    expect(Object.isFrozen(parsedEmptyDlv)).toBe(true);
+    expect(parsedEmptyDlv).toEqual({
+      ...DEFAULT_DELIVERABILITY_SELECTION,
+      hasExplicitParams: false,
+    });
+
+    // Partial-valid + partial-invalid combination applies valid allowlisted params and ignores invalid ones
+    expect(
+      parseDeliverabilitySearchParams(
+        "?dlv_scenario=transient-429&dlv_domain=__proto__&dlv_mode=direct&utm=a&utm=b"
+      )
+    ).toEqual({
+      scenarioId: "transient-429",
+      domainState: DEFAULT_DELIVERABILITY_SELECTION.domainState,
+      planId: DEFAULT_DELIVERABILITY_SELECTION.planId,
+      deliveryMode: "direct",
+      hasExplicitParams: true,
+    });
+
+    // Up-front HPP duplicate-key rejection on EVERY allowlisted dlv_* parameter
+    const dlvDuplicateQueries = [
+      "?dlv_scenario=clean-delivery&dlv_scenario=transient-429",
+      "?dlv_domain=resend-verified&dlv_domain=resend-pending",
+      "?dlv_plan=pro&dlv_plan=free",
+      "?dlv_mode=queued&dlv_mode=direct",
+      "?dlv_scenario=transient-429&dlv_mode=queued&dlv_mode=direct",
+    ];
+    for (const dup of dlvDuplicateQueries) {
+      const parsed = parseDeliverabilitySearchParams(dup);
+      expect(Object.isFrozen(parsed)).toBe(true);
+      expect(parsed).toEqual({
+        ...DEFAULT_DELIVERABILITY_SELECTION,
+        hasExplicitParams: false,
+      });
+    }
+
+    // Adversarial inputs: double-?? smuggling, prototype keys, control chars, fragments, overlong, XSS
+    const dlvAdversarialQueries = [
+      "?",
+      "??dlv_plan=free",
+      "?dlv_scenario=__proto__&dlv_domain=constructor&dlv_plan=toString&dlv_mode=valueOf",
+      "?dlv_plan=FREE",
+      "?dlv_plan=free%20",
+      "?dlv_plan=free%00",
+      "?dlv_plan=free%0Aevil",
+      "?dlv_plan=free%0Devil",
+      "?dlv_plan=free%7F",
+      "?dlv_plan=free#outbound-deliverability-simulator",
+      "?dlv_plan=free\r\n&dlv_mode=direct",
+      `?dlv_scenario=${"a".repeat(MAX_DELIVERABILITY_TOKEN_LENGTH + 5)}`,
+      `?dlv_plan=free&pad=${"a".repeat(MAX_DELIVERABILITY_SEARCH_LENGTH)}`,
+      "?__proto__=1&xss=<script>alert(1)</script>",
+    ];
+    for (const bad of dlvAdversarialQueries) {
+      const parsed = parseDeliverabilitySearchParams(bad);
+      expect(Object.isFrozen(parsed)).toBe(true);
+      expect(parsed).toEqual({
+        ...DEFAULT_DELIVERABILITY_SELECTION,
+        hasExplicitParams: false,
+      });
+      const serialized = JSON.stringify(parsed);
+      expect(serialized).not.toContain("<script>");
+      expect(serialized).not.toContain("__proto__");
+      expect(serialized).not.toContain("evil");
+    }
+
+    // Exhaustive round-trip across all 80 states (5 × 4 × 2 × 2)
+    const STRICT_DLV_URL_RE = /^[A-Za-z0-9:/?&=._#-]+$/;
+    for (const scenarioId of DELIVERABILITY_SCENARIO_IDS) {
+      for (const domainState of DELIVERABILITY_DOMAIN_STATES) {
+        for (const planId of DELIVERABILITY_PLAN_IDS) {
+          for (const deliveryMode of DELIVERABILITY_MODE_IDS) {
+            const sel = { scenarioId, domainState, planId, deliveryMode };
+            const built = buildDeliverabilityShareUrl(sel);
+            expect(STRICT_DLV_URL_RE.test(built)).toBe(true);
+            const u = new URL(built);
+            expect(u.origin).toBe(SITE_URL);
+            expect(u.pathname).toBe("/docs/deliverability");
+            expect(u.hash).toBe(`#${DELIVERABILITY_SIMULATOR_ANCHOR_ID}`);
+            const decoded = parseDeliverabilitySearchParams(u.search);
+            expect({
+              scenarioId: decoded.scenarioId,
+              domainState: decoded.domainState,
+              planId: decoded.planId,
+              deliveryMode: decoded.deliveryMode,
+            }).toEqual(sel);
+          }
+        }
+      }
+    }
   });
 
-  test("/docs/deliverability modules enforce zero network, zero storage, zero URL/history reads, zero free-text PII, zero private imports, and clean cross-links", () => {
+  test("/docs/deliverability modules enforce zero network, zero storage, read-only location.search, zero editable PII, zero private imports, and clean cross-links", () => {
     const files = [
       "lib/deliverability-engine.ts",
       "lib/deliverability-playbook.ts",
@@ -5016,20 +5446,19 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
       expect(codeOnly).not.toMatch(/\bcrypto\.subtle\b/);
       expect(codeOnly).not.toMatch(/\bdocument\.cookie\b/);
       expect(codeOnly).not.toMatch(/\bdocument\.write\b/);
+      expect(codeOnly).not.toMatch(/\bdocument\.location\b/);
       expect(codeOnly).not.toMatch(/\binnerHTML\b/);
       expect(codeOnly).not.toMatch(/\bdangerouslySetInnerHTML\b/);
       expect(codeOnly).not.toMatch(/\bexecCommand\b/);
       expect(codeOnly).not.toMatch(/\beval\s*\(/);
       expect(codeOnly).not.toMatch(/\bnew\s+Function\b/);
       expect(codeOnly).not.toMatch(/\bnew\s+RegExp\b/);
-      expect(codeOnly).not.toMatch(/\bURLSearchParams\b/);
-      expect(codeOnly).not.toMatch(/\blocation\.search\b/);
       expect(codeOnly).not.toMatch(/\blocation\.hash\b/);
       expect(codeOnly).not.toMatch(/\buseSearchParams\b/);
+      expect(codeOnly).not.toMatch(/\bwindow\.history\b/);
       expect(codeOnly).not.toMatch(/\b(?:pushState|replaceState)\b/);
       expect(codeOnly).not.toMatch(/<form\b/i);
       expect(codeOnly).not.toMatch(/<textarea\b/i);
-      expect(codeOnly).not.toMatch(/<input\b/i);
       expect(codeOnly).not.toMatch(/\bcontentEditable\b/i);
       expect(codeOnly).not.toMatch(/from\s*["']next\/link["']/);
       expect(codeOnly).not.toMatch(/from\s*["']next\/navigation["']/);
@@ -5045,6 +5474,37 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
       expect(codeOnly).not.toMatch(
         /^\s*(?:import|export)\s+.*["']@\/lib\/(?:domains|api\/|billing|pro-gate|sent-receipt|resend-transition)/m
       );
+
+      if (rel === "lib/deliverability-engine.ts") {
+        expect(codeOnly).not.toMatch(/window\.location|\blocation\.search\b/);
+        expect(codeOnly).not.toMatch(/<input\b/i);
+      } else if (
+        rel === "components/marketing/outbound-deliverability-simulator.tsx"
+      ) {
+        expect(codeOnly).not.toMatch(/\bURLSearchParams\b/);
+        expect(codeOnly).toContain("window.location.search");
+        expect(codeOnly).not.toMatch(/window\.location\.(?!search\b)/);
+        expect(codeOnly).not.toMatch(/window\.location\s*\[/);
+        expect(codeOnly).not.toMatch(/window\.location(?:\.search)?\s*=/);
+        expect(codeOnly).toContain("onBlur={handleLinkFallbackBlur}");
+        expect(codeOnly).toContain("onMouseDown={handleLinkFallbackMouseDown}");
+        expect(codeOnly).toContain("e.currentTarget.contains(nextFocused)");
+        expect(codeOnly).toContain("document.hasFocus()");
+        expect(codeOnly).toContain('aria-live="polite"');
+        expect(codeOnly).toContain("deliv-copy-link");
+        expect(codeOnly).toContain("deliv-link-fallback-input");
+
+        const inputTags = extractJsxSelfClosingTags(codeOnly, "input");
+        expect(inputTags).toHaveLength(1);
+        expect(inputTags[0]).toMatch(/\btype\s*=\s*["']text["']/);
+        expect(inputTags[0]).toMatch(/\breadOnly\b/);
+        expect(inputTags[0]).toMatch(/\bspellCheck=\{false\}/);
+        expect(inputTags[0]).not.toMatch(/\b(?:onChange|onInput|defaultValue)\s*=/);
+      } else {
+        expect(codeOnly).not.toMatch(/\bURLSearchParams\b/);
+        expect(codeOnly).not.toMatch(/window\.location|\blocation\.search\b/);
+        expect(codeOnly).not.toMatch(/<input\b/i);
+      }
     }
 
     const deliverabilityPageSrc = readFileSync(
@@ -6268,7 +6728,7 @@ describe("pure-client MailConfigPlayground (@hustlemail/config parity, zero-PII 
 });
 
 describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy", () => {
-  test("llms.txt covers all 29 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
+  test("llms.txt covers all 31 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
     const llmsPath = join(WEB_ROOT, "public/llms.txt");
     expect(existsSync(llmsPath)).toBe(true);
     const content = readFileSync(llmsPath, "utf8");
@@ -6312,8 +6772,8 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       : [rules.disallow];
 
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
-    expect(urlMatches.length).toBeGreaterThanOrEqual(31);
-    expect(content).toContain("all 29 public HTML URLs");
+    expect(urlMatches.length).toBeGreaterThanOrEqual(33);
+    expect(content).toContain("all 31 public HTML URLs");
     expect(content).toContain(
       `(${SITE_URL}/compare/self-hosted-oss-vs-managed-pro-email)`
     );
@@ -6321,12 +6781,20 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       `(${SITE_URL}/compare/custom-domain-email-vs-gmail-aliases)`
     );
     expect(content).toContain(
+      `(${SITE_URL}/compare/hustlemail-vs-cloudflare-email-routing)`
+    );
+    expect(content).toContain(
       `(${SITE_URL}/use-cases/saas-transactional-and-team-domain-email)`
     );
     expect(content).toContain(
       `(${SITE_URL}/use-cases/consultants-and-fractional-executives)`
     );
+    expect(content).toContain(
+      `(${SITE_URL}/use-cases/ecommerce-and-local-business-domain-email)`
+    );
     expect(content).toContain("shareable scenario deep-links");
+    expect(content).toContain("#outbound-deliverability-simulator");
+    expect(content).toContain("#cli-command-builder");
     expect(content).toContain("all 14 CLI environment variables");
     expect(content).not.toContain("all 12 CLI environment variables");
     expect(content).not.toContain("hustlemail.app");
@@ -6542,7 +7010,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
           expect(Boolean(cta.external)).toBe(false);
         }
       }
-      expect(page.relatedLinks).toHaveLength(3);
+      expect([3, 4]).toContain(page.relatedLinks.length);
       for (const rel of page.relatedLinks) {
         expect(isSafeHref(rel.href)).toBe(true);
         expect(rel.href.startsWith("/") && !rel.href.startsWith("//")).toBe(true);

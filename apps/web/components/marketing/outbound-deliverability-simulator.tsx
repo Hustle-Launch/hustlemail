@@ -6,17 +6,24 @@
  * - ZERO `@clerk/*`, `convex/*`, `@hustlemail/config`, `../../packages/*`, `../../convex/*`,
  *   `@/lib/domains`, `@/lib/api/*`, `@/lib/billing*`, `@/lib/pro-gate`, `@/lib/sent-receipt`,
  *   or `@/lib/resend-transition` runtime imports.
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads, ZERO free-text inputs.
+ * - ZERO network calls, ZERO browser storage, ZERO history/navigation mutations,
+ *   ZERO editable free-text inputs (strictly closed-enum buttons and a single
+ *   overlaid `<input type="text" readOnly spellCheck={false}>` scenario-link fallback).
+ * - Reads `window.location.search` strictly post-hydration inside `useEffect` via
+ *   `parseDeliverabilitySearchParams` (preserving `force-static` & `0.0000` CLS).
  * - Strictly closed RFC-2606 allowlist (`example.com`, `partner.example.org`, `client.example.org`,
  *   `vendor.example.org`, `bounced.example.net`, fallback `mail.hustlelaunch.com`).
  * - Full WAI-ARIA Scenario Tabs (`tablist`/`tab`/`tabpanel`, roving `tabIndex`, Left/Right/
  *   Home/End keyboard navigation + programmatic focus); `Reset` lives strictly outside `tablist`,
  *   and peak-intent conversion CTAs live strictly outside `tabpanel`.
  * - Guaranteed `0.0px` CLS across all 80 states (`5 scenarios × 4 domain states × 2 plans ×
- *   2 delivery modes`): deterministic non-empty single-line envelope strip, 2-line step header +
- *   dedicated `<= 24`-char badge row + `<= 120`-char summaries inside reserved `min-h`,
- *   exact 16-line trace output in locked `h-[24rem]` region absorbing horizontal scrollbar,
- *   `font-semibold` locked on all buttons, and fixed-width Copy button.
+ *   2 delivery modes`) and clipboard-denied fallback swaps: deterministic non-empty single-line
+ *   envelope strip, 2-line step header + dedicated `<= 24`-char badge row + `<= 120`-char
+ *   summaries inside reserved `min-h`, exact 16-line trace output inside outer non-scrolling
+ *   `relative h-[24rem]` frame hosting overlaid scenario-link fallback (WCAG 2.4.11 `onBlur`
+ *   auto-dismiss, Safari `mousedown` guard, `Escape` focus restore), `font-semibold` locked
+ *   on all buttons, fixed-width action buttons on `md+`, and reserved `min-h-[4.5rem] sm:min-h-[2.75rem]`
+ *   caption.
  * @module components/marketing/outbound-deliverability-simulator
  */
 
@@ -28,7 +35,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent,
 } from "react";
 import {
   AlertTriangle,
@@ -37,10 +46,12 @@ import {
   CheckCircle2,
   Copy,
   Info,
+  Link2,
   RotateCcw,
   Send,
   ShieldAlert,
   Terminal,
+  X,
 } from "lucide-react";
 import {
   DEFAULT_DELIVERABILITY_SELECTION,
@@ -50,9 +61,11 @@ import {
   DELIVERABILITY_SCENARIOS,
   DELIVERABILITY_SIMULATOR_ANCHOR_ID,
   DELIVERABILITY_SIMULATOR_CTAS,
+  buildDeliverabilityShareUrl,
   evaluateDeliverabilityTrace,
   formatDeliverabilityTraceOutput,
   getDeliverabilityScenario,
+  parseDeliverabilitySearchParams,
   type DeliverabilityDomainStateId,
   type DeliverabilityModeId,
   type DeliverabilityPlanId,
@@ -164,9 +177,22 @@ export function OutboundDeliverabilitySimulator({
     () => DEFAULT_DELIVERABILITY_SELECTION
   );
   const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
+  const [linkCopyStatus, setLinkCopyStatus] = useState<CopyStatus>("idle");
   const [announcement, setAnnouncement] = useState<string>("");
   const copyTimerRef = useRef<number | null>(null);
+  const linkCopyTimerRef = useRef<number | null>(null);
+  const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
+  const linkFallbackInputRef = useRef<HTMLInputElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parseDeliverabilitySearchParams(window.location.search);
+    if (!parsed.hasExplicitParams) return;
+    const { scenarioId, domainState, planId, deliveryMode } = parsed;
+    setSelection({ scenarioId, domainState, planId, deliveryMode });
+  }, []);
 
   const trace = useMemo(
     () => evaluateDeliverabilityTrace(selection),
@@ -176,6 +202,10 @@ export function OutboundDeliverabilitySimulator({
     () => formatDeliverabilityTraceOutput(selection),
     [selection]
   );
+  const shareUrl = useMemo(
+    () => buildDeliverabilityShareUrl(selection),
+    [selection]
+  );
   const isAtDefault = useMemo(() => isDefaultSelection(selection), [selection]);
 
   useEffect(() => {
@@ -183,15 +213,39 @@ export function OutboundDeliverabilitySimulator({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (linkCopyTimerRef.current !== null) {
+        window.clearTimeout(linkCopyTimerRef.current);
+      }
     };
   }, []);
 
-  const clearCopyState = () => {
+  // Post-mount focus & select when entering Scenario Link clipboard-denied fallback
+  useEffect(() => {
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+    }
+  }, [linkCopyStatus]);
+
+  const clearTraceCopyTimer = () => {
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
+  };
+
+  const clearLinkCopyTimer = () => {
+    if (linkCopyTimerRef.current !== null) {
+      window.clearTimeout(linkCopyTimerRef.current);
+      linkCopyTimerRef.current = null;
+    }
+  };
+
+  const clearCopyState = () => {
+    clearTraceCopyTimer();
+    clearLinkCopyTimer();
     setCopyStatus("idle");
+    setLinkCopyStatus("idle");
   };
 
   const applySelectionUpdate = (
@@ -272,7 +326,9 @@ export function OutboundDeliverabilitySimulator({
   };
 
   const handleCopyTrace = async () => {
-    clearCopyState();
+    clearTraceCopyTimer();
+    clearLinkCopyTimer();
+    setLinkCopyStatus("idle");
     try {
       if (
         typeof navigator !== "undefined" &&
@@ -282,26 +338,109 @@ export function OutboundDeliverabilitySimulator({
         await navigator.clipboard.writeText(traceOutput);
         setCopyStatus("copied");
         setAnnouncement("Copied outbound deliverability trace summary.");
-      } else {
-        setCopyStatus("fallback");
-        setAnnouncement(
-          "Clipboard unavailable. Select and copy the trace output manually."
-        );
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopyStatus("idle");
+          copyTimerRef.current = null;
+        }, 2500);
+        return;
       }
+      setCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Select and copy the trace output manually."
+      );
     } catch {
       setCopyStatus("fallback");
       setAnnouncement(
         "Clipboard unavailable. Select and copy the trace output manually."
       );
     }
+  };
 
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopyStatus("idle");
-      copyTimerRef.current = null;
-    }, 2500);
+  const handleCopyLink = async () => {
+    clearLinkCopyTimer();
+    clearTraceCopyTimer();
+    setCopyStatus("idle");
+
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+      setAnnouncement(
+        "Scenario link selected in the read-only box. Press Ctrl+C or Cmd+C to copy."
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(shareUrl);
+        setLinkCopyStatus("copied");
+        setAnnouncement(
+          "Copied canonical deliverability scenario link to clipboard."
+        );
+        linkCopyTimerRef.current = window.setTimeout(() => {
+          setLinkCopyStatus("idle");
+          linkCopyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    } catch {
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard permission denied. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    }
+  };
+
+  const closeLinkFallbackAndRestoreFocus = () => {
+    setLinkCopyStatus("idle");
+    setAnnouncement("Closed manual copy box.");
+    copyLinkButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleLinkFallbackKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeLinkFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating fallback when focus leaves the container
+  // cleanly (without trapping focus or dismissing on OS window switches).
+  const handleLinkFallbackBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setLinkCopyStatus("idle");
+  };
+
+  // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
+  const handleLinkFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.target !== linkFallbackInputRef.current) {
+      e.preventDefault();
+    }
   };
 
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
+
+  // All 5 caption states strictly <= 95 chars so min-h-[4.5rem] sm:min-h-[2.75rem] never shifts
+  const copyCaptionText =
+    linkCopyStatus === "copied"
+      ? "Copied canonical scenario link. Shares bounded deliverability state IDs only (zero PII)."
+      : linkCopyStatus === "fallback"
+        ? "Clipboard blocked. Scenario link selected above—press Ctrl+C/Cmd+C, or Esc to close."
+        : copyStatus === "copied"
+          ? "Copied 16-line RFC-2606 deliverability trace summary to clipboard."
+          : copyStatus === "fallback"
+            ? "Clipboard blocked. Click the trace box above and press Ctrl+C or Cmd+C to copy."
+            : "Zero PII, zero network calls—shareable links encode allowlisted RFC-2606 simulator IDs.";
 
   return (
     <section
@@ -598,56 +737,152 @@ export function OutboundDeliverabilitySimulator({
             ))}
           </div>
 
-          {/* Exact 16-Line Trace & Header Inspector (locked h-[24rem] absorbs scrollbar -> 0.0px CLS) */}
+          {/* Exact 16-Line Trace & Header Inspector (outer non-scrolling relative h-[24rem] -> 0.0px CLS) */}
           <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
-            <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 min-w-0">
               <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
                 <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span className="truncate font-mono">
                   outbound-trace.txt (example.com · 16 lines)
                 </span>
               </div>
-              <button
-                type="button"
-                data-testid="deliv-copy-trace"
-                onClick={handleCopyTrace}
-                className="inline-flex items-center justify-center gap-1.5 shrink-0 min-w-[136px] min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
-              >
-                {copyStatus === "copied" ? (
-                  <>
-                    <Check
-                      className="w-3.5 h-3.5 text-emerald-300 shrink-0"
-                      aria-hidden="true"
-                    />
-                    Copied!
-                  </>
-                ) : copyStatus === "fallback" ? (
-                  <span>Select to copy</span>
-                ) : (
-                  <>
-                    <Copy
-                      className="w-3.5 h-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    Copy trace
-                  </>
-                )}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:flex md:items-center gap-2 shrink-0 min-w-0">
+                <button
+                  ref={copyLinkButtonRef}
+                  type="button"
+                  data-testid="deliv-copy-link"
+                  onClick={handleCopyLink}
+                  className="inline-flex items-center justify-center gap-1.5 w-full md:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                >
+                  {linkCopyStatus === "copied" ? (
+                    <>
+                      <Check
+                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Copied link!</span>
+                    </>
+                  ) : linkCopyStatus === "fallback" ? (
+                    <>
+                      <Link2
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Select link</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Copy scenario link</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="deliv-copy-trace"
+                  onClick={handleCopyTrace}
+                  className="inline-flex items-center justify-center gap-1.5 w-full md:w-[144px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                >
+                  {copyStatus === "copied" ? (
+                    <>
+                      <Check
+                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Copied!</span>
+                    </>
+                  ) : copyStatus === "fallback" ? (
+                    <span>Select to copy</span>
+                  ) : (
+                    <>
+                      <Copy
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Copy trace</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             <div
-              role="region"
-              aria-label="Simulated outbound deliverability trace and header summary"
-              tabIndex={0}
-              className="h-[24rem] overflow-x-auto overflow-y-hidden rounded-xl border border-white/10 bg-black/80 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+              className={`relative h-[24rem] w-full rounded-xl border overflow-hidden bg-black/80 transition-colors min-w-0 ${
+                linkCopyStatus === "fallback"
+                  ? "border-accent-400"
+                  : "border-white/10"
+              }`}
             >
-              <pre
-                data-testid="deliv-trace-output"
-                className="m-0 text-xs font-mono text-zinc-200 leading-5 whitespace-pre select-all"
+              <div
+                role="region"
+                aria-label="Simulated outbound deliverability trace and header summary"
+                tabIndex={0}
+                className="h-full w-full overflow-x-auto overflow-y-hidden p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
               >
-                <code>{traceOutput}</code>
-              </pre>
+                <pre
+                  data-testid="deliv-trace-output"
+                  className="m-0 text-xs font-mono text-zinc-200 leading-5 whitespace-pre select-all"
+                >
+                  <code>{traceOutput}</code>
+                </pre>
+              </div>
+
+              {/* Tier-3 scenario-link clipboard fallback overlay anchored inside non-scrolling frame (0.0000 CLS) */}
+              {linkCopyStatus === "fallback" && (
+                <div
+                  role="region"
+                  aria-label="Manual copy deliverability scenario link"
+                  data-testid="deliv-link-fallback"
+                  onKeyDown={handleLinkFallbackKeyDown}
+                  onBlur={handleLinkFallbackBlur}
+                  onMouseDown={handleLinkFallbackMouseDown}
+                  className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <label
+                      htmlFor={`${baseId}-link-fallback-input`}
+                      className="text-xs font-semibold text-accent-200 truncate"
+                    >
+                      Copy scenario link (Ctrl+C / Cmd+C)
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="deliv-link-fallback-close"
+                      aria-label="Close manual scenario link box"
+                      onClick={closeLinkFallbackAndRestoreFocus}
+                      className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                      <span>Close</span>
+                    </button>
+                  </div>
+                  <input
+                    ref={linkFallbackInputRef}
+                    id={`${baseId}-link-fallback-input`}
+                    data-testid="deliv-link-fallback-input"
+                    type="text"
+                    readOnly
+                    spellCheck={false}
+                    value={shareUrl}
+                    aria-label="Canonical deliverability simulator scenario URL"
+                    aria-describedby={`${baseId}-copy-caption`}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  />
+                </div>
+              )}
             </div>
+
+            <p
+              id={`${baseId}-copy-caption`}
+              data-testid="deliv-copy-caption"
+              className="text-xs text-zinc-300 leading-relaxed min-h-[4.5rem] sm:min-h-[2.75rem]"
+            >
+              {copyCaptionText}
+            </p>
 
             <p className="text-xs text-zinc-400 leading-relaxed">
               Full untruncated headers, HMAC wire shapes, and retry fences are
@@ -700,7 +935,7 @@ export function OutboundDeliverabilitySimulator({
           </div>
         </div>
 
-        <p role="status" aria-live="polite" className="sr-only">
+        <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
           {announcement}
         </p>
       </div>

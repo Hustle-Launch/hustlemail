@@ -25,15 +25,14 @@ import {
   PRO_SIGNUP_HREF,
 } from "@/lib/pricing-tiers";
 import {
+  CLI_DOCS_BUILDER_ANCHOR_ID,
+  CLI_DOCS_CANONICAL_PATH,
   CLI_REFERENCE_COMMANDS,
   type CliCommandSpec,
   type CliCommandStage,
 } from "./cli-reference-engine";
 
 export * from "./cli-reference-engine";
-
-export const CLI_DOCS_CANONICAL_PATH = "/docs/cli" as const;
-export const CLI_DOCS_BUILDER_ANCHOR_ID = "cli-command-builder" as const;
 
 export {
   FREE_SIGNUP_HREF,
