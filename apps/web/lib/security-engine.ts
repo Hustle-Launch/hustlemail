@@ -1,12 +1,13 @@
 /**
  * Pure, zero-import Security & Webhook Verification engine, RFC-2606 scenario allowlists,
- * mirrored Convex security validators, and closed-allowlist zero-PII telemetry helpers
- * for `/docs/security#security-architecture-inspector`.
+ * mirrored Convex security validators, prototype-safe URL scenario deep-link helpers,
+ * and closed-allowlist zero-PII telemetry helpers for
+ * `/docs/security#security-architecture-inspector`.
  *
  * Security & Isolation invariants:
  * - ZERO imports or `export ... from` statements of any kind (safe under both Vercel Root
  *   Directory `apps/web` and root `tests/convex.test.js` live differential parity tests).
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads, ZERO `crypto.*`,
+ * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history globals, ZERO `crypto.*`,
  *   ZERO `Date.now()` / `Math.random()` (100% deterministic across SSR and hydration).
  * - Cross-tested 1:1 against `convex/lib/{svix,dkim_node,dkim_shared,auth,auth_config,
  *   invitations,domains,pro_gate,attachments,limits}.ts` in `tests/convex.test.js` and
@@ -16,6 +17,18 @@
  *   `<= 28`-char summary-strip fields across all 90 states for guaranteed `0.0000` CLS.
  * @module lib/security-engine
  */
+
+/* -------------------------------------------------------------------------- */
+/*  Canonical Share URL Constants (Single Source of Truth)                    */
+/* -------------------------------------------------------------------------- */
+
+export const SECURITY_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
+export const SECURITY_CANONICAL_PATH = "/docs/security" as const;
+export const SECURITY_INSPECTOR_ANCHOR_ID =
+  "security-architecture-inspector" as const;
+
+export const MAX_SECURITY_SEARCH_LENGTH = 512 as const;
+export const MAX_SECURITY_TOKEN_LENGTH = 48 as const;
 
 /* -------------------------------------------------------------------------- */
 /*  RFC-2606 Deterministic Fixtures & Mirrored Runtime Constants              */
@@ -121,6 +134,7 @@ export const SECURITY_TELEMETRY_EVENTS = Object.freeze([
   "security_role_changed",
   "security_posture_changed",
   "security_trace_copied",
+  "security_link_copied",
   "security_inspector_reset",
   "security_cta_clicked",
 ] as const);
@@ -144,6 +158,7 @@ export const ALLOWED_SECURITY_SURFACE_EVENTS: Readonly<
     "security_role_changed",
     "security_posture_changed",
     "security_trace_copied",
+    "security_link_copied",
     "security_inspector_reset",
     "security_cta_clicked",
   ] as const),
@@ -3007,4 +3022,166 @@ export function formatSecurityTraceOutput(
   ];
 
   return lines.join("\n");
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Prototype-Safe Shareable Scenario Deep-Link Helpers           */
+/* -------------------------------------------------------------------------- */
+
+const SECURITY_ALLOWLISTED_QUERY_KEYS = Object.freeze([
+  "sec_scenario",
+  "sec_domain",
+  "sec_role",
+  "sec_posture",
+] as const);
+
+const SECURITY_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const SECURITY_TOKEN_RE = /^[a-z0-9-]{1,48}$/;
+const SECURITY_DOMAIN_TOKEN_RE = /^[a-z0-9.-]{1,48}$/;
+
+export interface ParsedSecurityInspectorParams
+  extends SecurityInspectionSelection {
+  readonly hasExplicitParams: boolean;
+}
+
+function getSingleSecuritySearchParam(
+  params: URLSearchParams,
+  key: string,
+  allowDots = false
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  const val = values[0];
+  const tokenRe = allowDots ? SECURITY_DOMAIN_TOKEN_RE : SECURITY_TOKEN_RE;
+  if (
+    val.length === 0 ||
+    val.length > MAX_SECURITY_TOKEN_LENGTH ||
+    SECURITY_CONTROL_CHAR_RE.test(val) ||
+    !tokenRe.test(val)
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function freezeParsedSecurityParams(
+  selection: SecurityInspectionSelection,
+  hasExplicitParams: boolean
+): ParsedSecurityInspectorParams {
+  return Object.freeze({
+    scenarioId: selection.scenarioId,
+    domainId: selection.domainId,
+    roleId: selection.roleId,
+    postureId: selection.postureId,
+    hasExplicitParams,
+  });
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `/docs/security`
+ * inspector query parameters (`sec_scenario`, `sec_domain`, `sec_role`,
+ * `sec_posture`). Rejects overlong strings, raw or decoded control chars, `#`,
+ * double-leading-`?` smuggling, prototype keys, unknown IDs, arbitrary
+ * domains/headers/PEM/secrets, and HPP duplicate keys on any allowlisted
+ * `sec_*` parameter — failing closed silently with zero arbitrary string echo.
+ */
+export function parseSecurityInspectorSearchParams(
+  search: string
+): ParsedSecurityInspectorParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_SECURITY_SEARCH_LENGTH ||
+    SECURITY_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedSecurityParams(DEFAULT_SECURITY_SELECTION, false);
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0 || query.startsWith("?")) {
+    return freezeParsedSecurityParams(DEFAULT_SECURITY_SELECTION, false);
+  }
+
+  const params = new URLSearchParams(query);
+
+  // Up-front HPP & decoded control-char protection: any duplicated or
+  // control-char-smuggled allowlisted key fails closed to defaults
+  for (const key of SECURITY_ALLOWLISTED_QUERY_KEYS) {
+    const values = params.getAll(key);
+    if (
+      values.length > 1 ||
+      values.some((v) => SECURITY_CONTROL_CHAR_RE.test(v))
+    ) {
+      return freezeParsedSecurityParams(DEFAULT_SECURITY_SELECTION, false);
+    }
+  }
+
+  let scenarioId: SecurityScenarioId = DEFAULT_SECURITY_SELECTION.scenarioId;
+  let domainId: SecurityDomainId = DEFAULT_SECURITY_SELECTION.domainId;
+  let roleId: SecurityRoleId = DEFAULT_SECURITY_SELECTION.roleId;
+  let postureId: SecurityPostureId = DEFAULT_SECURITY_SELECTION.postureId;
+  let hasExplicitParams = false;
+
+  const rawScenario = getSingleSecuritySearchParam(params, "sec_scenario");
+  if (rawScenario !== null && SCENARIO_MAP.has(rawScenario)) {
+    scenarioId = rawScenario as SecurityScenarioId;
+    hasExplicitParams = true;
+  }
+
+  const rawDomain = getSingleSecuritySearchParam(params, "sec_domain", true);
+  if (rawDomain !== null && DOMAIN_MAP.has(rawDomain)) {
+    domainId = rawDomain as SecurityDomainId;
+    hasExplicitParams = true;
+  }
+
+  const rawRole = getSingleSecuritySearchParam(params, "sec_role");
+  if (rawRole !== null && ROLE_SET.has(rawRole)) {
+    roleId = rawRole as SecurityRoleId;
+    hasExplicitParams = true;
+  }
+
+  const rawPosture = getSingleSecuritySearchParam(params, "sec_posture");
+  if (rawPosture !== null && POSTURE_SET.has(rawPosture)) {
+    postureId = rawPosture as SecurityPostureId;
+    hasExplicitParams = true;
+  }
+
+  return freezeParsedSecurityParams(
+    Object.freeze({ scenarioId, domainId, roleId, postureId }),
+    hasExplicitParams
+  );
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs/security#security-architecture-inspector`,
+ * omitting default values so shared links stay compact and strictly allowlisted.
+ */
+export function buildSecurityInspectorShareUrl(
+  rawInput?: Partial<Record<keyof SecurityInspectionSelection, unknown>> | null
+): string {
+  const safe =
+    rawInput !== null && typeof rawInput === "object" ? rawInput : {};
+  const scenarioId = normalizeSecurityScenarioId(safe.scenarioId);
+  const domainId = normalizeSecurityDomainId(safe.domainId);
+  const roleId = normalizeSecurityRoleId(safe.roleId);
+  const postureId = normalizeSecurityPostureId(safe.postureId);
+
+  const queryParts: string[] = [];
+  if (scenarioId !== DEFAULT_SECURITY_SELECTION.scenarioId) {
+    queryParts.push(`sec_scenario=${scenarioId}`);
+  }
+  if (domainId !== DEFAULT_SECURITY_SELECTION.domainId) {
+    queryParts.push(`sec_domain=${domainId}`);
+  }
+  if (roleId !== DEFAULT_SECURITY_SELECTION.roleId) {
+    queryParts.push(`sec_role=${roleId}`);
+  }
+  if (postureId !== DEFAULT_SECURITY_SELECTION.postureId) {
+    queryParts.push(`sec_posture=${postureId}`);
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${SECURITY_SHARE_ORIGIN}${SECURITY_CANONICAL_PATH}${queryString}#${SECURITY_INSPECTOR_ANCHOR_ID}`;
 }

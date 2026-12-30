@@ -87,7 +87,7 @@ export const COMPARE_HUB_META = {
   title: "Compare HustleMail Architectures & Pricing Models",
   metaTitle: "Compare HustleMail",
   description:
-    "Compare flat-rate vs per-seat email, Cloudflare Email Routing, Gmail Send-As aliases, mail.config.ts, BYO vs Pro, shared boxes, and self-hosted OSS.",
+    "Compare flat-rate vs per-seat email, ImprovMX forwarding, Cloudflare Email Routing, Gmail Send-As aliases, mail.config.ts, BYO vs Pro & OSS.",
   eyebrow: "Architecture & Pricing Comparisons",
   summary:
     "Objective architectural breakdowns grounded in HustleMail's open-source codebase and published pricing: Free Forever ($0 BYO keys), Pro ($8/month for 1 managed domain with unlimited mailboxes), Managed ($80/domain/month), and MIT Self-Hosted OSS.",
@@ -116,7 +116,7 @@ export const USE_CASES_HUB_META = {
   title: "HustleMail Use Cases for Founders, Developers & Agencies",
   metaTitle: "Use Cases",
   description:
-    "See how founders, e-commerce and local businesses, consultants, developers, SaaS teams, portfolios, support desks, and agencies run domain email.",
+    "See how founders, open-source maintainers, e-commerce brands, consultants, developers, SaaS teams, portfolios, support desks & agencies run email.",
   eyebrow: "Buyer-Intent Guides",
   summary:
     "Practical deployment patterns built on verified HustleMail capabilities—from Day 1 founder role inboxes and multi-client advisory practices to unified SaaS domains, support/ops routing, multi-brand portfolios, and white-glove agency operations.",
@@ -1209,6 +1209,166 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-improvmx-forwarding",
+    defaultEstimatorPreset: "solo-founder",
+    eyebrow: "Dedicated Mailboxes vs Forwarding Aliases",
+    title: "HustleMail vs ImprovMX Email Forwarding",
+    metaTitle: "HustleMail vs ImprovMX Email Forwarding",
+    metaDescription:
+      "Compare HustleMail dedicated custom-domain mailboxes ($0 BYO or $8/mo Pro) vs ImprovMX forwarding: native Web Mail, outbound, CLI, API & webhooks.",
+    summary:
+      "ImprovMX focuses on forwarding inbound custom-domain aliases to an external personal inbox without providing a native multi-mailbox hosted UI or unified config-as-code workspace. HustleMail gives you dedicated custom-domain mailboxes with real-time Web Mail, verified Resend outbound sending, CLI automation, Next.js and Convex HTTP routes, signed webhooks, and Git-tracked mail.config.ts.",
+    cardTag: "vs ImprovMX",
+    ogSubtitle:
+      "Dedicated inbound + outbound mailboxes, unified Web Mail, CLI, API, webhooks & mail.config.ts vs ImprovMX forwarding aliases.",
+    ogBadges: [
+      "Full Inbox + Outbound",
+      "Unified Web Mail & Git",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "Dedicated HustleMail custom-domain mailboxes vs ImprovMX forwarding-only aliases",
+    leftColumnTitle: "HustleMail Dedicated Mailboxes (Full Stack)",
+    rightColumnTitle: "ImprovMX Forwarding-Only Email Aliases",
+    comparisonRows: [
+      {
+        dimension: "Hosted mailbox UI & shared team workspaces",
+        leftLabel:
+          "Real-time Convex Web Mail with dedicated personal and shared mailboxes, per-box threading, full-text search, keyboard triage, offline draft recovery (excluding BCC), up to 50 Pro WCAG-AA labels, up to 25 Pro inbox rules, and Clerk consent-based mailbox RBAC.",
+        rightLabel:
+          "Forwarding aliases route inbound mail to an external destination inbox with no native multi-mailbox hosted UI, shared draft history, or unified role-based team inbox.",
+      },
+      {
+        dimension: "Custom-domain outbound sending & bounce hygiene",
+        leftLabel:
+          "Native outbound sending via Resend with fail-closed MX/SPF/2048-bit RSA DKIM checks, fallback-to-custom sender promotion, self-only test emails, domain-scoped hard-bounce suppressions, and 23-hour HMAC idempotent retries.",
+        rightLabel:
+          "Forwarding-first workflows depend on separate destination-inbox SMTP relays or manual alias reply configurations instead of an integrated mailbox-locked outbound and bounce-suppression pipeline.",
+      },
+      {
+        dimension: "Config-as-code, CLI, API routes & webhooks",
+        leftLabel:
+          "Version-controlled mail.config.ts validated by @hustlemail/config Zod schemas, @hustlemail/cli deployment and DNS tooling, 10 Next.js Web API handlers + 3 Convex HTTP Actions, and fail-closed Svix HMAC-SHA256 webhook verification (POST /webhooks/resend).",
+        rightLabel:
+          "Alias forwarding rules live outside a unified typed mailbox, spam-threshold, and attachment-policy repository, without a full self-hostable MIT webmail and Convex backend stack.",
+      },
+      {
+        dimension: "Flat-rate domain pricing & MIT ownership",
+        leftLabel:
+          "Free Forever ($0/mo BYO keys for unlimited domains and mailboxes), Pro ($8/month flat for 1 managed domain with unlimited mailboxes), Managed ($80/domain/month white-glove), or Self-Hosted MIT OSS.",
+        rightLabel:
+          "Lightweight alias forwarding works for simple redirects, but graduating to shared team inboxes, audited custom-domain replies, and open-source ownership requires a dedicated mailbox platform.",
+      },
+    ],
+    capabilitiesHeading:
+      "What dedicated HustleMail mailboxes unlock beyond forwarding aliases",
+    capabilities: [
+      {
+        title: "Real personal & shared boxes without personal-inbox mixing",
+        detail:
+          "Separate founder@, support@, billing@, and hello@ inside HustleMail's real-time Convex Web Mail instead of piling forwarded custom-domain threads into a personal consumer inbox.",
+      },
+      {
+        title: "Fail-closed DNS, 255-char split DKIM & Resend sync",
+        detail:
+          "Verify MX, merged SPF, 2048-bit RSA DKIM (with RFC 1035 255-char chunk formatting), and Resend domain sync before sending from @yourdomain, backed by self-only test emails and suppression lists.",
+      },
+      {
+        title: "Two-stage spam AI & Pro inbox automation",
+        detail:
+          "Combine allowlist/blocklist precedence with configurable OpenRouter AI spam scoring and automate triage with up to 50 custom WCAG-AA labels and 25 Pro inbox rules per writable mailbox.",
+      },
+      {
+        title: "Verified API routes, Svix webhooks & MIT source",
+        detail:
+          "Inspect all 10 Next.js API routes (Clerk session / Pro HMAC) and 3 Convex HTTP Actions (including Svix-verified POST /webhooks/resend and zero-public-URL attachment streaming) in an auditable MIT codebase.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Replacing Forwarding Aliases With Real Boxes",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) giving support@ and billing@ real writable mailboxes while keeping hello@ as a clean alias.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "support", displayName: "Support Desk", type: "shared" },
+    { name: "billing", displayName: "Billing Desk", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    support: ["support", "founder"],
+    billing: ["billing"],
+    "*": ["founder"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pro ($8/month for 1 managed domain) includes unlimited mailboxes and routes outbound via Resend's shared IP pool (no inbox-placement guarantee). Free Forever ($0/mo BYO keys) supports unlimited domains; Managed is $80/domain/month; Self-Hosted MIT OSS is Free. Shipped inbound uses Resend Inbound webhooks (POST /webhooks/resend) with real-time Web Mail; standalone port-25 SMTP (packages/smtp), desktop IMAP proxy, and Managed dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "How is HustleMail different from ImprovMX email forwarding?",
+        answer:
+          "ImprovMX forwards incoming custom-domain aliases to an external inbox, whereas HustleMail provides dedicated hosted custom-domain mailboxes with a real-time Convex Web Mail UI, verified Resend outbound sending, bounce suppression, 23-hour HMAC retries, OpenRouter spam AI, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, and Git-tracked mail.config.ts.",
+      },
+      {
+        question:
+          "Can I keep simple forwarding aliases alongside real writable mailboxes in HustleMail?",
+        answer:
+          "Yes. @hustlemail/config's BoxSchema lets you mix personal mailboxes, shared team mailboxes, and receive-only forwarding alias boxes in the same mail.config.ts file—so addresses like hello@ can forward cleanly while support@ and billing@ stay full writable boxes.",
+      },
+      {
+        question:
+          "What does HustleMail cost if I outgrow forwarding-only aliases on 1 or more domains?",
+        answer:
+          "Start at $0/mo on Free Forever (BYO Resend, OpenRouter, Convex, and Uploadthing keys across unlimited domains), choose Pro at $8/month flat for 1 managed domain with unlimited mailboxes, or use Managed at $80/domain/month for white-glove migration and DNS assistance.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Switch apex MX records cleanly without downtime and format RFC 1035 255-char split DKIM TXT chunks.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "Outbound Deliverability & Retry Playbook",
+        description:
+          "Simulate Resend domain sync, custom-domain sender promotion, bounce suppressions, and HMAC retries.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Test shared-box fan-out, catch-all fallback, OpenRouter spam thresholds, and Pro inbox rules live.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "API & Webhook Reference & cURL Builder",
+        description:
+          "Inspect all 10 Next.js Web API handlers and 3 Convex HTTP Actions with zero-PII cURL and JSON specs.",
+        href: "/docs/api#api-webhook-reference-builder",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -2285,6 +2445,172 @@ export default defineMailConfig({
         description:
           "Walk through MX, SPF, 255-char DKIM, and DMARC readiness steps on an illustrative example.com storefront.",
         href: "/demo#dns-checklist",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "open-source-maintainers-and-dev-communities",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Use Case · Open-Source Maintainers",
+    title: "Open-Source Maintainers & Dev Communities",
+    metaTitle: "Open-Source Maintainers & Dev Communities",
+    metaDescription:
+      "Run security@, maintainers@, releases@, sponsors@, and press@ in Git mail.config.ts with CLI, webhooks & flat-rate $0 BYO, $8/mo Pro, or $80/domain.",
+    summary:
+      "Open-source projects and developer communities need credible role mailboxes—security@, maintainers@, releases@, sponsors@, and press@—without paying per-maintainer seat fees as contributors rotate. HustleMail manages your project's mailboxes and routing in Git-tracked mail.config.ts with @hustlemail/cli, Svix-verified webhooks, and flat-rate tiers.",
+    cardTag: "OSS & Communities",
+    ogSubtitle:
+      "Manage security@, maintainers@, releases@, sponsors@, and press@ in Git mail.config.ts with zero per-maintainer seat fees.",
+    ogBadges: [
+      "security@ · maintainers@",
+      "Git mail.config.ts + CLI",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Free Forever", href: FREE_SIGNUP_HREF },
+    secondaryCta: {
+      label: "Estimate Project Cost",
+      href: "/pricing#estimator",
+    },
+    comparisonHeading:
+      "Git-tracked HustleMail maintainer workspaces vs per-seat suites and fragile alias lists",
+    leftColumnTitle: "HustleMail Maintainer & Community Stack",
+    rightColumnTitle: "Per-Seat Suites or Unaudited Alias Lists",
+    comparisonRows: [
+      {
+        dimension: "Project role mailboxes & maintainer rotation",
+        leftLabel:
+          "Define security@, maintainers@, releases@, sponsors@, and press@ as writable shared or personal boxes in mail.config.ts with zero per-maintainer seat charges, adding or revoking collaborators via Clerk consent invitations and mailbox RBAC.",
+        rightLabel:
+          "Per-seat suites charge every time a maintainer joins, pushing projects into unversioned personal forwarding lists that leak private addresses on reply.",
+      },
+      {
+        dimension: "Pull-request review & CLI automation",
+        leftLabel:
+          "Review mailbox and routing diffs in Git PRs, validate locally with bun run config:validate (@hustlemail/config Zod schema), and inspect or deploy DNS via @hustlemail/cli (setup, deploy, status, dns, test).",
+        rightLabel:
+          "Mail routing changes happen silently inside opaque admin panels with no Git history, schema validation, or repeatable CLI workflow.",
+      },
+      {
+        dimension: "Security disclosure & attachment hardening",
+        leftLabel:
+          "Protect security@ triage with fail-closed Svix HMAC-SHA256 webhooks (POST /webhooks/resend), Node-only RSA-2048 DKIM keys encrypted with HKDF-SHA256 + AES-256-GCM, uniform anti-enumeration RBAC, and zero-public-URL sandboxed attachment streaming.",
+        rightLabel:
+          "Forwarded disclosure attachments and shared logins expose maintainers to phishing payloads, cross-tenant leakage, and missing audit boundaries.",
+      },
+      {
+        dimension: "OSS-friendly pricing & self-hosting freedom",
+        leftLabel:
+          "Run at $0/mo on Free Forever (BYO keys, unlimited domains), $8/month flat on Pro (1 managed project domain, unlimited mailboxes), $80/domain/month on Managed, or self-host the MIT codebase on your own infrastructure.",
+        rightLabel:
+          "Proprietary hosted mail locks community domains into rising per-seat renewals with no open-source exit path.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified HustleMail capabilities built for maintainer teams",
+    capabilities: [
+      {
+        title: "Version-controlled role addresses in mail.config.ts",
+        detail:
+          "Keep security@, maintainers@, releases@, sponsors@, and press@ in the same Git repo as your docs and release scripts, validated deterministically by @hustlemail/config.",
+      },
+      {
+        title: "Hardened security@ intake & sandboxed downloads",
+        detail:
+          "Inbound Resend webhooks pass strict Svix HMAC verification (512 KiB streaming cap, 300s replay window), while attachment downloads stream auth-scoped with CSP sandbox, nosniff, and 58 blocked extensions (zero public storage URLs).",
+      },
+      {
+        title: "CLI & verified Web API / Convex HTTP surfaces",
+        detail:
+          "Automate DNS setup with @hustlemail/cli (scoped CLOUDFLARE_API_TOKEN support, masked prompts, 0600 .env writes) and audit all 10 Next.js API routes (Clerk session / Pro HMAC) + 3 Convex HTTP actions.",
+      },
+      {
+        title: "Zero per-maintainer seat charges with clean offboarding",
+        detail:
+          "Grant scoped owner, member, or readonly mailbox roles through verified Clerk consent invitations and revoke departing contributors cleanly without re-pricing your project domain.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Open-Source Maintainer & Community Domain",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) separating security@, maintainers@, releases@, sponsors@, and press@ in Git.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "security", displayName: "Security Response", type: "shared" },
+    { name: "maintainers", displayName: "Core Maintainers", type: "shared" },
+    { name: "releases", displayName: "Release Ops", type: "shared" },
+    { name: "sponsors", displayName: "Sponsorships", type: "shared" },
+    { name: "press", type: "alias", forwardTo: ["maintainers"] },
+  ],
+  routes: {
+    security: ["security"],
+    maintainers: ["maintainers"],
+    releases: ["releases", "maintainers"],
+    sponsors: ["sponsors", "maintainers"],
+    "*": ["maintainers"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pro ($8/month) covers 1 managed project domain with unlimited mailboxes and routes outbound via Resend's shared IP pool (no inbox-placement guarantee). Free Forever ($0/mo BYO keys) supports unlimited domains; Managed is $80/domain/month; MIT Self-Hosted OSS is Free. Shipped inbound uses Resend Inbound webhooks (POST /webhooks/resend) with real-time Web Mail and Clerk session / Convex JWT API routes (no user-mintable static REST API keys today); standalone port-25 SMTP (packages/smtp), desktop IMAP proxy, and Managed dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "How do open-source projects avoid per-maintainer seat charges on custom-domain email?",
+        answer:
+          "HustleMail bills by domain rather than per user seat: run unlimited mailboxes, routes, and rules at $0/mo on Free Forever (BYO keys), $8/month flat on Pro (1 managed domain), $80/domain/month on Managed, or self-host the MIT codebase directly.",
+      },
+      {
+        question:
+          "How does HustleMail harden a public security@ vulnerability disclosure mailbox?",
+        answer:
+          "Inbound Resend webhooks verify Svix HMAC-SHA256 signatures with a 300-second replay window and 512 KiB streaming body cap, DKIM private keys stay encrypted at rest with HKDF-SHA256 + AES-256-GCM, mailbox RBAC uses verified Clerk consent invitations with uniform anti-enumeration errors, and attachments never receive public storage URLs (streaming with sandbox CSP, nosniff, and magic-byte filtering).",
+      },
+      {
+        question:
+          "Can maintainers manage boxes and DNS in Git and self-host later without vendor lock-in?",
+        answer:
+          "Yes. Define mailboxes, routes, spam thresholds, and attachment policies in mail.config.ts validated by @hustlemail/config, automate DNS with @hustlemail/cli, and deploy either on HustleMail's hosted tiers or your own Next.js, Convex, Clerk, and Resend stack under the MIT license.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "CLI & mail.config.ts Reference Playbook",
+        description:
+          "Build POSIX-safe @hustlemail/cli commands, scoped Cloudflare token deploys, and Zod-validated configs.",
+        href: "/docs/cli#cli-command-builder",
+      },
+      {
+        title: "API & Webhook Reference & cURL Builder",
+        description:
+          "Inspect all 10 Next.js Web API handlers and 3 Convex HTTP Actions including Svix-verified webhooks.",
+        href: "/docs/api#api-webhook-reference-builder",
+      },
+      {
+        title: "Security Architecture & Webhook Inspector",
+        description:
+          "Audit Svix HMAC replay guards, RSA-2048 DKIM encryption, Clerk RBAC, and sandboxed attachment headers.",
+        href: "/docs/security#security-architecture-inspector",
+      },
+      {
+        title: "Self-Hosting Guide & Readiness Planner",
+        description:
+          "Evaluate running the MIT stack on your own infra vs Free Forever ($0 BYO) or Pro ($8/month).",
+        href: "/docs/self-hosting#self-hosting-readiness-planner",
       },
     ],
   },

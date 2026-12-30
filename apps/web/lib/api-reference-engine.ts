@@ -1,13 +1,14 @@
 /**
  * Pure, zero-import API & Webhook Reference catalog, single-quote-safe cURL generator,
- * synthetic RFC-2606 request/response JSON previewer, Markdown endpoint spec exporter,
- * and closed-allowlist zero-PII telemetry helpers for `/docs/api#api-webhook-reference-builder`.
+ * synthetic RFC-2606 request/response JSON previewer, prototype-safe URL scenario
+ * deep-link helpers, Markdown endpoint spec exporter, and closed-allowlist zero-PII
+ * telemetry helpers for `/docs/api#api-webhook-reference-builder`.
  *
  * Security, Isolation & Truthfulness invariants:
  * - ZERO imports or `export ... from` statements of any kind (safe under Vercel
  *   Root Directory `apps/web` and 1:1 parity-tested against `apps/web/app/api/**`
  *   and `convex/http.ts` in `acquisition.test.js`).
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads,
+ * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history globals,
  *   ZERO `Date.now()` / `new Date(` / `Math.random()` / `crypto.*`.
  * - Documents strictly the 13 live routes shipped today (10 Next.js Web API routes +
  *   3 Convex HTTP Actions) — zero fabricated static REST API keys or unshipped routes.
@@ -16,6 +17,18 @@
  * - Prototype-key-safe `ReadonlyMap` / `ReadonlySet` lookups everywhere.
  * @module lib/api-reference-engine
  */
+
+/* -------------------------------------------------------------------------- */
+/*  Canonical Share URL Constants (Single Source of Truth)                    */
+/* -------------------------------------------------------------------------- */
+
+export const API_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
+export const API_DOCS_CANONICAL_PATH = "/docs/api" as const;
+export const API_DOCS_BUILDER_ANCHOR_ID =
+  "api-webhook-reference-builder" as const;
+
+export const MAX_API_SEARCH_LENGTH = 512 as const;
+export const MAX_API_TOKEN_LENGTH = 64 as const;
 
 /* -------------------------------------------------------------------------- */
 /*  Closed-Allowlist Zero-PII Telemetry (mirrors apps/web/lib/analytics.ts)   */
@@ -39,6 +52,7 @@ export const API_REF_TELEMETRY_EVENTS = Object.freeze([
   "api_ref_curl_copied",
   "api_ref_json_copied",
   "api_ref_markdown_copied",
+  "api_ref_link_copied",
   "api_ref_builder_reset",
   "api_ref_cta_clicked",
 ] as const);
@@ -64,6 +78,7 @@ export const ALLOWED_API_REF_SURFACE_EVENTS: Readonly<
     "api_ref_curl_copied",
     "api_ref_json_copied",
     "api_ref_markdown_copied",
+    "api_ref_link_copied",
     "api_ref_builder_reset",
     "api_ref_cta_clicked",
   ] as const),
@@ -2414,7 +2429,8 @@ export function resolveApiEndpointAndScenario(
 /*  POSIX Single-Quote-Safe cURL, JSON Preview & Markdown Spec Exporters      */
 /* -------------------------------------------------------------------------- */
 
-const UNSAFE_SHELL_CONTROL_RE = /[\u0000-\u001f\u007f\u2028\u2029]/g;
+const UNSAFE_SHELL_CONTROL_RE =
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g;
 
 /**
  * Strips ASCII control characters and JS line separators, escapes embedded single
@@ -2518,15 +2534,266 @@ export function formatEndpointPayloadJson(
   return JSON.stringify(preview, null, 2);
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Prototype-Safe Shareable Scenario Deep-Link Helpers           */
+/* -------------------------------------------------------------------------- */
+
+const API_ALLOWLISTED_QUERY_KEYS = Object.freeze([
+  "api_cat",
+  "api_ep",
+  "api_scenario",
+  "api_tab",
+] as const);
+
+const API_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const API_TOKEN_RE = /^[a-z0-9-]{1,64}$/;
+
+export interface ApiBuilderShareState {
+  readonly category: ApiCategoryId;
+  readonly endpointId: string;
+  readonly scenarioId: string;
+  readonly activeTab: ApiOutputTabId;
+}
+
+export interface ApiBuilderShareInput {
+  readonly category?: unknown;
+  readonly endpointId?: unknown;
+  readonly scenarioId?: unknown;
+  readonly activeTab?: unknown;
+}
+
+export interface ParsedApiBuilderParams extends ApiBuilderShareState {
+  readonly hasExplicitParams: boolean;
+}
+
+export const DEFAULT_API_BUILDER_STATE: ApiBuilderShareState = Object.freeze({
+  category: DEFAULT_API_CATEGORY,
+  endpointId: DEFAULT_API_ENDPOINT_ID,
+  scenarioId: DEFAULT_API_SCENARIO_ID,
+  activeTab: DEFAULT_API_OUTPUT_TAB,
+});
+
+function getSingleApiSearchParam(
+  params: URLSearchParams,
+  key: string
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  const val = values[0];
+  if (
+    val.length === 0 ||
+    val.length > MAX_API_TOKEN_LENGTH ||
+    API_CONTROL_CHAR_RE.test(val) ||
+    !API_TOKEN_RE.test(val)
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function freezeParsedApiParams(
+  state: ApiBuilderShareState,
+  hasExplicitParams: boolean
+): ParsedApiBuilderParams {
+  return Object.freeze({
+    category: state.category,
+    endpointId: state.endpointId,
+    scenarioId: state.scenarioId,
+    activeTab: state.activeTab,
+    hasExplicitParams,
+  });
+}
+
+export function normalizeApiBuilderState(
+  input?: ApiBuilderShareInput | null
+): ApiBuilderShareState {
+  const safe =
+    input !== null && typeof input === "object"
+      ? (input as ApiBuilderShareInput)
+      : {};
+
+  let category: ApiCategoryId = normalizeApiCategory(safe.category);
+  const explicitEndpoint = getApiEndpointById(safe.endpointId);
+
+  let endpoint: ApiEndpointSpec;
+  if (explicitEndpoint) {
+    endpoint = explicitEndpoint;
+    if (category !== "all" && endpoint.category !== category) {
+      category = DEFAULT_API_CATEGORY;
+    }
+  } else if (category !== "all") {
+    endpoint =
+      getApiEndpointsByCategory(category)[0] ?? API_REFERENCE_ENDPOINTS[0];
+  } else {
+    endpoint = API_REFERENCE_ENDPOINTS[0];
+  }
+
+  const scenario =
+    (typeof safe.scenarioId === "string"
+      ? API_SCENARIO_MAP_BY_ENDPOINT.get(endpoint.id)?.get(safe.scenarioId)
+      : undefined) ?? endpoint.scenarios[0];
+
+  const activeTab: ApiOutputTabId = normalizeApiOutputTab(safe.activeTab);
+
+  return Object.freeze({
+    category,
+    endpointId: endpoint.id,
+    scenarioId: scenario.id,
+    activeTab,
+  });
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `/docs/api` query
+ * parameters (`api_cat`, `api_ep`, `api_scenario`, `api_tab`). Rejects
+ * overlong strings, raw or decoded control chars, `#` fragments,
+ * double-leading-`?` smuggling, prototype keys, unknown tokens, and HPP
+ * duplicate keys on any allowlisted `api_*` parameter (failing closed
+ * silently to defaults with zero arbitrary string echo).
+ */
+export function parseApiBuilderSearchParams(
+  search: string
+): ParsedApiBuilderParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_API_SEARCH_LENGTH ||
+    API_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedApiParams(DEFAULT_API_BUILDER_STATE, false);
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0 || query.startsWith("?")) {
+    return freezeParsedApiParams(DEFAULT_API_BUILDER_STATE, false);
+  }
+
+  const params = new URLSearchParams(query);
+
+  // Up-front HPP & decoded control-char protection: any duplicated or
+  // control-char-smuggled allowlisted key fails closed to defaults
+  for (const key of API_ALLOWLISTED_QUERY_KEYS) {
+    const values = params.getAll(key);
+    if (values.length > 1 || values.some((v) => API_CONTROL_CHAR_RE.test(v))) {
+      return freezeParsedApiParams(DEFAULT_API_BUILDER_STATE, false);
+    }
+  }
+
+  let category: ApiCategoryId = DEFAULT_API_CATEGORY;
+  let apiCatValid = false;
+  let endpoint: ApiEndpointSpec = API_REFERENCE_ENDPOINTS[0];
+  let apiEpValid = false;
+  let scenario: ApiScenarioPreset = endpoint.scenarios[0];
+  let activeTab: ApiOutputTabId = DEFAULT_API_OUTPUT_TAB;
+  let hasExplicitParams = false;
+
+  const rawCategory = getSingleApiSearchParam(params, "api_cat");
+  if (rawCategory !== null && API_CATEGORY_SET.has(rawCategory)) {
+    category = rawCategory as ApiCategoryId;
+    apiCatValid = true;
+    hasExplicitParams = true;
+  }
+
+  const rawEndpoint = getSingleApiSearchParam(params, "api_ep");
+  const matchedEndpoint =
+    rawEndpoint !== null ? getApiEndpointById(rawEndpoint) : undefined;
+  if (matchedEndpoint) {
+    endpoint = matchedEndpoint;
+    scenario = matchedEndpoint.scenarios[0];
+    apiEpValid = true;
+    hasExplicitParams = true;
+    if (category !== "all" && matchedEndpoint.category !== category) {
+      category = DEFAULT_API_CATEGORY;
+    }
+  } else if (apiCatValid && category !== "all") {
+    const categoryEndpoints = getApiEndpointsByCategory(category);
+    if (categoryEndpoints.length > 0) {
+      endpoint = categoryEndpoints[0];
+      scenario = endpoint.scenarios[0];
+    }
+  }
+
+  // Gate api_scenario against partial-confusion when api_ep or api_cat is invalid
+  const allowScenarioParam =
+    apiEpValid ||
+    (!params.has("api_ep") && (!params.has("api_cat") || apiCatValid));
+  if (allowScenarioParam) {
+    const rawScenario = getSingleApiSearchParam(params, "api_scenario");
+    if (rawScenario !== null) {
+      const matchedScenario = API_SCENARIO_MAP_BY_ENDPOINT.get(endpoint.id)?.get(
+        rawScenario
+      );
+      if (matchedScenario) {
+        scenario = matchedScenario;
+        hasExplicitParams = true;
+      }
+    }
+  }
+
+  const rawTab = getSingleApiSearchParam(params, "api_tab");
+  if (rawTab !== null && API_OUTPUT_TAB_SET.has(rawTab)) {
+    activeTab = rawTab as ApiOutputTabId;
+    hasExplicitParams = true;
+  }
+
+  return freezeParsedApiParams(
+    Object.freeze({
+      category,
+      endpointId: endpoint.id,
+      scenarioId: scenario.id,
+      activeTab,
+    }),
+    hasExplicitParams
+  );
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs/api#api-webhook-reference-builder`,
+ * omitting default values so shared links stay compact and strictly within
+ * the allowlisted ASCII charset.
+ */
+export function buildApiBuilderShareUrl(
+  state?: ApiBuilderShareInput | null
+): string {
+  const normalized = normalizeApiBuilderState(state);
+  const categoryEndpoints = getApiEndpointsByCategory(normalized.category);
+  const defaultEndpointForCategory =
+    categoryEndpoints[0] ?? API_REFERENCE_ENDPOINTS[0];
+  const resolvedEndpoint = resolveApiEndpoint(normalized.endpointId);
+  const queryParts: string[] = [];
+
+  if (normalized.category !== DEFAULT_API_CATEGORY) {
+    queryParts.push(`api_cat=${normalized.category}`);
+  }
+  if (normalized.endpointId !== defaultEndpointForCategory.id) {
+    queryParts.push(`api_ep=${normalized.endpointId}`);
+  }
+  if (normalized.scenarioId !== resolvedEndpoint.scenarios[0].id) {
+    queryParts.push(`api_scenario=${normalized.scenarioId}`);
+  }
+  if (normalized.activeTab !== DEFAULT_API_OUTPUT_TAB) {
+    queryParts.push(`api_tab=${normalized.activeTab}`);
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${API_SHARE_ORIGIN}${API_DOCS_CANONICAL_PATH}${queryString}#${API_DOCS_BUILDER_ANCHOR_ID}`;
+}
+
 /**
  * Generates a complete, zero-PII Markdown endpoint specification including verified
- * route metadata, parameters, HTTP status codes, security guardrails, cURL example,
- * and synthetic request/response JSON preview.
+ * route metadata, canonical reopen scenario URL, parameters, HTTP status codes,
+ * security guardrails, cURL example, and synthetic request/response JSON preview.
+ * Always reconstructs the canonical reopen URL strictly from normalized allowlist
+ * state (ignoring any untrusted `_shareUrl`).
  */
 export function formatApiEndpointSpecMarkdown(
   endpointId: unknown,
-  scenarioId?: unknown
+  scenarioId?: unknown,
+  _shareUrl?: string
 ): string {
+  void _shareUrl;
   const { endpoint, scenario } = resolveApiEndpointAndScenario(
     endpointId,
     scenarioId
@@ -2534,6 +2801,10 @@ export function formatApiEndpointSpecMarkdown(
 
   const curlCmd = buildEndpointCurlCommand(endpoint.id, scenario.id);
   const jsonPreview = formatEndpointPayloadJson(endpoint.id, scenario.id);
+  const safeShareUrl = buildApiBuilderShareUrl({
+    endpointId: endpoint.id,
+    scenarioId: scenario.id,
+  });
 
   const paramLines = endpoint.params.map(
     (p) =>
@@ -2553,6 +2824,7 @@ export function formatApiEndpointSpecMarkdown(
     `- **Plan / Entitlement**: ${endpoint.entitlementNote}`,
     `- **Response Headers**: ${endpoint.responseHeadersSummary}`,
     `- **Selected Scenario**: ${scenario.label} (${scenario.statusBadge})`,
+    `- Reopen this exact scenario: ${safeShareUrl}`,
     "",
     "## Summary",
     endpoint.summary,

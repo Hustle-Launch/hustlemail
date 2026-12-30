@@ -7,13 +7,19 @@
  *   `../../convex/*`, `@/lib/domains`, `@/lib/api/*`, `@/lib/billing*`,
  *   `@/lib/pro-gate`, `@/lib/sent-receipt`, `@/lib/resend-transition`,
  *   `@/lib/analytics`, `@/lib/convex-api`, `next/link`, or `next/navigation` imports.
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads,
- *   ZERO editable free-text inputs (strictly closed-enum buttons and `<textarea readOnly>`
- *   Tier-3 clipboard fallback).
+ * - ZERO network calls, ZERO browser storage, ZERO history/navigation mutations,
+ *   ZERO editable free-text inputs (strictly closed-enum buttons, a single
+ *   `<textarea readOnly spellCheck={false}>` export fallback, and a single
+ *   overlaid `<input type="text" readOnly spellCheck={false}>` scenario-link
+ *   fallback).
+ * - Reads `window.location.search` strictly post-hydration inside `useEffect`
+ *   via `parseApiBuilderSearchParams` (preserving `force-static` & `0.0000` CLS).
  * - Guaranteed `0.0000` CLS across category filtering, endpoint switching, scenario switches,
  *   tab switches, and clipboard-denied fallback swaps (fixed `h-[16rem]` endpoint list with
- *   `[scrollbar-gutter:stable]`, exact 3 uniform scenarios per endpoint, locked `h-[22rem]`
- *   output box, reserved caption height `min-h-[4.5rem] sm:min-h-[2.75rem]`).
+ *   `[scrollbar-gutter:stable]`, exact 3 uniform scenarios per endpoint, locked
+ *   `relative h-[22rem]` output box hosting overlaid scenario-link fallback with
+ *   WCAG 2.4.11 `onBlur` auto-dismiss & Safari `mousedown` guard, fixed link-button
+ *   width on `sm+`, and reserved caption height `min-h-[4.5rem] sm:min-h-[2.75rem]`).
  * - Full WAI-ARIA `role="tablist"` / `role="tab"` / `role="tabpanel"` with arrow-key roving
  *   tabindex; multi-button Tier-3 clipboard fallback automatically switches `activeTab` to
  *   the requested format and returns Escape focus to the exact triggering Copy button.
@@ -28,7 +34,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent,
 } from "react";
 import {
   ArrowRight,
@@ -36,8 +44,10 @@ import {
   Code2,
   Copy,
   FileText,
+  Link2,
   RotateCcw,
   Terminal,
+  X,
 } from "lucide-react";
 import {
   API_CATEGORY_OPTIONS,
@@ -50,6 +60,7 @@ import {
   FREE_SIGNUP_HREF,
   PRO_SIGNUP_HREF,
   TOTAL_DOCUMENTED_ENDPOINTS,
+  buildApiBuilderShareUrl,
   buildApiRefTelemetryAttributes,
   buildEndpointCurlCommand,
   emitApiRefTelemetryEvent,
@@ -57,6 +68,7 @@ import {
   formatEndpointPayloadJson,
   getApiCategoryCount,
   getApiEndpointsByCategory,
+  parseApiBuilderSearchParams,
   resolveApiEndpointAndScenario,
   type ApiCategoryId,
   type ApiHttpMethod,
@@ -117,12 +129,27 @@ export function ApiWebhookReferenceBuilder({
   const [fallbackTarget, setFallbackTarget] = useState<ApiOutputTabId | null>(
     null
   );
+  const [linkCopyStatus, setLinkCopyStatus] = useState<CopyState>("idle");
   const [announcement, setAnnouncement] = useState<string>("");
 
   const copyTimerRef = useRef<number | null>(null);
+  const linkCopyTimerRef = useRef<number | null>(null);
   const endpointListRef = useRef<HTMLDivElement | null>(null);
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
   const fallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
+  const linkFallbackInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parseApiBuilderSearchParams(window.location.search);
+    if (!parsed.hasExplicitParams) return;
+    setCategory(parsed.category);
+    setEndpointId(parsed.endpointId);
+    setScenarioId(parsed.scenarioId);
+    setActiveTab(parsed.activeTab);
+  }, []);
 
   const tabButtonRefs = useRef<Record<ApiOutputTabId, HTMLButtonElement | null>>({
     curl: null,
@@ -172,6 +199,17 @@ export function ApiWebhookReferenceBuilder({
 
   const activeOutput = outputByTab[activeTab];
 
+  const shareUrl = useMemo(
+    () =>
+      buildApiBuilderShareUrl({
+        category,
+        endpointId: endpoint.id,
+        scenarioId: scenario.id,
+        activeTab,
+      }),
+    [category, endpoint.id, scenario.id, activeTab]
+  );
+
   const isAtDefault =
     category === DEFAULT_API_CATEGORY &&
     endpoint.id === DEFAULT_API_ENDPOINT_ID &&
@@ -183,20 +221,34 @@ export function ApiWebhookReferenceBuilder({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (linkCopyTimerRef.current !== null) {
+        window.clearTimeout(linkCopyTimerRef.current);
+      }
     };
   }, []);
 
-  // Post-mount focus & select when entering clipboard-denied fallback or switching fallback target
+  // Post-mount focus, full selection, and deterministic top-left scroll reset in Tier-3 fallback
   useEffect(() => {
     if (
       copyStatus === "fallback" &&
       fallbackTarget !== null &&
       fallbackTextareaRef.current
     ) {
-      fallbackTextareaRef.current.focus({ preventScroll: true });
-      fallbackTextareaRef.current.select();
+      const textarea = fallbackTextareaRef.current;
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      textarea.scrollTop = 0;
+      textarea.scrollLeft = 0;
     }
   }, [copyStatus, fallbackTarget]);
+
+  // Post-mount focus & select when entering Scenario Link clipboard-denied fallback
+  useEffect(() => {
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+    }
+  }, [linkCopyStatus]);
 
   const clearCopyTimer = () => {
     if (copyTimerRef.current !== null) {
@@ -205,11 +257,20 @@ export function ApiWebhookReferenceBuilder({
     }
   };
 
+  const clearLinkCopyTimer = () => {
+    if (linkCopyTimerRef.current !== null) {
+      window.clearTimeout(linkCopyTimerRef.current);
+      linkCopyTimerRef.current = null;
+    }
+  };
+
   const resetCopyState = () => {
     clearCopyTimer();
+    clearLinkCopyTimer();
     setCopyStatus("idle");
     setCopiedTarget(null);
     setFallbackTarget(null);
+    setLinkCopyStatus("idle");
   };
 
   const resetPreviewScroll = () => {
@@ -330,6 +391,8 @@ export function ApiWebhookReferenceBuilder({
 
   const handleCopyExport = async (target: ApiOutputTabId) => {
     clearCopyTimer();
+    clearLinkCopyTimer();
+    setLinkCopyStatus("idle");
     const textToCopy = outputByTab[target];
     const telemetryEvent =
       target === "curl"
@@ -343,14 +406,17 @@ export function ApiWebhookReferenceBuilder({
       surface: BUILDER_SURFACE,
     });
 
-    // If already in fallback mode for this exact target, re-focus and re-select
+    // If already in fallback mode for this exact target, re-focus, re-select, and reset scroll
     if (
       copyStatus === "fallback" &&
       fallbackTarget === target &&
       fallbackTextareaRef.current
     ) {
-      fallbackTextareaRef.current.focus({ preventScroll: true });
-      fallbackTextareaRef.current.select();
+      const textarea = fallbackTextareaRef.current;
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      textarea.scrollTop = 0;
+      textarea.scrollLeft = 0;
       setAnnouncement(
         `${OUTPUT_TAB_META[target].label} selected in manual copy box. Press Ctrl+C or Cmd+C.`
       );
@@ -398,6 +464,82 @@ export function ApiWebhookReferenceBuilder({
     }
   };
 
+  const handleCopyLink = async () => {
+    clearLinkCopyTimer();
+    clearCopyTimer();
+    setCopyStatus("idle");
+    setCopiedTarget(null);
+    setFallbackTarget(null);
+    emitApiRefTelemetryEvent({
+      event: "api_ref_link_copied",
+      surface: BUILDER_SURFACE,
+    });
+
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+      setAnnouncement(
+        "Scenario link selected in the read-only box. Press Ctrl+C or Cmd+C to copy."
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(shareUrl);
+        setLinkCopyStatus("copied");
+        setAnnouncement("Copied canonical API scenario link to clipboard.");
+        linkCopyTimerRef.current = window.setTimeout(() => {
+          setLinkCopyStatus("idle");
+          linkCopyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    } catch {
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard permission denied. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    }
+  };
+
+  const closeLinkFallbackAndRestoreFocus = () => {
+    setLinkCopyStatus("idle");
+    setAnnouncement("Closed manual copy box.");
+    copyLinkButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleLinkFallbackKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeLinkFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating fallback when focus leaves the container
+  // cleanly (without trapping focus or dismissing on OS window switches).
+  const handleLinkFallbackBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setLinkCopyStatus("idle");
+  };
+
+  // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
+  const handleLinkFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.target !== linkFallbackInputRef.current) {
+      e.preventDefault();
+    }
+  };
+
   const handleFallbackKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -420,12 +562,17 @@ export function ApiWebhookReferenceBuilder({
 
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
 
+  // All 5 caption states strictly <= 95 chars so min-h-[4.5rem] sm:min-h-[2.75rem] never shifts
   const copyCaptionText =
-    copyStatus === "copied" && copiedTarget !== null
-      ? `Copied placeholder-only ${OUTPUT_TAB_META[copiedTarget].label}. Replace <PLACEHOLDERS> in your terminal.`
-      : copyStatus === "fallback" && fallbackTarget !== null
-        ? `Clipboard blocked. ${OUTPUT_TAB_META[fallbackTarget].label} selected above—press Ctrl+C/Cmd+C or Esc.`
-        : "Zero PII, zero network calls, strictly RFC-2606 example.com hosts and placeholder credentials.";
+    linkCopyStatus === "copied"
+      ? "Copied canonical API scenario link. Shares allowlisted route & tab IDs only (zero PII)."
+      : linkCopyStatus === "fallback"
+        ? "Clipboard blocked. Scenario link selected above—press Ctrl+C/Cmd+C, or Esc to close."
+        : copyStatus === "copied" && copiedTarget !== null
+          ? `Copied ${OUTPUT_TAB_META[copiedTarget].label}. Replace <PLACEHOLDERS> locally before running.`
+          : copyStatus === "fallback" && fallbackTarget !== null
+            ? `Clipboard blocked. ${OUTPUT_TAB_META[fallbackTarget].label} selected above—Ctrl+C/Cmd+C or Esc.`
+            : "Zero PII, zero network calls—RFC-2606 example.com hosts and placeholder credentials.";
 
   return (
     <section
@@ -684,8 +831,48 @@ export function ApiWebhookReferenceBuilder({
           </div>
         </div>
 
-        {/* Row 4: Output View Tabs (WAI-ARIA tablist) + 3 Copy Export Actions + Persistent Output Box */}
+        {/* Row 4: Output View Tabs (WAI-ARIA tablist) + Share Link + 3 Copy Export Actions + Persistent Output Box */}
         <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 min-w-0">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
+              <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate font-mono">
+                {OUTPUT_TAB_META[activeTab].fileLabel} ({endpoint.id})
+              </span>
+            </div>
+            <button
+              ref={copyLinkButtonRef}
+              type="button"
+              data-testid="api-copy-link"
+              onClick={handleCopyLink}
+              {...buildApiRefTelemetryAttributes({
+                event: "api_ref_link_copied",
+                surface: BUILDER_SURFACE,
+              })}
+              className="inline-flex items-center justify-center gap-1.5 w-full sm:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+            >
+              {linkCopyStatus === "copied" ? (
+                <>
+                  <Check
+                    className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Copied link!</span>
+                </>
+              ) : linkCopyStatus === "fallback" ? (
+                <>
+                  <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Select link</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy scenario link</span>
+                </>
+              )}
+            </button>
+          </div>
+
           {/* WAI-ARIA Tablist (strictly 3 output tabs) */}
           <div
             role="tablist"
@@ -824,13 +1011,13 @@ export function ApiWebhookReferenceBuilder({
             })}
           </div>
 
-          {/* Single Persistent Locked-Height Tabpanel Output Box (0.0000 CLS) */}
+          {/* Single Persistent Locked-Height Tabpanel Output Box (0.0000 CLS across textarea & link fallback overlay) */}
           <div
             id={`${baseId}-panel`}
             role="tabpanel"
             aria-labelledby={`${baseId}-tab-${activeTab}`}
-            className={`h-[22rem] w-full rounded-xl border overflow-hidden bg-zinc-950 transition-colors ${
-              copyStatus === "fallback"
+            className={`relative h-[22rem] w-full rounded-xl border overflow-hidden bg-zinc-950 transition-colors ${
+              copyStatus === "fallback" || linkCopyStatus === "fallback"
                 ? "border-accent-400"
                 : "border-zinc-700"
             }`}
@@ -839,6 +1026,7 @@ export function ApiWebhookReferenceBuilder({
               <textarea
                 ref={fallbackTextareaRef}
                 readOnly
+                spellCheck={false}
                 value={activeOutput}
                 data-testid="api-copy-fallback"
                 aria-label={`${OUTPUT_TAB_META[activeTab].label} for manual copy`}
@@ -860,6 +1048,51 @@ export function ApiWebhookReferenceBuilder({
                 >
                   <code>{activeOutput}</code>
                 </pre>
+              </div>
+            )}
+
+            {/* Tier-3 scenario-link clipboard fallback overlay anchored inside locked-height frame (0.0000 CLS) */}
+            {linkCopyStatus === "fallback" && (
+              <div
+                role="region"
+                aria-label="Manual copy API scenario link"
+                data-testid="api-link-fallback"
+                onKeyDown={handleLinkFallbackKeyDown}
+                onBlur={handleLinkFallbackBlur}
+                onMouseDown={handleLinkFallbackMouseDown}
+                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <label
+                    htmlFor={`${baseId}-link-fallback-input`}
+                    className="text-xs font-semibold text-accent-200 truncate"
+                  >
+                    Copy scenario link (Ctrl+C / Cmd+C)
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="api-link-fallback-close"
+                    aria-label="Close manual scenario link box"
+                    onClick={closeLinkFallbackAndRestoreFocus}
+                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                    <span>Close</span>
+                  </button>
+                </div>
+                <input
+                  ref={linkFallbackInputRef}
+                  id={`${baseId}-link-fallback-input`}
+                  data-testid="api-link-fallback-input"
+                  type="text"
+                  readOnly
+                  spellCheck={false}
+                  value={shareUrl}
+                  aria-label="Canonical API builder scenario URL"
+                  aria-describedby={`${baseId}-copy-caption`}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                />
               </div>
             )}
           </div>
@@ -925,7 +1158,12 @@ export function ApiWebhookReferenceBuilder({
           </div>
         </div>
 
-        <p role="status" aria-live="polite" className="sr-only">
+        <p
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="sr-only"
+        >
           {announcement}
         </p>
       </div>

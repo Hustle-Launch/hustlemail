@@ -23,11 +23,12 @@ import {
   PRO_SIGNUP_HREF,
 } from "@/lib/pricing-tiers";
 
-export * from "./security-engine";
+import {
+  SECURITY_CANONICAL_PATH,
+  SECURITY_INSPECTOR_ANCHOR_ID,
+} from "./security-engine";
 
-export const SECURITY_CANONICAL_PATH = "/docs/security" as const;
-export const SECURITY_INSPECTOR_ANCHOR_ID =
-  "security-architecture-inspector" as const;
+export * from "./security-engine";
 
 export { GITHUB_REPO_URL, OUTBOUND_DELIVERY_NOTE_FULL, PRICING_TIERS };
 

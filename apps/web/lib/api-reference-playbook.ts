@@ -24,16 +24,14 @@ import {
   PRO_SIGNUP_HREF,
 } from "@/lib/pricing-tiers";
 import {
+  API_DOCS_BUILDER_ANCHOR_ID,
+  API_DOCS_CANONICAL_PATH,
   API_REFERENCE_ENDPOINTS,
   type ApiEndpointSpec,
   type ApiSectionGroupId,
 } from "./api-reference-engine";
 
 export * from "./api-reference-engine";
-
-export const API_DOCS_CANONICAL_PATH = "/docs/api" as const;
-export const API_DOCS_BUILDER_ANCHOR_ID =
-  "api-webhook-reference-builder" as const;
 
 export {
   FREE_SIGNUP_HREF,

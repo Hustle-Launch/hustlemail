@@ -16,6 +16,7 @@ export const COMPARE_SLUGS = Object.freeze([
   "self-hosted-oss-vs-managed-pro-email",
   "custom-domain-email-vs-gmail-aliases",
   "hustlemail-vs-cloudflare-email-routing",
+  "hustlemail-vs-improvmx-forwarding",
 ] as const);
 
 export type CompareSlug = (typeof COMPARE_SLUGS)[number];
@@ -29,6 +30,7 @@ export const USE_CASE_SLUGS = Object.freeze([
   "saas-transactional-and-team-domain-email",
   "consultants-and-fractional-executives",
   "ecommerce-and-local-business-domain-email",
+  "open-source-maintainers-and-dev-communities",
 ] as const);
 
 export type UseCaseSlug = (typeof USE_CASE_SLUGS)[number];
