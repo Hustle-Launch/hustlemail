@@ -3,32 +3,51 @@
  *
  * Security, Accessibility & Zero-CLS invariants:
  * - Zero `@clerk/*`, `convex/*`, or `@hustlemail/config` runtime imports.
- * - Zero network calls, zero `localStorage`, zero user domain/email text inputs (zero PII).
+ * - Zero network calls, zero `localStorage`, zero history/navigation mutations, zero editable
+ *   text inputs (strictly 5 checkboxes and a single overlaid `<input type="text" readOnly
+ *   spellCheck={false}>` scenario-link fallback).
+ * - Reads `window.location.search` strictly post-hydration inside `useEffect` via
+ *   `parseDomainReadinessSearchParams` (preserving `force-static` & `0.0000` CLS).
  * - Strictly renders RFC 2606 `"example.com"` illustrative `mail.config.ts` snippets as plain
  *   React text (zero `dangerouslySetInnerHTML`) with equal 27-line count across all 3 modes.
- * - All controls meet `>=44px` touch targets, WCAG 1.4.11 checkbox contrast (`border-zinc-400` /
- *   `bg-accent-600`), explicit keyboard focus rings, reserved row/code/status heights (`0px` CLS),
- *   fixed-width Copy button with graceful clipboard fallback, and plain `<a href=...>` CTAs.
+ * - All controls meet `>=44px` touch targets, WCAG 1.4.11 contrast (`border-zinc-500` /
+ *   `border-zinc-400` / `bg-accent-600`), explicit keyboard focus rings, reserved row/code/status
+ *   heights (`0.0000` CLS), locked non-scrolling `relative h-[37.5rem]` code frame hosting the
+ *   WCAG 2.4.11 Tier-3 fallback, and plain `<a href=...>` CTAs.
  * @module components/marketing/domain-readiness-checklist
  */
 
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import {
   ArrowRight,
   Check,
   ClipboardCheck,
   Copy,
+  Link2,
   RotateCcw,
   Terminal,
+  X,
 } from "lucide-react";
 import {
+  READINESS_ANCHOR_ID,
   SETUP_MODE_DEFINITIONS,
+  buildDomainReadinessShareUrl,
   buildIllustrativeMailConfig,
   createInitialChecklistSelections,
   getReadinessProgress,
   getSetupModeDefinition,
+  parseDomainReadinessSearchParams,
   resetChecklistMode,
   toggleChecklistStep,
   type ChecklistSelectionsByMode,
@@ -43,7 +62,7 @@ export interface DomainReadinessChecklistProps {
 type CopyState = "idle" | "copied" | "fallback";
 
 export function DomainReadinessChecklist({
-  id = "dns-checklist",
+  id = READINESS_ANCHOR_ID,
   headingLevel = "h2",
 }: DomainReadinessChecklistProps) {
   const baseId = useId();
@@ -52,8 +71,30 @@ export function DomainReadinessChecklist({
     createInitialChecklistSelections()
   );
   const [copyState, setCopyState] = useState<CopyState>("idle");
+  const [linkCopyStatus, setLinkCopyStatus] = useState<CopyState>("idle");
   const [announcement, setAnnouncement] = useState<string>("");
   const copyResetTimerRef = useRef<number | null>(null);
+  const linkCopyTimerRef = useRef<number | null>(null);
+  const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
+  const linkFallbackInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parseDomainReadinessSearchParams(window.location.search);
+    if (!parsed.hasExplicitParams) return;
+    setMode(parsed.mode);
+    if (parsed.checkedStepIds.length > 0) {
+      const checkedMap: Record<string, boolean> = {};
+      for (const stepId of parsed.checkedStepIds) {
+        checkedMap[stepId] = true;
+      }
+      setSelections((prev) => ({
+        ...prev,
+        [parsed.mode]: checkedMap,
+      }));
+    }
+  }, []);
 
   const activeDef = useMemo(
     () => getSetupModeDefinition(mode) ?? SETUP_MODE_DEFINITIONS[0],
@@ -70,13 +111,38 @@ export function DomainReadinessChecklist({
     [activeDef.id]
   );
 
+  const shareUrl = useMemo(() => {
+    const checkedStepIds = activeDef.steps
+      .filter(
+        (step) =>
+          Object.prototype.hasOwnProperty.call(modeCheckedMap, step.id) &&
+          modeCheckedMap[step.id] === true
+      )
+      .map((step) => step.id);
+    return buildDomainReadinessShareUrl({
+      mode: activeDef.id,
+      checkedStepIds,
+    });
+  }, [activeDef, modeCheckedMap]);
+
   useEffect(() => {
     return () => {
       if (copyResetTimerRef.current !== null) {
         window.clearTimeout(copyResetTimerRef.current);
       }
+      if (linkCopyTimerRef.current !== null) {
+        window.clearTimeout(linkCopyTimerRef.current);
+      }
     };
   }, []);
+
+  // Post-mount focus & select when entering Scenario Link clipboard-denied fallback
+  useEffect(() => {
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+    }
+  }, [linkCopyStatus]);
 
   const clearCopyTimer = () => {
     if (copyResetTimerRef.current !== null) {
@@ -85,10 +151,23 @@ export function DomainReadinessChecklist({
     }
   };
 
+  const clearLinkCopyTimer = () => {
+    if (linkCopyTimerRef.current !== null) {
+      window.clearTimeout(linkCopyTimerRef.current);
+      linkCopyTimerRef.current = null;
+    }
+  };
+
+  const clearCopyState = () => {
+    clearCopyTimer();
+    clearLinkCopyTimer();
+    setCopyState("idle");
+    setLinkCopyStatus("idle");
+  };
+
   const handleModeChange = (nextMode: SetupMode) => {
     if (nextMode === mode) return;
-    clearCopyTimer();
-    setCopyState("idle");
+    clearCopyState();
     setMode(nextMode);
     const nextDef = getSetupModeDefinition(nextMode);
     if (nextDef) {
@@ -100,6 +179,7 @@ export function DomainReadinessChecklist({
   };
 
   const handleToggleStep = (stepId: string, stepTitle: string) => {
+    clearCopyState();
     const nextSelections = toggleChecklistStep(selections, activeDef.id, stepId);
     setSelections(nextSelections);
     const isNowChecked = Boolean(nextSelections[activeDef.id][stepId]);
@@ -114,12 +194,15 @@ export function DomainReadinessChecklist({
 
   const handleReset = () => {
     if (progress.completedCount === 0) return;
+    clearCopyState();
     setSelections((prev) => resetChecklistMode(prev, activeDef.id));
     setAnnouncement(`Cleared ${activeDef.label} pre-flight checklist.`);
   };
 
   const handleCopySnippet = async () => {
     clearCopyTimer();
+    clearLinkCopyTimer();
+    setLinkCopyStatus("idle");
     try {
       if (
         typeof navigator !== "undefined" &&
@@ -131,26 +214,109 @@ export function DomainReadinessChecklist({
         setAnnouncement(
           `Copied illustrative example.com mail.config.ts for ${activeDef.label}.`
         );
-      } else {
-        setCopyState("fallback");
-        setAnnouncement(
-          "Clipboard unavailable. Select and copy the mail.config.ts snippet manually."
-        );
+        copyResetTimerRef.current = window.setTimeout(() => {
+          setCopyState("idle");
+          copyResetTimerRef.current = null;
+        }, 2500);
+        return;
       }
+      setCopyState("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Select and copy the mail.config.ts snippet manually."
+      );
     } catch {
       setCopyState("fallback");
       setAnnouncement(
         "Clipboard unavailable. Select and copy the mail.config.ts snippet manually."
       );
     }
+  };
 
-    copyResetTimerRef.current = window.setTimeout(() => {
-      setCopyState("idle");
-      copyResetTimerRef.current = null;
-    }, 2500);
+  const handleCopyLink = async () => {
+    clearLinkCopyTimer();
+    clearCopyTimer();
+    setCopyState("idle");
+
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+      setAnnouncement(
+        "Scenario link selected in the read-only box. Press Ctrl+C or Cmd+C to copy."
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(shareUrl);
+        setLinkCopyStatus("copied");
+        setAnnouncement(
+          "Copied canonical DNS pre-flight checklist scenario link to clipboard."
+        );
+        linkCopyTimerRef.current = window.setTimeout(() => {
+          setLinkCopyStatus("idle");
+          linkCopyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    } catch {
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard permission denied. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    }
+  };
+
+  const closeLinkFallbackAndRestoreFocus = () => {
+    setLinkCopyStatus("idle");
+    setAnnouncement("Closed manual copy box.");
+    copyLinkButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleLinkFallbackKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeLinkFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating fallback when focus leaves the container
+  // cleanly (without trapping focus or dismissing on OS window switches).
+  const handleLinkFallbackBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setLinkCopyStatus("idle");
+  };
+
+  // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
+  const handleLinkFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.target !== linkFallbackInputRef.current) {
+      e.preventDefault();
+    }
   };
 
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
+
+  // All 5 caption states strictly <= 95 chars so min-h-[4.5rem] sm:min-h-[2.75rem] never shifts
+  const copyCaptionText =
+    linkCopyStatus === "copied"
+      ? "Copied canonical checklist link. Shares allowlisted mode and step IDs only."
+      : linkCopyStatus === "fallback"
+        ? "Clipboard blocked. Scenario link selected above—press Ctrl+C/Cmd+C, or Esc to close."
+        : copyState === "copied"
+          ? "Copied illustrative example.com mail.config.ts snippet to clipboard."
+          : copyState === "fallback"
+            ? "Clipboard blocked. Click the snippet box above and press Ctrl+C or Cmd+C to copy."
+            : "Zero PII, zero network calls—shareable links encode allowlisted mode and step IDs.";
 
   return (
     <section
@@ -201,14 +367,18 @@ export function DomainReadinessChecklist({
                   onClick={() => handleModeChange(option.id)}
                   className={`min-h-[52px] px-4 py-2.5 rounded-xl border text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     active
-                      ? "border-accent-400 bg-accent-500/15 text-white"
-                      : "border-white/10 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.07] hover:border-white/20"
+                      ? "border-accent-400 bg-accent-600 text-white"
+                      : "border-zinc-500 bg-zinc-950/70 text-zinc-100 hover:bg-white/[0.07] hover:border-zinc-400"
                   }`}
                 >
                   <div className="text-sm font-semibold leading-snug">
                     {option.label}
                   </div>
-                  <div className="text-xs text-zinc-300 mt-0.5">
+                  <div
+                    className={`text-xs mt-0.5 ${
+                      active ? "text-accent-100" : "text-zinc-300"
+                    }`}
+                  >
                     {option.badge}
                   </div>
                 </button>
@@ -246,8 +416,8 @@ export function DomainReadinessChecklist({
                   onClick={handleReset}
                   className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg border text-xs font-medium shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     progress.completedCount === 0
-                      ? "border-white/10 bg-white/[0.02] text-zinc-400 opacity-50 cursor-not-allowed"
-                      : "border-white/15 bg-white/5 text-zinc-200 hover:bg-white/10 hover:text-white"
+                      ? "border-zinc-700 bg-white/[0.02] text-zinc-400 cursor-not-allowed"
+                      : "border-zinc-500 bg-white/5 text-zinc-100 hover:bg-white/10 hover:text-white"
                   }`}
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -329,52 +499,143 @@ export function DomainReadinessChecklist({
           {/* Right column: illustrative mail.config.ts + fixed 2-slot CTA stack */}
           <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 sm:p-5 flex flex-col justify-between gap-5 min-w-0">
             <div className="space-y-3 min-w-0">
-              <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex flex-col gap-2.5 min-w-0">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
                   <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span className="truncate font-mono">
                     mail.config.ts (example.com)
                   </span>
                 </div>
-                <button
-                  type="button"
-                  data-testid="readiness-copy-config"
-                  onClick={handleCopySnippet}
-                  className="inline-flex items-center justify-center gap-1.5 min-w-[116px] min-h-[44px] px-3 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
-                >
-                  {copyState === "copied" ? (
-                    <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+                  <button
+                    ref={copyLinkButtonRef}
+                    type="button"
+                    data-testid="readiness-copy-link"
+                    onClick={handleCopyLink}
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    {linkCopyStatus === "copied" ? (
                       <Check
                         className="w-3.5 h-3.5 text-emerald-300 shrink-0"
                         aria-hidden="true"
                       />
-                      Copied!
-                    </>
-                  ) : copyState === "fallback" ? (
-                    <span>Select to copy</span>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      Copy snippet
-                    </>
-                  )}
-                </button>
+                    ) : (
+                      <Link2
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="inline-block w-[126px] text-center">
+                      {linkCopyStatus === "copied"
+                        ? "Copied link!"
+                        : linkCopyStatus === "fallback"
+                          ? "Select link"
+                          : "Copy scenario link"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="readiness-copy-config"
+                    onClick={handleCopySnippet}
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    {copyState === "copied" ? (
+                      <Check
+                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Copy
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="inline-block w-[96px] text-center">
+                      {copyState === "copied"
+                        ? "Copied!"
+                        : copyState === "fallback"
+                          ? "Select to copy"
+                          : "Copy snippet"}
+                    </span>
+                  </button>
+                </div>
               </div>
 
-              {/* Equal 27-line snippet with scrollbar-safe reserved min-h (0px CLS) */}
+              {/* Equal 27-line snippet inside locked non-scrolling h-[37.5rem] frame (0.0000 CLS) */}
               <div
-                role="region"
-                aria-label="Illustrative mail.config.ts configuration for example.com"
-                tabIndex={0}
-                className="overflow-x-auto rounded-xl border border-white/10 bg-black/75 p-4 min-h-[34rem] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+                className={`relative h-[37.5rem] w-full rounded-xl border overflow-hidden bg-black/75 transition-colors min-w-0 ${
+                  linkCopyStatus === "fallback"
+                    ? "border-accent-400"
+                    : "border-white/10"
+                }`}
               >
-                <pre
-                  data-testid="readiness-config-preview"
-                  className="text-xs font-mono text-zinc-200 leading-5 whitespace-pre select-all"
+                <div
+                  role="region"
+                  aria-label="Illustrative mail.config.ts configuration for example.com"
+                  tabIndex={0}
+                  className="h-full w-full overflow-auto [color-scheme:dark] p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
                 >
-                  <code>{snippet}</code>
-                </pre>
+                  <pre
+                    data-testid="readiness-config-preview"
+                    className="m-0 text-xs font-mono text-zinc-200 leading-5 whitespace-pre select-all"
+                  >
+                    <code>{snippet}</code>
+                  </pre>
+                </div>
+
+                {/* Tier-3 scenario-link clipboard fallback overlay anchored inside non-scrolling frame (0.0000 CLS) */}
+                {linkCopyStatus === "fallback" && (
+                  <div
+                    role="region"
+                    aria-label="Manual copy DNS checklist scenario link"
+                    data-testid="readiness-link-fallback"
+                    onKeyDown={handleLinkFallbackKeyDown}
+                    onBlur={handleLinkFallbackBlur}
+                    onMouseDown={handleLinkFallbackMouseDown}
+                    className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <label
+                        htmlFor={`${baseId}-link-fallback-input`}
+                        className="text-xs font-semibold text-accent-200 truncate"
+                      >
+                        Copy scenario link (Ctrl+C / Cmd+C)
+                      </label>
+                      <button
+                        type="button"
+                        data-testid="readiness-link-fallback-close"
+                        aria-label="Close manual scenario link box"
+                        onClick={closeLinkFallbackAndRestoreFocus}
+                        className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                      >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                        <span>Close</span>
+                      </button>
+                    </div>
+                    <input
+                      ref={linkFallbackInputRef}
+                      id={`${baseId}-link-fallback-input`}
+                      data-testid="readiness-link-fallback-input"
+                      type="text"
+                      readOnly
+                      spellCheck={false}
+                      value={shareUrl}
+                      aria-label="Canonical DNS pre-flight checklist scenario URL"
+                      aria-describedby={`${baseId}-copy-caption`}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    />
+                  </div>
+                )}
               </div>
+
+              <p
+                id={`${baseId}-copy-caption`}
+                data-testid="readiness-copy-caption"
+                className="text-xs text-zinc-300 leading-relaxed min-h-[4.5rem] sm:min-h-[2.75rem]"
+              >
+                {copyCaptionText}
+              </p>
 
               <p className="text-xs text-zinc-400 leading-relaxed min-h-[2.5rem]">
                 Illustrative RFC 2606{" "}
@@ -409,7 +670,7 @@ export function DomainReadinessChecklist({
                 {...(activeDef.secondaryCta.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="min-h-[48px] px-4 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-100 text-sm font-medium inline-flex items-center justify-center text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="min-h-[48px] px-4 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 <span>{activeDef.secondaryCta.label}</span>
                 {activeDef.secondaryCta.external && (

@@ -4,18 +4,31 @@
  *
  * Security, Accessibility & Zero-CLS invariants:
  * - ZERO `@clerk/*`, `convex/*`, `@hustlemail/config`, or `../../packages/*` runtime imports.
- * - ZERO network calls, ZERO browser storage, ZERO URL param reads, ZERO free-text inputs.
+ * - ZERO network calls, ZERO browser storage, ZERO history/navigation mutations, ZERO editable
+ *   free-text inputs (strictly closed-enum buttons and a single overlaid `<input type="text"
+ *   readOnly spellCheck={false}>` scenario-link fallback).
+ * - Reads `window.location.search` strictly post-hydration inside `useEffect` via
+ *   `parsePlaygroundSearchParams` (preserving `force-static` & `0.0000` CLS).
  * - Strictly RFC-2606 `"example.com"` only; all string output is plain React text.
  * - Every interactive control meets `>=44px` touch target height, WCAG 1.4.11 (`border-zinc-500`)
  *   and WCAG AA contrast (`text-white` on `bg-accent-600`), explicit `aria-pressed` / `aria-disabled`,
- *   reserved heights (`0.0px` CLS), `overflow-x-auto`-only code preview (`<=27` lines, zero vertical
- *   scroll trap), and plain `<a href=...>` CTAs.
+ *   reserved heights (`0.0px` CLS), locked non-scrolling `relative h-[37.5rem]` code frame (`<=27`
+ *   lines, zero vertical scroll trap) hosting the WCAG 2.4.11 Tier-3 fallback, and plain `<a href=...>` CTAs.
  * @module components/marketing/mail-config-playground
  */
 
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -23,10 +36,13 @@ import {
   CheckCircle2,
   Code2,
   Copy,
+  Link2,
   RotateCcw,
   Terminal,
+  X,
 } from "lucide-react";
 import {
+  PLAYGROUND_ANCHOR_ID,
   PLAYGROUND_BOX_OPTIONS,
   PLAYGROUND_CTAS,
   PLAYGROUND_DOMAIN,
@@ -37,10 +53,12 @@ import {
   PLAYGROUND_SPAM_THRESHOLDS,
   PLAYGROUND_STORAGE_PROVIDERS,
   buildPlaygroundMailConfigObject,
+  buildPlaygroundShareUrl,
   buildRouteResolutionRows,
   createPlaygroundStateFromPreset,
   formatPlaygroundMailConfigTs,
   getPlaygroundPreset,
+  parsePlaygroundSearchParams,
   resolveActiveCatchAllTarget,
   setPlaygroundCatchAll,
   setPlaygroundLargeFileStrategy,
@@ -102,7 +120,7 @@ function isStateEqualToPreset(state: PlaygroundState): boolean {
 }
 
 export function MailConfigPlayground({
-  id = "playground",
+  id = PLAYGROUND_ANCHOR_ID,
   headingLevel = "h2",
 }: MailConfigPlaygroundProps) {
   const baseId = useId();
@@ -110,8 +128,29 @@ export function MailConfigPlayground({
     createPlaygroundStateFromPreset("founder-starter")
   );
   const [copyState, setCopyState] = useState<CopyState>("idle");
+  const [linkCopyStatus, setLinkCopyStatus] = useState<CopyState>("idle");
   const [announcement, setAnnouncement] = useState<string>("");
   const copyResetTimerRef = useRef<number | null>(null);
+  const linkCopyTimerRef = useRef<number | null>(null);
+  const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
+  const linkFallbackInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parsePlaygroundSearchParams(window.location.search);
+    if (!parsed.hasExplicitParams) return;
+    setState({
+      presetId: parsed.presetId,
+      enabledBoxes: [...parsed.enabledBoxes],
+      enabledRoutes: [...parsed.enabledRoutes],
+      catchAllEnabled: parsed.catchAllEnabled,
+      spamProvider: parsed.spamProvider,
+      spamThreshold: parsed.spamThreshold,
+      largeFileStrategy: parsed.largeFileStrategy,
+      storageProvider: parsed.storageProvider,
+    });
+  }, []);
 
   const activePreset = useMemo(
     () => getPlaygroundPreset(state.presetId) ?? PLAYGROUND_PRESETS[0],
@@ -138,6 +177,8 @@ export function MailConfigPlayground({
     [state]
   );
 
+  const shareUrl = useMemo(() => buildPlaygroundShareUrl(state), [state]);
+
   const catchAllTarget = useMemo(
     () => resolveActiveCatchAllTarget(state),
     [state]
@@ -151,8 +192,19 @@ export function MailConfigPlayground({
       if (copyResetTimerRef.current !== null) {
         window.clearTimeout(copyResetTimerRef.current);
       }
+      if (linkCopyTimerRef.current !== null) {
+        window.clearTimeout(linkCopyTimerRef.current);
+      }
     };
   }, []);
+
+  // Post-mount focus & select when entering Scenario Link clipboard-denied fallback
+  useEffect(() => {
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+    }
+  }, [linkCopyStatus]);
 
   const clearCopyTimer = () => {
     if (copyResetTimerRef.current !== null) {
@@ -161,9 +213,18 @@ export function MailConfigPlayground({
     }
   };
 
+  const clearLinkCopyTimer = () => {
+    if (linkCopyTimerRef.current !== null) {
+      window.clearTimeout(linkCopyTimerRef.current);
+      linkCopyTimerRef.current = null;
+    }
+  };
+
   const resetCopyOnMutation = () => {
     clearCopyTimer();
+    clearLinkCopyTimer();
     setCopyState("idle");
+    setLinkCopyStatus("idle");
   };
 
   const announceConfigUpdate = (prefix: string, nextState: PlaygroundState) => {
@@ -260,6 +321,8 @@ export function MailConfigPlayground({
 
   const handleCopyCode = async () => {
     clearCopyTimer();
+    clearLinkCopyTimer();
+    setLinkCopyStatus("idle");
     try {
       if (
         typeof navigator !== "undefined" &&
@@ -271,26 +334,109 @@ export function MailConfigPlayground({
         setAnnouncement(
           `Copied mail.config.ts for ${PLAYGROUND_DOMAIN} (${activePreset.label}).`
         );
-      } else {
-        setCopyState("fallback");
-        setAnnouncement(
-          "Clipboard unavailable. Select and copy the mail.config.ts snippet manually."
-        );
+        copyResetTimerRef.current = window.setTimeout(() => {
+          setCopyState("idle");
+          copyResetTimerRef.current = null;
+        }, 2500);
+        return;
       }
+      setCopyState("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Select and copy the mail.config.ts snippet manually."
+      );
     } catch {
       setCopyState("fallback");
       setAnnouncement(
         "Clipboard unavailable. Select and copy the mail.config.ts snippet manually."
       );
     }
+  };
 
-    copyResetTimerRef.current = window.setTimeout(() => {
-      setCopyState("idle");
-      copyResetTimerRef.current = null;
-    }, 2500);
+  const handleCopyLink = async () => {
+    clearLinkCopyTimer();
+    clearCopyTimer();
+    setCopyState("idle");
+
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+      setAnnouncement(
+        "Scenario link selected in the read-only box. Press Ctrl+C or Cmd+C to copy."
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(shareUrl);
+        setLinkCopyStatus("copied");
+        setAnnouncement(
+          "Copied canonical mail.config.ts playground scenario link to clipboard."
+        );
+        linkCopyTimerRef.current = window.setTimeout(() => {
+          setLinkCopyStatus("idle");
+          linkCopyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    } catch {
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard permission denied. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    }
+  };
+
+  const closeLinkFallbackAndRestoreFocus = () => {
+    setLinkCopyStatus("idle");
+    setAnnouncement("Closed manual copy box.");
+    copyLinkButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleLinkFallbackKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeLinkFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating fallback when focus leaves the container
+  // cleanly (without trapping focus or dismissing on OS window switches).
+  const handleLinkFallbackBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setLinkCopyStatus("idle");
+  };
+
+  // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
+  const handleLinkFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.target !== linkFallbackInputRef.current) {
+      e.preventDefault();
+    }
   };
 
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
+
+  // All 5 caption states strictly <= 95 chars so min-h-[4.5rem] sm:min-h-[2.75rem] never shifts
+  const copyCaptionText =
+    linkCopyStatus === "copied"
+      ? "Copied canonical playground link. Shares allowlisted example.com config IDs only."
+      : linkCopyStatus === "fallback"
+        ? "Clipboard blocked. Scenario link selected above—press Ctrl+C/Cmd+C, or Esc to close."
+        : copyState === "copied"
+          ? "Copied generated example.com mail.config.ts TypeScript snippet to clipboard."
+          : copyState === "fallback"
+            ? "Clipboard blocked. Click the config box above and press Ctrl+C or Cmd+C to copy."
+            : "Zero PII, zero network calls—shareable links encode allowlisted example.com config IDs.";
 
   return (
     <section
@@ -668,7 +814,7 @@ export function MailConfigPlayground({
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     data-testid="playground-validation-badge"
-                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold uppercase tracking-wider ${
+                    className={`inline-flex items-center justify-center min-w-[72px] px-2 py-0.5 rounded-md text-xs font-bold uppercase tracking-wider ${
                       validation.success
                         ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
                         : "bg-amber-500/20 text-amber-200 border border-amber-400/40"
@@ -689,56 +835,144 @@ export function MailConfigPlayground({
               </div>
             </div>
 
-            {/* Generated TypeScript mail.config.ts (overflow-x-auto ONLY, <=27 lines, 0.0px CLS) */}
+            {/* Generated TypeScript mail.config.ts (outer non-scrolling relative h-[37.5rem], <=27 lines, 0.0000 CLS) */}
             <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
-              <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex flex-col gap-2.5 min-w-0">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
                   <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span className="truncate font-mono">
                     mail.config.ts ({PLAYGROUND_DOMAIN})
                   </span>
                 </div>
-                <button
-                  type="button"
-                  data-testid="playground-copy-code"
-                  onClick={handleCopyCode}
-                  className="inline-flex items-center justify-center gap-1.5 min-w-[124px] min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
-                >
-                  {copyState === "copied" ? (
-                    <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+                  <button
+                    ref={copyLinkButtonRef}
+                    type="button"
+                    data-testid="playground-copy-link"
+                    onClick={handleCopyLink}
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    {linkCopyStatus === "copied" ? (
                       <Check
                         className="w-3.5 h-3.5 text-emerald-300 shrink-0"
                         aria-hidden="true"
                       />
-                      Copied!
-                    </>
-                  ) : copyState === "fallback" ? (
-                    <span>Select to copy</span>
-                  ) : (
-                    <>
+                    ) : (
+                      <Link2
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="inline-block w-[126px] text-center">
+                      {linkCopyStatus === "copied"
+                        ? "Copied link!"
+                        : linkCopyStatus === "fallback"
+                          ? "Select link"
+                          : "Copy scenario link"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="playground-copy-code"
+                    onClick={handleCopyCode}
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    {copyState === "copied" ? (
+                      <Check
+                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
                       <Copy
                         className="w-3.5 h-3.5 shrink-0"
                         aria-hidden="true"
                       />
-                      Copy config
-                    </>
-                  )}
-                </button>
+                    )}
+                    <span className="inline-block w-[96px] text-center">
+                      {copyState === "copied"
+                        ? "Copied!"
+                        : copyState === "fallback"
+                          ? "Select to copy"
+                          : "Copy config"}
+                    </span>
+                  </button>
+                </div>
               </div>
 
               <div
-                role="region"
-                aria-label={`Generated mail.config.ts for ${PLAYGROUND_DOMAIN}`}
-                tabIndex={0}
-                className="overflow-x-auto rounded-xl border border-white/10 bg-black/80 p-4 min-h-[37.5rem] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+                className={`relative h-[37.5rem] w-full rounded-xl border overflow-hidden bg-black/80 transition-colors min-w-0 ${
+                  linkCopyStatus === "fallback"
+                    ? "border-accent-400"
+                    : "border-white/10"
+                }`}
               >
-                <pre
-                  data-testid="playground-code-output"
-                  className="text-xs font-mono text-zinc-200 leading-5 whitespace-pre select-all"
+                <div
+                  role="region"
+                  aria-label={`Generated mail.config.ts for ${PLAYGROUND_DOMAIN}`}
+                  tabIndex={0}
+                  className="h-full w-full overflow-auto [color-scheme:dark] p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
                 >
-                  <code>{formattedCode}</code>
-                </pre>
+                  <pre
+                    data-testid="playground-code-output"
+                    className="m-0 text-xs font-mono text-zinc-200 leading-5 whitespace-pre select-all"
+                  >
+                    <code>{formattedCode}</code>
+                  </pre>
+                </div>
+
+                {/* Tier-3 scenario-link clipboard fallback overlay anchored inside non-scrolling frame (0.0000 CLS) */}
+                {linkCopyStatus === "fallback" && (
+                  <div
+                    role="region"
+                    aria-label="Manual copy playground scenario link"
+                    data-testid="playground-link-fallback"
+                    onKeyDown={handleLinkFallbackKeyDown}
+                    onBlur={handleLinkFallbackBlur}
+                    onMouseDown={handleLinkFallbackMouseDown}
+                    className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <label
+                        htmlFor={`${baseId}-link-fallback-input`}
+                        className="text-xs font-semibold text-accent-200 truncate"
+                      >
+                        Copy scenario link (Ctrl+C / Cmd+C)
+                      </label>
+                      <button
+                        type="button"
+                        data-testid="playground-link-fallback-close"
+                        aria-label="Close manual scenario link box"
+                        onClick={closeLinkFallbackAndRestoreFocus}
+                        className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                      >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                        <span>Close</span>
+                      </button>
+                    </div>
+                    <input
+                      ref={linkFallbackInputRef}
+                      id={`${baseId}-link-fallback-input`}
+                      data-testid="playground-link-fallback-input"
+                      type="text"
+                      readOnly
+                      spellCheck={false}
+                      value={shareUrl}
+                      aria-label="Canonical mail.config.ts playground scenario URL"
+                      aria-describedby={`${baseId}-copy-caption`}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    />
+                  </div>
+                )}
               </div>
+
+              <p
+                id={`${baseId}-copy-caption`}
+                data-testid="playground-copy-caption"
+                className="text-xs text-zinc-300 leading-relaxed min-h-[4.5rem] sm:min-h-[2.75rem]"
+              >
+                {copyCaptionText}
+              </p>
 
               <p className="text-xs text-zinc-400 leading-relaxed">
                 Validate locally with{" "}

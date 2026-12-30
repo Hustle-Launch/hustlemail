@@ -21,6 +21,11 @@ import {
 } from "@/lib/pricing-tiers";
 
 export const PLAYGROUND_DOMAIN = "example.com" as const;
+export const PLAYGROUND_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
+export const PLAYGROUND_CANONICAL_PATH = "/docs" as const;
+export const PLAYGROUND_ANCHOR_ID = "playground" as const;
+export const MAX_PLAYGROUND_SEARCH_LENGTH = 512 as const;
+export const MAX_PLAYGROUND_TOKEN_LENGTH = 64 as const;
 export const DEFAULT_SPAM_MODEL =
   "meta-llama/llama-3.2-3b-instruct:free" as const;
 
@@ -1322,4 +1327,412 @@ export function formatPlaygroundMailConfigTs(state: PlaygroundState): string {
 
   lines.push(`});`);
   return lines.join("\n");
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Prototype-Safe Shareable Scenario Deep-Link Helpers           */
+/* -------------------------------------------------------------------------- */
+
+export const DEFAULT_PLAYGROUND_STATE: PlaygroundState =
+  PLAYGROUND_PRESETS[0].initialState;
+
+const PG_ALLOWLISTED_QUERY_KEYS = Object.freeze([
+  "pg_preset",
+  "pg_boxes",
+  "pg_routes",
+  "pg_catchall",
+  "pg_spam",
+  "pg_threshold",
+  "pg_strategy",
+  "pg_storage",
+] as const);
+
+// Dedicated non-global regexes (never reuse stateful `/g` regexes with `.test()`)
+const PG_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const PG_PRESET_TOKEN_RE = /^[a-z0-9-]{1,64}$/;
+const PG_LIST_TOKEN_RE = /^[a-z,]{1,64}$/;
+const PG_CATCHALL_TOKEN_RE = /^[01]$/;
+const PG_SCALAR_TOKEN_RE = /^[a-z]{1,16}$/;
+const PG_STORAGE_TOKEN_RE = /^[a-z0-9-]{1,64}$/;
+const PG_THRESHOLD_TOKEN_RE = /^[0-9.]{1,8}$/;
+
+const PG_THRESHOLD_STRING_MAP: ReadonlyMap<string, PlaygroundSpamThreshold> =
+  new Map([
+    ["0.5", 0.5],
+    ["0.7", 0.7],
+    ["0.85", 0.85],
+  ]);
+
+export interface ParsedPlaygroundParams extends PlaygroundState {
+  readonly hasExplicitParams: boolean;
+}
+
+function hasOwnProp(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function getSinglePlaygroundParam(
+  params: URLSearchParams,
+  key: string,
+  tokenRe: RegExp
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  const val = values[0];
+  if (
+    val.length === 0 ||
+    val.length > MAX_PLAYGROUND_TOKEN_LENGTH ||
+    PG_CONTROL_CHAR_RE.test(val) ||
+    !tokenRe.test(val)
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function parseAllowlistedIdList<T extends string>(
+  raw: string,
+  allowMap: ReadonlyMap<string, unknown>,
+  canonicalOrder: readonly T[],
+  maxSegments: number
+): T[] | null {
+  if (raw === "none") return [];
+  const parts = raw.split(",");
+  if (parts.length === 0 || parts.length > maxSegments) return null;
+
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (
+      part.length === 0 ||
+      part === "none" ||
+      !allowMap.has(part) ||
+      seen.has(part)
+    ) {
+      return null;
+    }
+    seen.add(part);
+  }
+  return canonicalOrder.filter((id) => seen.has(id));
+}
+
+function arraysEqual<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function freezeParsedPlaygroundParams(
+  state: PlaygroundState,
+  hasExplicitParams: boolean
+): ParsedPlaygroundParams {
+  return Object.freeze({
+    presetId: state.presetId,
+    enabledBoxes: Object.freeze([...state.enabledBoxes]),
+    enabledRoutes: Object.freeze([...state.enabledRoutes]),
+    catchAllEnabled: state.catchAllEnabled,
+    spamProvider: state.spamProvider,
+    spamThreshold: state.spamThreshold,
+    largeFileStrategy: state.largeFileStrategy,
+    storageProvider: state.storageProvider,
+    hasExplicitParams,
+  });
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `/docs#playground`
+ * query parameters (`pg_preset`, `pg_boxes`, `pg_routes`, `pg_catchall`,
+ * `pg_spam`, `pg_threshold`, `pg_strategy`, `pg_storage`).
+ * Rejects overlong strings, raw or decoded control chars, `#`, double-leading-`?`
+ * smuggling, HPP duplicate keys on any allowlisted `pg_*` parameter, invalid
+ * parent `pg_preset` (preventing partial-confusion hybrid states), prototype
+ * keys, and arbitrary domain/box/route/secret strings — failing closed silently
+ * with zero arbitrary string echo. Domain stays strictly frozen at `"example.com"`.
+ */
+export function parsePlaygroundSearchParams(
+  search: string
+): ParsedPlaygroundParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_PLAYGROUND_SEARCH_LENGTH ||
+    PG_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedPlaygroundParams(DEFAULT_PLAYGROUND_STATE, false);
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0 || query.startsWith("?")) {
+    return freezeParsedPlaygroundParams(DEFAULT_PLAYGROUND_STATE, false);
+  }
+
+  const params = new URLSearchParams(query);
+
+  // Up-front HPP & decoded control-char protection on every allowlisted pg_* key
+  for (const key of PG_ALLOWLISTED_QUERY_KEYS) {
+    const values = params.getAll(key);
+    if (values.length > 1 || values.some((v) => PG_CONTROL_CHAR_RE.test(v))) {
+      return freezeParsedPlaygroundParams(DEFAULT_PLAYGROUND_STATE, false);
+    }
+  }
+
+  let hasExplicitParams = false;
+  let presetId: PlaygroundPresetId = DEFAULT_PLAYGROUND_STATE.presetId;
+
+  // Parent-param gating: an explicit invalid pg_preset fails closed completely
+  // so overrides cannot synthesize a hybrid state on top of founder-starter.
+  if (params.has("pg_preset")) {
+    const rawPreset = getSinglePlaygroundParam(
+      params,
+      "pg_preset",
+      PG_PRESET_TOKEN_RE
+    );
+    if (rawPreset === null || !PRESET_MAP.has(rawPreset)) {
+      return freezeParsedPlaygroundParams(DEFAULT_PLAYGROUND_STATE, false);
+    }
+    presetId = rawPreset as PlaygroundPresetId;
+    hasExplicitParams = true;
+  }
+
+  const seeded = createPlaygroundStateFromPreset(presetId);
+  let enabledBoxes: PlaygroundBoxId[] = [...seeded.enabledBoxes];
+  let enabledRoutes: PlaygroundRouteId[] = [...seeded.enabledRoutes];
+  let catchAllEnabled = seeded.catchAllEnabled;
+  let spamProvider: PlaygroundSpamProvider = seeded.spamProvider;
+  let spamThreshold: PlaygroundSpamThreshold = seeded.spamThreshold;
+  let largeFileStrategy: PlaygroundLargeFileStrategy = seeded.largeFileStrategy;
+  let storageProvider: PlaygroundStorageProvider = seeded.storageProvider;
+
+  const rawBoxes = getSinglePlaygroundParam(
+    params,
+    "pg_boxes",
+    PG_LIST_TOKEN_RE
+  );
+  if (rawBoxes !== null) {
+    const parsedBoxes = parseAllowlistedIdList(
+      rawBoxes,
+      BOX_MAP,
+      PLAYGROUND_BOX_IDS,
+      PLAYGROUND_BOX_IDS.length
+    );
+    if (parsedBoxes !== null) {
+      enabledBoxes = parsedBoxes;
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawRoutes = getSinglePlaygroundParam(
+    params,
+    "pg_routes",
+    PG_LIST_TOKEN_RE
+  );
+  if (rawRoutes !== null) {
+    const parsedRoutes = parseAllowlistedIdList(
+      rawRoutes,
+      ROUTE_MAP,
+      PLAYGROUND_ROUTE_IDS,
+      PLAYGROUND_ROUTE_IDS.length
+    );
+    if (parsedRoutes !== null) {
+      enabledRoutes = parsedRoutes;
+      hasExplicitParams = true;
+    }
+  }
+
+  const rawCatchAll = getSinglePlaygroundParam(
+    params,
+    "pg_catchall",
+    PG_CATCHALL_TOKEN_RE
+  );
+  if (rawCatchAll !== null) {
+    catchAllEnabled = rawCatchAll === "1";
+    hasExplicitParams = true;
+  }
+
+  const rawSpam = getSinglePlaygroundParam(
+    params,
+    "pg_spam",
+    PG_SCALAR_TOKEN_RE
+  );
+  if (rawSpam !== null && SPAM_PROVIDER_SET.has(rawSpam)) {
+    spamProvider = rawSpam as PlaygroundSpamProvider;
+    hasExplicitParams = true;
+  }
+
+  const rawThreshold = getSinglePlaygroundParam(
+    params,
+    "pg_threshold",
+    PG_THRESHOLD_TOKEN_RE
+  );
+  if (rawThreshold !== null && PG_THRESHOLD_STRING_MAP.has(rawThreshold)) {
+    spamThreshold = PG_THRESHOLD_STRING_MAP.get(rawThreshold)!;
+    hasExplicitParams = true;
+  }
+
+  const rawStrategy = getSinglePlaygroundParam(
+    params,
+    "pg_strategy",
+    PG_SCALAR_TOKEN_RE
+  );
+  if (rawStrategy !== null && LARGE_FILE_STRATEGY_SET.has(rawStrategy)) {
+    largeFileStrategy = rawStrategy as PlaygroundLargeFileStrategy;
+    hasExplicitParams = true;
+  }
+
+  const rawStorage = getSinglePlaygroundParam(
+    params,
+    "pg_storage",
+    PG_STORAGE_TOKEN_RE
+  );
+  if (rawStorage !== null && STORAGE_PROVIDER_SET.has(rawStorage)) {
+    storageProvider = rawStorage as PlaygroundStorageProvider;
+    hasExplicitParams = true;
+  }
+
+  return freezeParsedPlaygroundParams(
+    {
+      presetId,
+      enabledBoxes,
+      enabledRoutes,
+      catchAllEnabled,
+      spamProvider,
+      spamThreshold,
+      largeFileStrategy,
+      storageProvider,
+    },
+    hasExplicitParams
+  );
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs#playground`, omitting default values
+ * relative to the active preset so shared links stay compact and strictly allowlisted.
+ */
+export function buildPlaygroundShareUrl(
+  rawInput?: Partial<Record<keyof PlaygroundState, unknown>> | null
+): string {
+  const safe: Record<string, unknown> =
+    rawInput !== null && typeof rawInput === "object" && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+
+  const presetId: PlaygroundPresetId =
+    hasOwnProp(safe, "presetId") &&
+    typeof safe.presetId === "string" &&
+    PRESET_MAP.has(safe.presetId)
+      ? (safe.presetId as PlaygroundPresetId)
+      : DEFAULT_PLAYGROUND_STATE.presetId;
+
+  const base = PRESET_MAP.get(presetId)!.initialState;
+
+  let enabledBoxes: PlaygroundBoxId[];
+  if (hasOwnProp(safe, "enabledBoxes") && Array.isArray(safe.enabledBoxes)) {
+    if (safe.enabledBoxes.length === 0) {
+      enabledBoxes = [];
+    } else {
+      const validSet = new Set<string>();
+      for (const item of safe.enabledBoxes) {
+        if (typeof item === "string" && BOX_MAP.has(item)) {
+          validSet.add(item);
+        }
+      }
+      enabledBoxes =
+        validSet.size > 0
+          ? PLAYGROUND_BOX_IDS.filter((id) => validSet.has(id))
+          : [...base.enabledBoxes];
+    }
+  } else {
+    enabledBoxes = [...base.enabledBoxes];
+  }
+
+  let enabledRoutes: PlaygroundRouteId[];
+  if (hasOwnProp(safe, "enabledRoutes") && Array.isArray(safe.enabledRoutes)) {
+    if (safe.enabledRoutes.length === 0) {
+      enabledRoutes = [];
+    } else {
+      const validSet = new Set<string>();
+      for (const item of safe.enabledRoutes) {
+        if (typeof item === "string" && ROUTE_MAP.has(item)) {
+          validSet.add(item);
+        }
+      }
+      enabledRoutes =
+        validSet.size > 0
+          ? PLAYGROUND_ROUTE_IDS.filter((id) => validSet.has(id))
+          : [...base.enabledRoutes];
+    }
+  } else {
+    enabledRoutes = [...base.enabledRoutes];
+  }
+
+  const catchAllEnabled =
+    hasOwnProp(safe, "catchAllEnabled") &&
+    typeof safe.catchAllEnabled === "boolean"
+      ? safe.catchAllEnabled
+      : base.catchAllEnabled;
+
+  const spamProvider: PlaygroundSpamProvider =
+    hasOwnProp(safe, "spamProvider") &&
+    typeof safe.spamProvider === "string" &&
+    SPAM_PROVIDER_SET.has(safe.spamProvider)
+      ? (safe.spamProvider as PlaygroundSpamProvider)
+      : base.spamProvider;
+
+  const spamThreshold: PlaygroundSpamThreshold =
+    hasOwnProp(safe, "spamThreshold") &&
+    typeof safe.spamThreshold === "number" &&
+    Number.isFinite(safe.spamThreshold) &&
+    SPAM_THRESHOLD_SET.has(safe.spamThreshold)
+      ? (safe.spamThreshold as PlaygroundSpamThreshold)
+      : base.spamThreshold;
+
+  const largeFileStrategy: PlaygroundLargeFileStrategy =
+    hasOwnProp(safe, "largeFileStrategy") &&
+    typeof safe.largeFileStrategy === "string" &&
+    LARGE_FILE_STRATEGY_SET.has(safe.largeFileStrategy)
+      ? (safe.largeFileStrategy as PlaygroundLargeFileStrategy)
+      : base.largeFileStrategy;
+
+  const storageProvider: PlaygroundStorageProvider =
+    hasOwnProp(safe, "storageProvider") &&
+    typeof safe.storageProvider === "string" &&
+    STORAGE_PROVIDER_SET.has(safe.storageProvider)
+      ? (safe.storageProvider as PlaygroundStorageProvider)
+      : base.storageProvider;
+
+  const queryParts: string[] = [];
+  if (presetId !== DEFAULT_PLAYGROUND_STATE.presetId) {
+    queryParts.push(`pg_preset=${presetId}`);
+  }
+  if (!arraysEqual(enabledBoxes, base.enabledBoxes)) {
+    queryParts.push(
+      `pg_boxes=${enabledBoxes.length === 0 ? "none" : enabledBoxes.join(",")}`
+    );
+  }
+  if (!arraysEqual(enabledRoutes, base.enabledRoutes)) {
+    queryParts.push(
+      `pg_routes=${enabledRoutes.length === 0 ? "none" : enabledRoutes.join(",")}`
+    );
+  }
+  if (catchAllEnabled !== base.catchAllEnabled) {
+    queryParts.push(`pg_catchall=${catchAllEnabled ? "1" : "0"}`);
+  }
+  if (spamProvider !== base.spamProvider) {
+    queryParts.push(`pg_spam=${spamProvider}`);
+  }
+  if (spamThreshold !== base.spamThreshold) {
+    queryParts.push(`pg_threshold=${spamThreshold}`);
+  }
+  if (largeFileStrategy !== base.largeFileStrategy) {
+    queryParts.push(`pg_strategy=${largeFileStrategy}`);
+  }
+  if (storageProvider !== base.storageProvider) {
+    queryParts.push(`pg_storage=${storageProvider}`);
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${PLAYGROUND_SHARE_ORIGIN}${PLAYGROUND_CANONICAL_PATH}${queryString}#${PLAYGROUND_ANCHOR_ID}`;
 }

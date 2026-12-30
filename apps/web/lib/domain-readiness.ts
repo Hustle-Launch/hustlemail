@@ -21,6 +21,11 @@ import {
 } from "@/lib/pricing-tiers";
 
 export const ILLUSTRATIVE_DOMAIN = "example.com" as const;
+export const READINESS_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
+export const READINESS_CANONICAL_PATH = "/demo" as const;
+export const READINESS_ANCHOR_ID = "dns-checklist" as const;
+export const MAX_READINESS_SEARCH_LENGTH = 512 as const;
+export const MAX_READINESS_TOKEN_LENGTH = 96 as const;
 
 export const SETUP_MODES = Object.freeze([
   "pro",
@@ -400,4 +405,236 @@ export function getReadinessProgress(
     isComplete,
     statusMessage,
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Prototype-Safe Shareable Scenario Deep-Link Helpers           */
+/* -------------------------------------------------------------------------- */
+
+export interface DomainReadinessShareState {
+  readonly mode: SetupMode;
+  readonly checkedStepIds: readonly string[];
+}
+
+export interface ParsedDomainReadinessParams extends DomainReadinessShareState {
+  readonly hasExplicitParams: boolean;
+}
+
+export const DEFAULT_DOMAIN_READINESS_SHARE_STATE: DomainReadinessShareState =
+  Object.freeze({
+    mode: "pro" as const,
+    checkedStepIds: Object.freeze([] as const),
+  });
+
+const CHK_ALLOWLISTED_QUERY_KEYS = Object.freeze([
+  "chk_mode",
+  "chk_steps",
+] as const);
+
+// Dedicated non-global regexes (never reuse stateful `/g` regexes with `.test()`)
+const CHK_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const CHK_MODE_TOKEN_RE = /^[a-z-]{1,32}$/;
+const CHK_STEPS_TOKEN_RE = /^[a-z0-9,-]{1,96}$/;
+
+const MODE_STEP_IDS_MAP: ReadonlyMap<SetupMode, readonly string[]> = new Map(
+  SETUP_MODE_DEFINITIONS.map((def) => [
+    def.id,
+    Object.freeze(def.steps.map((step) => step.id)),
+  ])
+);
+
+const MODE_STEP_SET_MAP: ReadonlyMap<SetupMode, ReadonlySet<string>> = new Map(
+  SETUP_MODE_DEFINITIONS.map((def) => [
+    def.id,
+    new Set(def.steps.map((step) => step.id)),
+  ])
+);
+
+function hasOwnReadinessProp(
+  obj: Record<string, unknown>,
+  key: string
+): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function getSingleReadinessParam(
+  params: URLSearchParams,
+  key: string,
+  tokenRe: RegExp
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  const val = values[0];
+  if (
+    val.length === 0 ||
+    val.length > MAX_READINESS_TOKEN_LENGTH ||
+    CHK_CONTROL_CHAR_RE.test(val) ||
+    !tokenRe.test(val)
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function freezeParsedReadinessParams(
+  mode: SetupMode,
+  checkedStepIds: readonly string[],
+  hasExplicitParams: boolean
+): ParsedDomainReadinessParams {
+  return Object.freeze({
+    mode,
+    checkedStepIds: Object.freeze([...checkedStepIds]),
+    hasExplicitParams,
+  });
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `/demo#dns-checklist`
+ * query parameters (`chk_mode`, `chk_steps`).
+ * Rejects overlong strings, raw or decoded control chars, `#`, double-leading-`?`
+ * smuggling, HPP duplicate keys on any allowlisted `chk_*` parameter, invalid
+ * parent `chk_mode` (preventing partial-confusion cross-mode steps), unknown or
+ * cross-mode step IDs, prototype keys, and arbitrary strings — failing closed
+ * silently with zero arbitrary string echo. Domain stays strictly frozen at
+ * RFC-2606 `"example.com"`.
+ */
+export function parseDomainReadinessSearchParams(
+  search: string
+): ParsedDomainReadinessParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_READINESS_SEARCH_LENGTH ||
+    CHK_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedReadinessParams(
+      DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode,
+      DEFAULT_DOMAIN_READINESS_SHARE_STATE.checkedStepIds,
+      false
+    );
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0 || query.startsWith("?")) {
+    return freezeParsedReadinessParams(
+      DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode,
+      DEFAULT_DOMAIN_READINESS_SHARE_STATE.checkedStepIds,
+      false
+    );
+  }
+
+  const params = new URLSearchParams(query);
+
+  // Up-front HPP & decoded control-char protection on every allowlisted chk_* key
+  for (const key of CHK_ALLOWLISTED_QUERY_KEYS) {
+    const values = params.getAll(key);
+    if (values.length > 1 || values.some((v) => CHK_CONTROL_CHAR_RE.test(v))) {
+      return freezeParsedReadinessParams(
+        DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode,
+        DEFAULT_DOMAIN_READINESS_SHARE_STATE.checkedStepIds,
+        false
+      );
+    }
+  }
+
+  let mode: SetupMode = DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode;
+  let hasExplicitParams = false;
+
+  // Parent-param gating: an explicit invalid chk_mode fails closed completely
+  // so shared steps cannot be silently re-applied onto the default "pro" mode.
+  if (params.has("chk_mode")) {
+    const rawMode = getSingleReadinessParam(
+      params,
+      "chk_mode",
+      CHK_MODE_TOKEN_RE
+    );
+    if (rawMode === null || !SETUP_MODE_MAP.has(rawMode)) {
+      return freezeParsedReadinessParams(
+        DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode,
+        DEFAULT_DOMAIN_READINESS_SHARE_STATE.checkedStepIds,
+        false
+      );
+    }
+    mode = rawMode as SetupMode;
+    hasExplicitParams = true;
+  }
+
+  let checkedStepIds: string[] = [];
+  const rawSteps = getSingleReadinessParam(
+    params,
+    "chk_steps",
+    CHK_STEPS_TOKEN_RE
+  );
+  if (rawSteps !== null) {
+    const allowedSet = MODE_STEP_SET_MAP.get(mode)!;
+    const canonicalOrder = MODE_STEP_IDS_MAP.get(mode)!;
+    const parts = rawSteps.split(",");
+    if (parts.length >= 1 && parts.length <= canonicalOrder.length) {
+      const seen = new Set<string>();
+      let allValid = true;
+      for (const part of parts) {
+        if (part.length === 0 || !allowedSet.has(part) || seen.has(part)) {
+          allValid = false;
+          break;
+        }
+        seen.add(part);
+      }
+      if (allValid) {
+        checkedStepIds = canonicalOrder.filter((id) => seen.has(id));
+        hasExplicitParams = true;
+      }
+    }
+  }
+
+  return freezeParsedReadinessParams(mode, checkedStepIds, hasExplicitParams);
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/demo#dns-checklist`, omitting default values
+ * so shared links stay compact and strictly bounded to the selected mode's 5 steps.
+ */
+export function buildDomainReadinessShareUrl(
+  rawInput?: Partial<Record<keyof DomainReadinessShareState, unknown>> | null
+): string {
+  const safe: Record<string, unknown> =
+    rawInput !== null && typeof rawInput === "object" && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+
+  const mode: SetupMode =
+    hasOwnReadinessProp(safe, "mode") &&
+    typeof safe.mode === "string" &&
+    SETUP_MODE_MAP.has(safe.mode)
+      ? (safe.mode as SetupMode)
+      : DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode;
+
+  const allowedSet = MODE_STEP_SET_MAP.get(mode)!;
+  const canonicalOrder = MODE_STEP_IDS_MAP.get(mode)!;
+
+  let orderedStepIds: string[] = [];
+  if (
+    hasOwnReadinessProp(safe, "checkedStepIds") &&
+    Array.isArray(safe.checkedStepIds)
+  ) {
+    const validSet = new Set<string>();
+    for (const item of safe.checkedStepIds) {
+      if (typeof item === "string" && allowedSet.has(item)) {
+        validSet.add(item);
+      }
+    }
+    orderedStepIds = canonicalOrder.filter((id) => validSet.has(id));
+  }
+
+  const queryParts: string[] = [];
+  if (mode !== DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode) {
+    queryParts.push(`chk_mode=${mode}`);
+  }
+  if (orderedStepIds.length > 0) {
+    queryParts.push(`chk_steps=${orderedStepIds.join(",")}`);
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${READINESS_SHARE_ORIGIN}${READINESS_CANONICAL_PATH}${queryString}#${READINESS_ANCHOR_ID}`;
 }

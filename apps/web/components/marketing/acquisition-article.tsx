@@ -318,16 +318,26 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
           </h2>
           <div
             className={
-              page.relatedLinks.length === 4
-                ? "grid sm:grid-cols-2 lg:grid-cols-4 gap-4"
-                : "grid sm:grid-cols-3 gap-4"
+              page.relatedLinks.length === 5
+                ? "grid sm:grid-cols-2 lg:grid-cols-6 gap-4"
+                : page.relatedLinks.length === 4
+                  ? "grid sm:grid-cols-2 lg:grid-cols-4 gap-4"
+                  : "grid sm:grid-cols-3 gap-4"
             }
           >
-            {page.relatedLinks.map((link) => (
+            {page.relatedLinks.map((link, index) => (
               <a
                 key={link.href}
                 href={link.href}
-                className="group min-w-0 rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors"
+                className={`group min-w-0 rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-5 flex flex-col justify-between gap-3 transition-colors ${
+                  page.relatedLinks.length === 5
+                    ? index < 3
+                      ? "lg:col-span-2"
+                      : index === 3
+                        ? "lg:col-span-3"
+                        : "sm:col-span-2 lg:col-span-3"
+                    : ""
+                }`}
               >
                 <div className="space-y-1.5 min-w-0">
                   <h3 className="text-base font-semibold text-white group-hover:text-accent-300 transition-colors break-words">
