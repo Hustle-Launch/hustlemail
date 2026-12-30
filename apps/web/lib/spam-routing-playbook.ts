@@ -19,9 +19,9 @@ import {
   PRO_SIGNUP_HREF,
 } from "@/lib/pricing-tiers";
 
-export * from "./spam-routing-engine";
+import { SPAM_ROUTING_CANONICAL_PATH } from "./spam-routing-engine";
 
-export const SPAM_ROUTING_CANONICAL_PATH = "/docs/spam-and-routing" as const;
+export * from "./spam-routing-engine";
 
 /* -------------------------------------------------------------------------- */
 /*  Canonical SEO Metadata, OG Card, CTAs & Section Anchors                   */

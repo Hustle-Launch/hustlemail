@@ -27,7 +27,11 @@ import {
   PRO_SIGNUP_HREF,
 } from "@/lib/pricing-tiers";
 
+export const DNS_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
 export const DNS_DOCS_CANONICAL_PATH = "/docs/dns" as const;
+export const DNS_FORMATTER_ANCHOR_ID = "formatter" as const;
+export const MAX_DNS_SEARCH_LENGTH = 512 as const;
+export const MAX_DNS_TOKEN_LENGTH = 48 as const;
 
 export const DNS_FALLBACK_SENDER_EMAIL = "noreply@mail.hustlelaunch.com" as const;
 export const DNS_MAX_SCHEDULED_DNS_RETRIES = 12 as const;
@@ -770,6 +774,165 @@ export function buildBindZoneSnippet(
     `_dmarc                 IN  TXT    ${formatQuotedDnsTxtValue(rawDmarc, 255)}`,
     `app                    IN  CNAME  ${DNS_WEBMAIL_CNAME_TARGET}.`,
   ].join("\n");
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Prototype-Safe Shareable Scenario Deep-Link Helpers           */
+/* -------------------------------------------------------------------------- */
+
+const DNS_ALLOWLISTED_QUERY_KEYS = Object.freeze([
+  "dns_domain",
+  "dns_provider",
+  "dns_dkim",
+  "dns_dmarc",
+] as const);
+
+// Dedicated non-global control-char regex (never reuse stateful `/g` regexes with `.test()`)
+const DNS_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const DNS_TOKEN_RE = /^[a-z0-9-]{1,48}$/;
+const DNS_DOMAIN_TOKEN_RE = /^[a-z0-9.-]{1,48}$/;
+
+export interface ParsedDnsFormatterParams extends DnsFormatterSelection {
+  readonly hasExplicitParams: boolean;
+}
+
+function getSingleDnsSearchParam(
+  params: URLSearchParams,
+  key: string,
+  allowDots = false
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  const val = values[0];
+  const tokenRe = allowDots ? DNS_DOMAIN_TOKEN_RE : DNS_TOKEN_RE;
+  if (
+    val.length === 0 ||
+    val.length > MAX_DNS_TOKEN_LENGTH ||
+    DNS_CONTROL_CHAR_RE.test(val) ||
+    !tokenRe.test(val)
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function freezeParsedDnsParams(
+  selection: DnsFormatterSelection,
+  hasExplicitParams: boolean
+): ParsedDnsFormatterParams {
+  return Object.freeze({
+    domain: selection.domain,
+    provider: selection.provider,
+    dkimFormat: selection.dkimFormat,
+    dmarcPhase: selection.dmarcPhase,
+    hasExplicitParams,
+  });
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `/docs/dns` formatter
+ * query parameters (`dns_domain`, `dns_provider`, `dns_dkim`, `dns_dmarc`).
+ * Rejects overlong strings, raw or decoded control chars, `#`, double-leading-`?`
+ * smuggling, prototype keys, arbitrary domains/hosts/secrets, and HPP duplicate
+ * keys on any allowlisted `dns_*` parameter — failing closed silently with zero
+ * arbitrary string echo.
+ */
+export function parseDnsFormatterSearchParams(
+  search: string
+): ParsedDnsFormatterParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_DNS_SEARCH_LENGTH ||
+    DNS_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedDnsParams(DEFAULT_DNS_FORMATTER_SELECTION, false);
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0 || query.startsWith("?")) {
+    return freezeParsedDnsParams(DEFAULT_DNS_FORMATTER_SELECTION, false);
+  }
+
+  const params = new URLSearchParams(query);
+
+  // Up-front HPP & decoded control-char protection: any duplicated or
+  // control-char-smuggled allowlisted key fails closed to defaults
+  for (const key of DNS_ALLOWLISTED_QUERY_KEYS) {
+    const values = params.getAll(key);
+    if (values.length > 1 || values.some((v) => DNS_CONTROL_CHAR_RE.test(v))) {
+      return freezeParsedDnsParams(DEFAULT_DNS_FORMATTER_SELECTION, false);
+    }
+  }
+
+  let domain: DnsDomainPreset = DEFAULT_DNS_FORMATTER_SELECTION.domain;
+  let provider: DnsProviderId = DEFAULT_DNS_FORMATTER_SELECTION.provider;
+  let dkimFormat: DnsDkimFormat = DEFAULT_DNS_FORMATTER_SELECTION.dkimFormat;
+  let dmarcPhase: DnsDmarcPhase = DEFAULT_DNS_FORMATTER_SELECTION.dmarcPhase;
+  let hasExplicitParams = false;
+
+  const rawDomain = getSingleDnsSearchParam(params, "dns_domain", true);
+  if (rawDomain !== null && DNS_DOMAIN_PRESET_SET.has(rawDomain)) {
+    domain = rawDomain as DnsDomainPreset;
+    hasExplicitParams = true;
+  }
+
+  const rawProvider = getSingleDnsSearchParam(params, "dns_provider");
+  if (rawProvider !== null && DNS_PROVIDER_MAP.has(rawProvider)) {
+    provider = rawProvider as DnsProviderId;
+    hasExplicitParams = true;
+  }
+
+  const rawDkim = getSingleDnsSearchParam(params, "dns_dkim");
+  if (rawDkim !== null && DNS_DKIM_FORMAT_SET.has(rawDkim)) {
+    dkimFormat = rawDkim as DnsDkimFormat;
+    hasExplicitParams = true;
+  }
+
+  const rawDmarc = getSingleDnsSearchParam(params, "dns_dmarc");
+  if (rawDmarc !== null && DNS_DMARC_PHASE_SET.has(rawDmarc)) {
+    dmarcPhase = rawDmarc as DnsDmarcPhase;
+    hasExplicitParams = true;
+  }
+
+  return freezeParsedDnsParams(
+    Object.freeze({ domain, provider, dkimFormat, dmarcPhase }),
+    hasExplicitParams
+  );
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs/dns#formatter`, omitting default values
+ * so shared links stay compact and strictly allowlisted.
+ */
+export function buildDnsFormatterShareUrl(
+  rawInput?: Partial<Record<keyof DnsFormatterSelection, unknown>> | null
+): string {
+  const safe =
+    rawInput !== null && typeof rawInput === "object" ? rawInput : {};
+  const domain = normalizeDnsDomainPreset(safe.domain);
+  const provider = normalizeDnsProvider(safe.provider);
+  const dkimFormat = normalizeDnsDkimFormat(safe.dkimFormat);
+  const dmarcPhase = normalizeDnsDmarcPhase(safe.dmarcPhase);
+
+  const queryParts: string[] = [];
+  if (domain !== DEFAULT_DNS_FORMATTER_SELECTION.domain) {
+    queryParts.push(`dns_domain=${domain}`);
+  }
+  if (provider !== DEFAULT_DNS_FORMATTER_SELECTION.provider) {
+    queryParts.push(`dns_provider=${provider}`);
+  }
+  if (dkimFormat !== DEFAULT_DNS_FORMATTER_SELECTION.dkimFormat) {
+    queryParts.push(`dns_dkim=${dkimFormat}`);
+  }
+  if (dmarcPhase !== DEFAULT_DNS_FORMATTER_SELECTION.dmarcPhase) {
+    queryParts.push(`dns_dmarc=${dmarcPhase}`);
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${DNS_SHARE_ORIGIN}${DNS_DOCS_CANONICAL_PATH}${queryString}#${DNS_FORMATTER_ANCHOR_ID}`;
 }
 
 /* -------------------------------------------------------------------------- */

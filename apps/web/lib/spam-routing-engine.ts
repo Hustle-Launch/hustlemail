@@ -8,12 +8,22 @@
  * - Cross-tested 1:1 against `packages/config/src/index.ts` in `apps/web/acquisition.test.js`
  *   and live against `convex/lib/{rules,attachments,limits,labels,pro_gate,inbound,domains}.ts`
  *   in `tests/convex.test.js`.
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history reads, ZERO free-text PII.
+ * - ZERO network calls, ZERO browser storage, ZERO URL/hash/history globals, ZERO free-text PII.
  * - Prototype-key-safe `ReadonlyMap`/`ReadonlySet` and `Object.prototype.hasOwnProperty.call`
  *   lookups; exact 31-line `mail.config.ts` output and `<= 120`-char summaries across all 540
  *   states for `0.0px` CLS.
  * @module lib/spam-routing-engine
  */
+
+/* -------------------------------------------------------------------------- */
+/*  Canonical Share URL Constants (Single Source of Truth)                    */
+/* -------------------------------------------------------------------------- */
+
+export const SPAM_ROUTING_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
+export const SPAM_ROUTING_CANONICAL_PATH = "/docs/spam-and-routing" as const;
+export const SPAM_ROUTING_SIMULATOR_ANCHOR_ID = "simulator" as const;
+export const MAX_SPAM_ROUTING_SEARCH_LENGTH = 512 as const;
+export const MAX_SPAM_ROUTING_TOKEN_LENGTH = 48 as const;
 
 export const SIMULATOR_DOMAIN = "example.com" as const;
 
@@ -1149,4 +1159,182 @@ export function evaluateSimulatorTrace(
     ruleEvaluation,
     steps: [spamStep, routingStep, attachmentStep, rulesStep],
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Prototype-Safe Shareable Scenario Deep-Link Helpers           */
+/* -------------------------------------------------------------------------- */
+
+const SR_ALLOWLISTED_QUERY_KEYS = Object.freeze([
+  "sr_scenario",
+  "sr_spam",
+  "sr_list",
+  "sr_strategy",
+  "sr_storage",
+] as const);
+
+const SR_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const SR_TOKEN_RE = /^[a-z0-9-]{1,48}$/;
+
+export interface ParsedSpamRoutingParams extends SimulatorSelection {
+  readonly hasExplicitParams: boolean;
+}
+
+function getSingleSpamRoutingSearchParam(
+  params: URLSearchParams,
+  key: string
+): string | null {
+  const values = params.getAll(key);
+  if (values.length !== 1) return null;
+  const val = values[0];
+  if (
+    val.length === 0 ||
+    val.length > MAX_SPAM_ROUTING_TOKEN_LENGTH ||
+    SR_CONTROL_CHAR_RE.test(val) ||
+    !SR_TOKEN_RE.test(val)
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function freezeParsedSpamRoutingParams(
+  selection: SimulatorSelection,
+  hasExplicitParams: boolean
+): ParsedSpamRoutingParams {
+  return Object.freeze({
+    scenarioId: selection.scenarioId,
+    spamMode: selection.spamMode,
+    listOverride: selection.listOverride,
+    largeFileStrategy: selection.largeFileStrategy,
+    storageProvider: selection.storageProvider,
+    hasExplicitParams,
+  });
+}
+
+/**
+ * Pure, prototype-safe, closed-allowlist parser for `/docs/spam-and-routing`
+ * simulator query parameters (`sr_scenario`, `sr_spam`, `sr_list`,
+ * `sr_strategy`, `sr_storage`). Rejects overlong strings, raw or decoded
+ * control chars, `#`, double-leading-`?` smuggling, prototype keys, arbitrary
+ * sender/subject/header strings, and HPP duplicate keys on any allowlisted
+ * `sr_*` parameter — failing closed silently with zero arbitrary string echo.
+ */
+export function parseSpamRoutingSearchParams(
+  search: string
+): ParsedSpamRoutingParams {
+  if (
+    typeof search !== "string" ||
+    search.length === 0 ||
+    search.length > MAX_SPAM_ROUTING_SEARCH_LENGTH ||
+    SR_CONTROL_CHAR_RE.test(search) ||
+    search.includes("#")
+  ) {
+    return freezeParsedSpamRoutingParams(DEFAULT_SIMULATOR_SELECTION, false);
+  }
+
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0 || query.startsWith("?")) {
+    return freezeParsedSpamRoutingParams(DEFAULT_SIMULATOR_SELECTION, false);
+  }
+
+  const params = new URLSearchParams(query);
+
+  // Up-front HPP & decoded control-char protection: any duplicated or
+  // control-char-smuggled allowlisted key fails closed to defaults
+  for (const key of SR_ALLOWLISTED_QUERY_KEYS) {
+    const values = params.getAll(key);
+    if (values.length > 1 || values.some((v) => SR_CONTROL_CHAR_RE.test(v))) {
+      return freezeParsedSpamRoutingParams(DEFAULT_SIMULATOR_SELECTION, false);
+    }
+  }
+
+  let scenarioId: SimulatorScenarioId = DEFAULT_SIMULATOR_SELECTION.scenarioId;
+  let spamMode: SimulatorSpamModeId = DEFAULT_SIMULATOR_SELECTION.spamMode;
+  let listOverride: SimulatorListOverride =
+    DEFAULT_SIMULATOR_SELECTION.listOverride;
+  let largeFileStrategy: SimulatorLargeFileStrategy =
+    DEFAULT_SIMULATOR_SELECTION.largeFileStrategy;
+  let storageProvider: SimulatorStorageProvider =
+    DEFAULT_SIMULATOR_SELECTION.storageProvider;
+  let hasExplicitParams = false;
+
+  const rawScenario = getSingleSpamRoutingSearchParam(params, "sr_scenario");
+  if (rawScenario !== null && SCENARIO_MAP.has(rawScenario)) {
+    scenarioId = rawScenario as SimulatorScenarioId;
+    hasExplicitParams = true;
+  }
+
+  const rawSpam = getSingleSpamRoutingSearchParam(params, "sr_spam");
+  if (rawSpam !== null && SPAM_MODE_MAP.has(rawSpam)) {
+    spamMode = rawSpam as SimulatorSpamModeId;
+    hasExplicitParams = true;
+  }
+
+  const rawList = getSingleSpamRoutingSearchParam(params, "sr_list");
+  if (rawList !== null && LIST_OVERRIDE_SET.has(rawList)) {
+    listOverride = rawList as SimulatorListOverride;
+    hasExplicitParams = true;
+  }
+
+  const rawStrategy = getSingleSpamRoutingSearchParam(params, "sr_strategy");
+  if (rawStrategy !== null && LARGE_FILE_STRATEGY_SET.has(rawStrategy)) {
+    largeFileStrategy = rawStrategy as SimulatorLargeFileStrategy;
+    hasExplicitParams = true;
+  }
+
+  const rawStorage = getSingleSpamRoutingSearchParam(params, "sr_storage");
+  if (rawStorage !== null && STORAGE_PROVIDER_SET.has(rawStorage)) {
+    storageProvider = rawStorage as SimulatorStorageProvider;
+    hasExplicitParams = true;
+  }
+
+  return freezeParsedSpamRoutingParams(
+    Object.freeze({
+      scenarioId,
+      spamMode,
+      listOverride,
+      largeFileStrategy,
+      storageProvider,
+    }),
+    hasExplicitParams
+  );
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs/spam-and-routing#simulator`, omitting
+ * default values so shared links stay compact and strictly allowlisted.
+ */
+export function buildSpamRoutingShareUrl(
+  rawInput?: Partial<Record<keyof SimulatorSelection, unknown>> | null
+): string {
+  const safe =
+    rawInput !== null && typeof rawInput === "object" ? rawInput : {};
+  const normalized = normalizeSimulatorSelection(safe);
+
+  const queryParts: string[] = [];
+  if (normalized.scenarioId !== DEFAULT_SIMULATOR_SELECTION.scenarioId) {
+    queryParts.push(`sr_scenario=${normalized.scenarioId}`);
+  }
+  if (normalized.spamMode !== DEFAULT_SIMULATOR_SELECTION.spamMode) {
+    queryParts.push(`sr_spam=${normalized.spamMode}`);
+  }
+  if (normalized.listOverride !== DEFAULT_SIMULATOR_SELECTION.listOverride) {
+    queryParts.push(`sr_list=${normalized.listOverride}`);
+  }
+  if (
+    normalized.largeFileStrategy !==
+    DEFAULT_SIMULATOR_SELECTION.largeFileStrategy
+  ) {
+    queryParts.push(`sr_strategy=${normalized.largeFileStrategy}`);
+  }
+  if (
+    normalized.storageProvider !== DEFAULT_SIMULATOR_SELECTION.storageProvider
+  ) {
+    queryParts.push(`sr_storage=${normalized.storageProvider}`);
+  }
+
+  const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+  return `${SPAM_ROUTING_SHARE_ORIGIN}${SPAM_ROUTING_CANONICAL_PATH}${queryString}#${SPAM_ROUTING_SIMULATOR_ANCHOR_ID}`;
 }

@@ -5,7 +5,11 @@
  * Security, Accessibility & Zero-CLS invariants:
  * - ZERO `@clerk/*`, `convex/*`, `@hustlemail/config`, `@/lib/domains`, or `../../packages/*`
  *   runtime imports.
- * - ZERO network calls, ZERO browser storage, ZERO URL/hash reads, ZERO free-text inputs.
+ * - ZERO network calls, ZERO browser storage, ZERO history/navigation mutations,
+ *   ZERO editable free-text inputs (strictly closed-enum buttons and a single
+ *   overlaid `<input type="text" readOnly spellCheck={false}>` scenario-link fallback).
+ * - Reads `window.location.search` strictly post-hydration inside `useEffect`
+ *   via `parseDnsFormatterSearchParams` (preserving `force-static` & `0.0000` CLS).
  * - Strictly closed 2-label RFC 2606 illustrative domains (`example.com`,
  *   `acme-studio.example`, `example.org`) and synthetic non-secret 410-octet DKIM placeholder.
  * - Full WAI-ARIA Provider Tabs (`tablist`/`tab`/`tabpanel`, roving `tabIndex`, Left/Right/
@@ -13,9 +17,11 @@
  * - Guaranteed `0.0px` CLS across all 72 combinations (`4 providers × 3 domains × 2 DKIM ×
  *   3 DMARC`): `table-fixed` desktop columns + fixed `h-[60px]` rows, exact `h-11` single-line
  *   `overflow-x-auto overflow-y-hidden` Host/Value strips absorbing custom `8px` scrollbars,
- *   exact 10-line BIND zone container (`h-[16.5rem]`), always-mounted advisory callout with
- *   reserved `min-h`, `font-semibold` locked on active/inactive controls, and fixed-width Copy
- *   buttons (`min-w-[92px]` / `min-w-[136px]`).
+ *   exact 10-line BIND zone in locked non-scrolling outer `relative h-[16.5rem]` frame hosting
+ *   overlaid scenario-link fallback with WCAG 2.4.11 `onBlur` auto-dismiss & Safari `mousedown`
+ *   guard, always-mounted advisory callout with reserved `min-h`, `font-semibold` locked on
+ *   active/inactive controls, and fixed-width Copy buttons (`min-w-[92px]` / `md:w-[156px]` /
+ *   `md:w-[180px]`).
  * @module components/marketing/dns-record-formatter
  */
 
@@ -27,7 +33,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent,
 } from "react";
 import {
   AlertTriangle,
@@ -36,21 +44,26 @@ import {
   CheckCircle2,
   Copy,
   Info,
+  Link2,
   RotateCcw,
   ShieldCheck,
   Terminal,
+  X,
 } from "lucide-react";
 import {
   DEFAULT_DNS_FORMATTER_SELECTION,
   DNS_DKIM_FORMAT_OPTIONS,
   DNS_DMARC_PHASE_OPTIONS,
   DNS_DOMAIN_PRESETS,
+  DNS_FORMATTER_ANCHOR_ID,
   DNS_FORMATTER_CTAS,
   DNS_PROVIDER_OPTIONS,
   buildBindZoneSnippet,
+  buildDnsFormatterShareUrl,
   buildDnsRecordsForSelection,
   getDnsProviderOption,
   getProviderAdvisory,
+  parseDnsFormatterSearchParams,
   type DnsDkimFormat,
   type DnsDmarcPhase,
   type DnsDomainPreset,
@@ -68,6 +81,7 @@ type CopyFeedback = {
   readonly target: CopyTarget;
   readonly status: "copied" | "fallback";
 } | null;
+type LinkCopyStatus = "idle" | "copied" | "fallback";
 
 function isDefaultSelection(sel: DnsFormatterSelection): boolean {
   return (
@@ -79,7 +93,7 @@ function isDefaultSelection(sel: DnsFormatterSelection): boolean {
 }
 
 export function DnsRecordFormatter({
-  id = "formatter",
+  id = DNS_FORMATTER_ANCHOR_ID,
   headingLevel = "h2",
 }: DnsRecordFormatterProps) {
   const baseId = useId();
@@ -87,9 +101,26 @@ export function DnsRecordFormatter({
     () => DEFAULT_DNS_FORMATTER_SELECTION
   );
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedback>(null);
+  const [linkCopyStatus, setLinkCopyStatus] = useState<LinkCopyStatus>("idle");
   const [announcement, setAnnouncement] = useState<string>("");
   const copyTimerRef = useRef<number | null>(null);
+  const linkCopyTimerRef = useRef<number | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
+  const linkFallbackInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parseDnsFormatterSearchParams(window.location.search);
+    if (!parsed.hasExplicitParams) return;
+    setSelection({
+      domain: parsed.domain,
+      provider: parsed.provider,
+      dkimFormat: parsed.dkimFormat,
+      dmarcPhase: parsed.dmarcPhase,
+    });
+  }, []);
 
   const activeProvider = useMemo(
     () =>
@@ -112,6 +143,11 @@ export function DnsRecordFormatter({
     [selection]
   );
 
+  const shareUrl = useMemo(
+    () => buildDnsFormatterShareUrl(selection),
+    [selection]
+  );
+
   const isAtDefault = useMemo(() => isDefaultSelection(selection), [selection]);
 
   useEffect(() => {
@@ -119,15 +155,39 @@ export function DnsRecordFormatter({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (linkCopyTimerRef.current !== null) {
+        window.clearTimeout(linkCopyTimerRef.current);
+      }
     };
   }, []);
 
-  const clearCopyState = () => {
+  // Post-mount focus & select when entering Scenario Link clipboard-denied fallback
+  useEffect(() => {
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+    }
+  }, [linkCopyStatus]);
+
+  const clearRecordCopyTimer = () => {
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
+  };
+
+  const clearLinkCopyTimer = () => {
+    if (linkCopyTimerRef.current !== null) {
+      window.clearTimeout(linkCopyTimerRef.current);
+      linkCopyTimerRef.current = null;
+    }
+  };
+
+  const clearCopyState = () => {
+    clearRecordCopyTimer();
+    clearLinkCopyTimer();
     setCopyFeedback(null);
+    setLinkCopyStatus("idle");
   };
 
   const handleSelectDomain = (domain: DnsDomainPreset) => {
@@ -213,26 +273,108 @@ export function DnsRecordFormatter({
         await navigator.clipboard.writeText(text);
         setCopyFeedback({ target, status: "copied" });
         setAnnouncement(`Copied ${label} for ${selection.domain}.`);
-      } else {
-        setCopyFeedback({ target, status: "fallback" });
-        setAnnouncement(
-          `Clipboard unavailable. Select and copy ${label} manually.`
-        );
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopyFeedback(null);
+          copyTimerRef.current = null;
+        }, 2500);
+        return;
       }
+      setCopyFeedback({ target, status: "fallback" });
+      setAnnouncement(
+        `Clipboard unavailable. Select and copy ${label} manually.`
+      );
     } catch {
       setCopyFeedback({ target, status: "fallback" });
       setAnnouncement(
         `Clipboard unavailable. Select and copy ${label} manually.`
       );
     }
+  };
 
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopyFeedback(null);
-      copyTimerRef.current = null;
-    }, 2500);
+  const handleCopyLink = async () => {
+    clearLinkCopyTimer();
+    clearRecordCopyTimer();
+    setCopyFeedback(null);
+
+    if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
+      linkFallbackInputRef.current.focus({ preventScroll: true });
+      linkFallbackInputRef.current.select();
+      setAnnouncement(
+        "Scenario link selected in the read-only box. Press Ctrl+C or Cmd+C to copy."
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(shareUrl);
+        setLinkCopyStatus("copied");
+        setAnnouncement("Copied canonical DNS formatter scenario link to clipboard.");
+        linkCopyTimerRef.current = window.setTimeout(() => {
+          setLinkCopyStatus("idle");
+          linkCopyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    } catch {
+      setLinkCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard permission denied. Scenario link is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    }
+  };
+
+  const closeLinkFallbackAndRestoreFocus = () => {
+    setLinkCopyStatus("idle");
+    setAnnouncement("Closed manual copy box.");
+    copyLinkButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleLinkFallbackKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeLinkFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating fallback when focus leaves the container
+  // cleanly (without trapping focus or dismissing on OS window switches).
+  const handleLinkFallbackBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setLinkCopyStatus("idle");
+  };
+
+  // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
+  const handleLinkFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.target !== linkFallbackInputRef.current) {
+      e.preventDefault();
+    }
   };
 
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
+
+  // All 5 caption states strictly <= 95 chars so min-h-[4.5rem] sm:min-h-[2.75rem] never shifts
+  const copyCaptionText =
+    linkCopyStatus === "copied"
+      ? "Copied canonical DNS scenario link. Shares allowlisted RFC-2606 formatter IDs only."
+      : linkCopyStatus === "fallback"
+        ? "Clipboard blocked. Scenario link selected above—press Ctrl+C/Cmd+C, or Esc to close."
+        : copyFeedback?.target === "zone" && copyFeedback.status === "copied"
+          ? "Copied 10-line RFC 1035 BIND zone snippet with 255-octet DKIM chunks to clipboard."
+          : copyFeedback?.target === "zone" &&
+              copyFeedback.status === "fallback"
+            ? "Clipboard blocked. Click the zone box above and press Ctrl+C or Cmd+C to copy."
+            : "Zero PII, zero network calls—shareable links encode allowlisted RFC-2606 formatter IDs.";
 
   const advisoryStyle =
     advisory.tone === "warning"
@@ -723,57 +865,156 @@ export function DnsRecordFormatter({
             </div>
           </div>
 
-          {/* BIND-Style Zone Snippet (exact 10 lines, locked h-[16.5rem] -> 0.0px CLS) */}
+          {/* BIND-Style Zone Snippet (exact 10 lines, outer non-scrolling relative h-[16.5rem], inner overflow-auto -> 0.0px CLS) */}
           <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
-            <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 min-w-0">
               <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
                 <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span className="truncate font-mono">
                   BIND Zone File ({selection.domain})
                 </span>
               </div>
-              <button
-                type="button"
-                data-testid="dns-copy-zone"
-                onClick={() =>
-                  handleCopyText("zone", bindZone, "BIND zone snippet")
-                }
-                className="inline-flex items-center justify-center gap-1.5 min-w-[136px] min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
-              >
-                {copyFeedback?.target === "zone" &&
-                copyFeedback.status === "copied" ? (
-                  <>
-                    <Check
-                      className="w-3.5 h-3.5 text-emerald-300 shrink-0"
-                      aria-hidden="true"
-                    />
-                    Copied!
-                  </>
-                ) : copyFeedback?.target === "zone" &&
-                  copyFeedback.status === "fallback" ? (
-                  <span>Select to copy</span>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    Copy zone file
-                  </>
-                )}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:flex md:items-center gap-2 shrink-0 min-w-0">
+                <button
+                  ref={copyLinkButtonRef}
+                  type="button"
+                  data-testid="dns-copy-link"
+                  onClick={handleCopyLink}
+                  className="inline-flex items-center justify-center gap-1.5 w-full md:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                >
+                  {linkCopyStatus === "copied" ? (
+                    <>
+                      <Check
+                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Copied link!</span>
+                    </>
+                  ) : linkCopyStatus === "fallback" ? (
+                    <>
+                      <Link2
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Select link</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Copy scenario link</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="dns-copy-zone"
+                  onClick={() =>
+                    handleCopyText("zone", bindZone, "BIND zone snippet")
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 w-full md:w-[156px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                >
+                  {copyFeedback?.target === "zone" &&
+                  copyFeedback.status === "copied" ? (
+                    <>
+                      <Check
+                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Copied!</span>
+                    </>
+                  ) : copyFeedback?.target === "zone" &&
+                    copyFeedback.status === "fallback" ? (
+                    <span>Select to copy</span>
+                  ) : (
+                    <>
+                      <Copy
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Copy zone file</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             <div
-              role="region"
-              aria-label={`BIND zone snippet for ${selection.domain}`}
-              tabIndex={0}
-              className="h-[16.5rem] overflow-x-auto overflow-y-hidden rounded-xl border border-white/10 bg-black/80 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+              className={`relative h-[16.5rem] w-full rounded-xl border overflow-hidden bg-black/80 transition-colors min-w-0 ${
+                linkCopyStatus === "fallback"
+                  ? "border-accent-400"
+                  : "border-white/10"
+              }`}
             >
-              <pre
-                data-testid="dns-bind-output"
-                className="m-0 text-xs font-mono text-zinc-200 leading-5 whitespace-pre select-all"
+              <div
+                role="region"
+                aria-label={`BIND zone snippet for ${selection.domain}`}
+                tabIndex={0}
+                className="h-full w-full overflow-auto [color-scheme:dark] p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
               >
-                <code>{bindZone}</code>
-              </pre>
+                <pre
+                  data-testid="dns-bind-output"
+                  className="m-0 text-xs font-mono text-zinc-200 leading-5 whitespace-pre select-all"
+                >
+                  <code>{bindZone}</code>
+                </pre>
+              </div>
+
+              {/* Tier-3 scenario-link clipboard fallback overlay anchored inside non-scrolling frame (0.0000 CLS) */}
+              {linkCopyStatus === "fallback" && (
+                <div
+                  role="region"
+                  aria-label="Manual copy DNS scenario link"
+                  data-testid="dns-link-fallback"
+                  onKeyDown={handleLinkFallbackKeyDown}
+                  onBlur={handleLinkFallbackBlur}
+                  onMouseDown={handleLinkFallbackMouseDown}
+                  className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <label
+                      htmlFor={`${baseId}-link-fallback-input`}
+                      className="text-xs font-semibold text-accent-200 truncate"
+                    >
+                      Copy scenario link (Ctrl+C / Cmd+C)
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="dns-link-fallback-close"
+                      aria-label="Close manual scenario link box"
+                      onClick={closeLinkFallbackAndRestoreFocus}
+                      className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                      <span>Close</span>
+                    </button>
+                  </div>
+                  <input
+                    ref={linkFallbackInputRef}
+                    id={`${baseId}-link-fallback-input`}
+                    data-testid="dns-link-fallback-input"
+                    type="text"
+                    readOnly
+                    spellCheck={false}
+                    value={shareUrl}
+                    aria-label="Canonical DNS formatter scenario URL"
+                    aria-describedby={`${baseId}-copy-caption`}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  />
+                </div>
+              )}
             </div>
+
+            <p
+              id={`${baseId}-copy-caption`}
+              data-testid="dns-copy-caption"
+              className="text-xs text-zinc-300 leading-relaxed min-h-[4.5rem] sm:min-h-[2.75rem]"
+            >
+              {copyCaptionText}
+            </p>
 
             <p className="text-xs text-zinc-400 leading-relaxed">
               Illustrative RFC 2606 domain &amp; RFC 5737 IP (
