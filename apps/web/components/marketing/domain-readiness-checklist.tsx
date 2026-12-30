@@ -4,8 +4,9 @@
  * Security, Accessibility & Zero-CLS invariants:
  * - Zero `@clerk/*`, `convex/*`, or `@hustlemail/config` runtime imports.
  * - Zero network calls, zero `localStorage`, zero history/navigation mutations, zero editable
- *   text inputs (strictly 5 checkboxes and a single overlaid `<input type="text" readOnly
- *   spellCheck={false}>` scenario-link fallback).
+ *   text inputs (strictly 5 checkboxes, one overlaid `<input type="text" readOnly
+ *   spellCheck={false}>` scenario-link fallback, and one overlaid `<textarea readOnly
+ *   spellCheck={false}>` Markdown-checklist fallback).
  * - Reads `window.location.search` strictly post-hydration inside `useEffect` via
  *   `parseDomainReadinessSearchParams` (preserving `force-static` & `0.0000` CLS).
  * - Strictly renders RFC 2606 `"example.com"` illustrative `mail.config.ts` snippets as plain
@@ -34,6 +35,7 @@ import {
   Check,
   ClipboardCheck,
   Copy,
+  FileText,
   Link2,
   RotateCcw,
   Terminal,
@@ -45,6 +47,7 @@ import {
   buildDomainReadinessShareUrl,
   buildIllustrativeMailConfig,
   createInitialChecklistSelections,
+  formatDomainReadinessMarkdown,
   getReadinessProgress,
   getSetupModeDefinition,
   parseDomainReadinessSearchParams,
@@ -60,6 +63,7 @@ export interface DomainReadinessChecklistProps {
 }
 
 type CopyState = "idle" | "copied" | "fallback";
+type LastCopyAction = "snippet" | "link" | "markdown" | null;
 
 export function DomainReadinessChecklist({
   id = READINESS_ANCHOR_ID,
@@ -72,11 +76,17 @@ export function DomainReadinessChecklist({
   );
   const [copyState, setCopyState] = useState<CopyState>("idle");
   const [linkCopyStatus, setLinkCopyStatus] = useState<CopyState>("idle");
+  const [markdownCopyStatus, setMarkdownCopyStatus] =
+    useState<CopyState>("idle");
+  const [lastCopyAction, setLastCopyAction] = useState<LastCopyAction>(null);
   const [announcement, setAnnouncement] = useState<string>("");
   const copyResetTimerRef = useRef<number | null>(null);
   const linkCopyTimerRef = useRef<number | null>(null);
+  const markdownCopyTimerRef = useRef<number | null>(null);
   const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
+  const copyMarkdownButtonRef = useRef<HTMLButtonElement | null>(null);
   const linkFallbackInputRef = useRef<HTMLInputElement | null>(null);
+  const markdownFallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
   useEffect(() => {
@@ -111,19 +121,35 @@ export function DomainReadinessChecklist({
     [activeDef.id]
   );
 
-  const shareUrl = useMemo(() => {
-    const checkedStepIds = activeDef.steps
-      .filter(
-        (step) =>
-          Object.prototype.hasOwnProperty.call(modeCheckedMap, step.id) &&
-          modeCheckedMap[step.id] === true
-      )
-      .map((step) => step.id);
-    return buildDomainReadinessShareUrl({
-      mode: activeDef.id,
-      checkedStepIds,
-    });
-  }, [activeDef, modeCheckedMap]);
+  const checkedStepIds = useMemo(
+    () =>
+      activeDef.steps
+        .filter(
+          (step) =>
+            Object.prototype.hasOwnProperty.call(modeCheckedMap, step.id) &&
+            modeCheckedMap[step.id] === true
+        )
+        .map((step) => step.id),
+    [activeDef, modeCheckedMap]
+  );
+
+  const shareUrl = useMemo(
+    () =>
+      buildDomainReadinessShareUrl({
+        mode: activeDef.id,
+        checkedStepIds,
+      }),
+    [activeDef.id, checkedStepIds]
+  );
+
+  const markdownChecklist = useMemo(
+    () =>
+      formatDomainReadinessMarkdown({
+        mode: activeDef.id,
+        checkedStepIds,
+      }),
+    [activeDef.id, checkedStepIds]
+  );
 
   useEffect(() => {
     return () => {
@@ -132,6 +158,9 @@ export function DomainReadinessChecklist({
       }
       if (linkCopyTimerRef.current !== null) {
         window.clearTimeout(linkCopyTimerRef.current);
+      }
+      if (markdownCopyTimerRef.current !== null) {
+        window.clearTimeout(markdownCopyTimerRef.current);
       }
     };
   }, []);
@@ -143,6 +172,20 @@ export function DomainReadinessChecklist({
       linkFallbackInputRef.current.select();
     }
   }, [linkCopyStatus]);
+
+  // Post-mount focus & select when entering Markdown checklist clipboard-denied fallback
+  useEffect(() => {
+    if (
+      markdownCopyStatus === "fallback" &&
+      markdownFallbackTextareaRef.current
+    ) {
+      const el = markdownFallbackTextareaRef.current;
+      el.focus({ preventScroll: true });
+      el.select();
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }
+  }, [markdownCopyStatus]);
 
   const clearCopyTimer = () => {
     if (copyResetTimerRef.current !== null) {
@@ -158,11 +201,21 @@ export function DomainReadinessChecklist({
     }
   };
 
+  const clearMarkdownCopyTimer = () => {
+    if (markdownCopyTimerRef.current !== null) {
+      window.clearTimeout(markdownCopyTimerRef.current);
+      markdownCopyTimerRef.current = null;
+    }
+  };
+
   const clearCopyState = () => {
     clearCopyTimer();
     clearLinkCopyTimer();
+    clearMarkdownCopyTimer();
     setCopyState("idle");
     setLinkCopyStatus("idle");
+    setMarkdownCopyStatus("idle");
+    setLastCopyAction(null);
   };
 
   const handleModeChange = (nextMode: SetupMode) => {
@@ -201,8 +254,9 @@ export function DomainReadinessChecklist({
 
   const handleCopySnippet = async () => {
     clearCopyTimer();
-    clearLinkCopyTimer();
-    setLinkCopyStatus("idle");
+    setLinkCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setMarkdownCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setLastCopyAction("snippet");
     try {
       if (
         typeof navigator !== "undefined" &&
@@ -234,8 +288,9 @@ export function DomainReadinessChecklist({
 
   const handleCopyLink = async () => {
     clearLinkCopyTimer();
-    clearCopyTimer();
-    setCopyState("idle");
+    setCopyState((prev) => (prev === "fallback" ? "idle" : prev));
+    setMarkdownCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setLastCopyAction("link");
 
     if (linkCopyStatus === "fallback" && linkFallbackInputRef.current) {
       linkFallbackInputRef.current.focus({ preventScroll: true });
@@ -275,6 +330,56 @@ export function DomainReadinessChecklist({
     }
   };
 
+  const handleCopyMarkdown = async () => {
+    clearMarkdownCopyTimer();
+    setCopyState((prev) => (prev === "fallback" ? "idle" : prev));
+    setLinkCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setLastCopyAction("markdown");
+
+    if (
+      markdownCopyStatus === "fallback" &&
+      markdownFallbackTextareaRef.current
+    ) {
+      const el = markdownFallbackTextareaRef.current;
+      el.focus({ preventScroll: true });
+      el.select();
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+      setAnnouncement(
+        "Markdown checklist selected in the read-only box. Press Ctrl+C or Cmd+C to copy."
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(markdownChecklist);
+        setMarkdownCopyStatus("copied");
+        setAnnouncement(
+          `Copied Markdown DNS pre-flight checklist for ${activeDef.label} (${progress.completedCount}/${progress.totalCount} ready).`
+        );
+        markdownCopyTimerRef.current = window.setTimeout(() => {
+          setMarkdownCopyStatus("idle");
+          markdownCopyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+      setMarkdownCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Markdown checklist is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    } catch {
+      setMarkdownCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard permission denied. Markdown checklist is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    }
+  };
+
   const closeLinkFallbackAndRestoreFocus = () => {
     setLinkCopyStatus("idle");
     setAnnouncement("Closed manual copy box.");
@@ -299,24 +404,67 @@ export function DomainReadinessChecklist({
 
   // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
   const handleLinkFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
-    if (e.target !== linkFallbackInputRef.current) {
+    if (
+      e.target !== linkFallbackInputRef.current &&
+      e.target !== markdownFallbackTextareaRef.current
+    ) {
+      e.preventDefault();
+    }
+  };
+
+  const closeMarkdownFallbackAndRestoreFocus = () => {
+    setMarkdownCopyStatus("idle");
+    setAnnouncement("Closed manual copy box.");
+    copyMarkdownButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleMarkdownFallbackKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeMarkdownFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating Markdown fallback when focus leaves container.
+  const handleMarkdownFallbackBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setMarkdownCopyStatus("idle");
+  };
+
+  const handleMarkdownFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (
+      e.target !== linkFallbackInputRef.current &&
+      e.target !== markdownFallbackTextareaRef.current
+    ) {
       e.preventDefault();
     }
   };
 
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
 
-  // All 5 caption states strictly <= 95 chars so min-h-[4.5rem] sm:min-h-[2.75rem] never shifts
+  // All caption states strictly <= 90 chars so min-h-[4.5rem] sm:min-h-[2.75rem] never shifts
   const copyCaptionText =
-    linkCopyStatus === "copied"
-      ? "Copied canonical checklist link. Shares allowlisted mode and step IDs only."
+    markdownCopyStatus === "fallback"
+      ? "Clipboard blocked. Markdown checklist selected above—press Ctrl+C/Cmd+C or Esc."
       : linkCopyStatus === "fallback"
         ? "Clipboard blocked. Scenario link selected above—press Ctrl+C/Cmd+C, or Esc to close."
-        : copyState === "copied"
-          ? "Copied illustrative example.com mail.config.ts snippet to clipboard."
-          : copyState === "fallback"
-            ? "Clipboard blocked. Click the snippet box above and press Ctrl+C or Cmd+C to copy."
-            : "Zero PII, zero network calls—shareable links encode allowlisted mode and step IDs.";
+        : lastCopyAction === "markdown" && markdownCopyStatus === "copied"
+          ? "Copied Markdown DNS checklist (GFM checkboxes, example.com, canonical reopen link)."
+          : lastCopyAction === "link" && linkCopyStatus === "copied"
+            ? "Copied canonical checklist link. Shares allowlisted mode and step IDs only."
+            : lastCopyAction === "snippet" && copyState === "copied"
+              ? "Copied illustrative example.com mail.config.ts snippet to clipboard."
+              : copyState === "fallback"
+                ? "Clipboard blocked. Click the snippet box above and press Ctrl+C or Cmd+C to copy."
+                : markdownCopyStatus === "copied"
+                  ? "Copied Markdown DNS checklist (GFM checkboxes, example.com, canonical reopen link)."
+                  : linkCopyStatus === "copied"
+                    ? "Copied canonical checklist link. Shares allowlisted mode and step IDs only."
+                    : copyState === "copied"
+                      ? "Copied illustrative example.com mail.config.ts snippet to clipboard."
+                      : "Zero PII, zero network calls—copy shareable links or Markdown checklists safely.";
 
   return (
     <section
@@ -500,44 +648,18 @@ export function DomainReadinessChecklist({
           <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 sm:p-5 flex flex-col justify-between gap-5 min-w-0">
             <div className="space-y-3 min-w-0">
               <div className="flex flex-col gap-2.5 min-w-0">
-                <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
-                  <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate font-mono">
-                    mail.config.ts (example.com)
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-                  <button
-                    ref={copyLinkButtonRef}
-                    type="button"
-                    data-testid="readiness-copy-link"
-                    onClick={handleCopyLink}
-                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
-                  >
-                    {linkCopyStatus === "copied" ? (
-                      <Check
-                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Link2
-                        className="w-3.5 h-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="inline-block w-[126px] text-center">
-                      {linkCopyStatus === "copied"
-                        ? "Copied link!"
-                        : linkCopyStatus === "fallback"
-                          ? "Select link"
-                          : "Copy scenario link"}
+                <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center lg:items-stretch xl:items-center sm:justify-between gap-2 min-w-0">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0 flex-1">
+                    <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate font-mono">
+                      mail.config.ts (example.com)
                     </span>
-                  </button>
+                  </div>
                   <button
                     type="button"
                     data-testid="readiness-copy-config"
                     onClick={handleCopySnippet}
-                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="inline-flex items-center justify-center gap-1.5 w-full sm:w-[144px] lg:w-full xl:w-[144px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   >
                     {copyState === "copied" ? (
                       <Check
@@ -550,7 +672,10 @@ export function DomainReadinessChecklist({
                         aria-hidden="true"
                       />
                     )}
-                    <span className="inline-block w-[96px] text-center">
+                    <span
+                      key={copyState}
+                      className="inline-block w-[96px] text-center"
+                    >
                       {copyState === "copied"
                         ? "Copied!"
                         : copyState === "fallback"
@@ -559,12 +684,73 @@ export function DomainReadinessChecklist({
                     </span>
                   </button>
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-2 min-w-0">
+                  <button
+                    ref={copyLinkButtonRef}
+                    type="button"
+                    data-testid="readiness-copy-link"
+                    onClick={handleCopyLink}
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    {linkCopyStatus === "copied" ? (
+                      <Check
+                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Link2
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      key={linkCopyStatus}
+                      className="inline-block w-[126px] text-center"
+                    >
+                      {linkCopyStatus === "copied"
+                        ? "Copied link!"
+                        : linkCopyStatus === "fallback"
+                          ? "Select link"
+                          : "Copy scenario link"}
+                    </span>
+                  </button>
+                  <button
+                    ref={copyMarkdownButtonRef}
+                    type="button"
+                    data-testid="readiness-copy-markdown"
+                    onClick={handleCopyMarkdown}
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  >
+                    {markdownCopyStatus === "copied" ? (
+                      <Check
+                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <FileText
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      key={markdownCopyStatus}
+                      className="inline-block w-[154px] text-center"
+                    >
+                      {markdownCopyStatus === "copied"
+                        ? "Copied Markdown!"
+                        : markdownCopyStatus === "fallback"
+                          ? "Select Markdown"
+                          : "Copy Markdown checklist"}
+                    </span>
+                  </button>
+                </div>
               </div>
 
               {/* Equal 27-line snippet inside locked non-scrolling h-[37.5rem] frame (0.0000 CLS) */}
               <div
                 className={`relative h-[37.5rem] w-full rounded-xl border overflow-hidden bg-black/75 transition-colors min-w-0 ${
-                  linkCopyStatus === "fallback"
+                  linkCopyStatus === "fallback" ||
+                  markdownCopyStatus === "fallback"
                     ? "border-accent-400"
                     : "border-white/10"
                 }`}
@@ -624,6 +810,51 @@ export function DomainReadinessChecklist({
                       aria-describedby={`${baseId}-copy-caption`}
                       onFocus={(e) => e.currentTarget.select()}
                       className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    />
+                  </div>
+                )}
+
+                {/* Tier-3 Markdown checklist clipboard fallback overlay anchored inside non-scrolling frame (0.0000 CLS) */}
+                {markdownCopyStatus === "fallback" && (
+                  <div
+                    role="region"
+                    aria-label="Manual copy DNS pre-flight Markdown checklist"
+                    data-testid="readiness-markdown-fallback"
+                    onKeyDown={handleMarkdownFallbackKeyDown}
+                    onBlur={handleMarkdownFallbackBlur}
+                    onMouseDown={handleMarkdownFallbackMouseDown}
+                    className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <label
+                        htmlFor={`${baseId}-markdown-fallback-textarea`}
+                        className="text-xs font-semibold text-accent-200 truncate"
+                      >
+                        Copy Markdown checklist (Ctrl+C / Cmd+C)
+                      </label>
+                      <button
+                        type="button"
+                        data-testid="readiness-markdown-fallback-close"
+                        aria-label="Close manual Markdown checklist box"
+                        onClick={closeMarkdownFallbackAndRestoreFocus}
+                        className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                      >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                        <span>Close</span>
+                      </button>
+                    </div>
+                    <textarea
+                      ref={markdownFallbackTextareaRef}
+                      id={`${baseId}-markdown-fallback-textarea`}
+                      data-testid="readiness-markdown-fallback-textarea"
+                      readOnly
+                      spellCheck={false}
+                      rows={6}
+                      value={markdownChecklist}
+                      aria-label="Canonical DNS pre-flight Markdown checklist"
+                      aria-describedby={`${baseId}-copy-caption`}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="w-full min-w-0 h-36 resize-none px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                     />
                   </div>
                 )}

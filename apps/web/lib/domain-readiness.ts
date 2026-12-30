@@ -17,7 +17,9 @@ import {
   FREE_SIGNUP_HREF,
   GITHUB_REPO_URL,
   MANAGED_CONTACT_HREF,
+  OUTBOUND_DELIVERY_NOTE_SHORT,
   PRO_SIGNUP_HREF,
+  getPricingTier,
 } from "@/lib/pricing-tiers";
 
 export const ILLUSTRATIVE_DOMAIN = "example.com" as const;
@@ -591,13 +593,14 @@ export function parseDomainReadinessSearchParams(
 }
 
 /**
- * Builds a deterministic, canonical share URL on
- * `https://mail.hustlelaunch.com/demo#dns-checklist`, omitting default values
- * so shared links stay compact and strictly bounded to the selected mode's 5 steps.
+ * Prototype-safe, closed-allowlist state normalizer shared by both
+ * `buildDomainReadinessShareUrl` and `formatDomainReadinessMarkdown`.
+ * Fails closed on `null`, primitives, arrays, `Object.create(null)`, cross-mode
+ * step IDs, and prototype/unknown keys.
  */
-export function buildDomainReadinessShareUrl(
+export function normalizeDomainReadinessShareState(
   rawInput?: Partial<Record<keyof DomainReadinessShareState, unknown>> | null
-): string {
+): DomainReadinessShareState {
   const safe: Record<string, unknown> =
     rawInput !== null && typeof rawInput === "object" && !Array.isArray(rawInput)
       ? (rawInput as Record<string, unknown>)
@@ -627,14 +630,113 @@ export function buildDomainReadinessShareUrl(
     orderedStepIds = canonicalOrder.filter((id) => validSet.has(id));
   }
 
+  return Object.freeze({
+    mode,
+    checkedStepIds: Object.freeze(orderedStepIds),
+  });
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/demo#dns-checklist`, omitting default values
+ * so shared links stay compact and strictly bounded to the selected mode's 5 steps.
+ */
+export function buildDomainReadinessShareUrl(
+  rawInput?: Partial<Record<keyof DomainReadinessShareState, unknown>> | null
+): string {
+  const normalized = normalizeDomainReadinessShareState(rawInput);
+
   const queryParts: string[] = [];
-  if (mode !== DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode) {
-    queryParts.push(`chk_mode=${mode}`);
+  if (normalized.mode !== DEFAULT_DOMAIN_READINESS_SHARE_STATE.mode) {
+    queryParts.push(`chk_mode=${normalized.mode}`);
   }
-  if (orderedStepIds.length > 0) {
-    queryParts.push(`chk_steps=${orderedStepIds.join(",")}`);
+  if (normalized.checkedStepIds.length > 0) {
+    queryParts.push(`chk_steps=${normalized.checkedStepIds.join(",")}`);
   }
 
   const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   return `${READINESS_SHARE_ORIGIN}${READINESS_CANONICAL_PATH}${queryString}#${READINESS_ANCHOR_ID}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Zero-PII Markdown Pre-Flight Checklist Exporter               */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Generates a deterministic, zero-PII, RFC-2606 (`example.com`) GitHub-flavored
+ * Markdown pre-flight checklist for the selected `/demo#dns-checklist` mode:
+ * - Always normalizes inputs via `normalizeDomainReadinessShareState` (fail-closed
+ *   on `null`, primitives, arrays, prototype keys, and cross-mode step IDs).
+ * - Always ignores untrusted `_shareUrl` and reconstructs the bare canonical
+ *   reopen URL deterministically via `buildDomainReadinessShareUrl(normalized)`.
+ * - Iterates strictly over the mode's frozen 5-item `def.steps` using a `Set` of
+ *   normalized step IDs to render GFM `- [x]` / `- [ ]` checkboxes.
+ * - Embeds the exact 27-line `buildIllustrativeMailConfig(normalized.mode)` snippet
+ *   inside a single fenced `ts` block (2 triple-backtick delimiters).
+ * - Derives all published HustleMail tier prices strictly from `lib/pricing-tiers.ts`.
+ */
+export function formatDomainReadinessMarkdown(
+  state?: Partial<Record<keyof DomainReadinessShareState, unknown>> | null,
+  _shareUrl?: string
+): string {
+  void _shareUrl;
+  const normalized = normalizeDomainReadinessShareState(state);
+  const def = SETUP_MODE_MAP.get(normalized.mode)!;
+  const checkedSet = new Set<string>(normalized.checkedStepIds);
+
+  const checkedRecord: Record<string, boolean> = Object.create(null);
+  for (const step of def.steps) {
+    if (checkedSet.has(step.id)) {
+      checkedRecord[step.id] = true;
+    }
+  }
+
+  const progress = getReadinessProgress(normalized.mode, checkedRecord);
+  const snippet = buildIllustrativeMailConfig(normalized.mode);
+  const safeShareUrl = buildDomainReadinessShareUrl(normalized);
+
+  const freeTier = getPricingTier("free");
+  const proTier = getPricingTier("pro");
+  const managedTier = getPricingTier("managed");
+  const selfHostedTier = getPricingTier("self-hosted");
+
+  const checklistLines = def.steps.map(
+    (step) =>
+      `- [${checkedSet.has(step.id) ? "x" : " "}] **${step.title}** — ${step.detail}`
+  );
+
+  return [
+    `# HustleMail Custom Domain & DNS Pre-Flight Checklist (\`${ILLUSTRATIVE_DOMAIN}\`)`,
+    "",
+    `> Generated locally in browser on RFC-2606 \`${ILLUSTRATIVE_DOMAIN}\` (zero PII, zero secret tokens). Provide \`RESEND_API_KEY\` via environment variables—never commit secrets to git.`,
+    "",
+    "## Pre-Flight Summary",
+    `- **Deployment Mode:** ${def.label} (\`${def.id}\` · ${def.badge})`,
+    `- **Overview:** ${def.summary}`,
+    `- **Illustrative Domain:** \`${ILLUSTRATIVE_DOMAIN}\``,
+    `- **Progress:** ${progress.completedCount}/${progress.totalCount} ready (${progress.percent}%) — ${progress.statusMessage}`,
+    `- **Reopen in DNS Checklist:** ${safeShareUrl}`,
+    "",
+    `## Pre-Flight Checks (${progress.completedCount}/${progress.totalCount})`,
+    ...checklistLines,
+    "",
+    `## Illustrative \`mail.config.ts\` (\`${ILLUSTRATIVE_DOMAIN}\`)`,
+    "```ts",
+    snippet,
+    "```",
+    "",
+    "## Published HustleMail Pricing Tiers",
+    "| Tier | Published Price | Scope |",
+    "| --- | --- | --- |",
+    `| ${freeTier.name} | ${freeTier.price}${freeTier.period} | ${freeTier.description} — unlimited domains, mailboxes, routes & rules |`,
+    `| ${proTier.name} | ${proTier.price}${proTier.period} | ${proTier.description} — unlimited mailboxes, routes & rules |`,
+    `| ${managedTier.name} | ${managedTier.price}${managedTier.period} | ${managedTier.description} — migration & DNS assistance, 1TB bandwidth/mo |`,
+    `| ${selfHostedTier.name} | ${selfHostedTier.price} (${selfHostedTier.period}) | ${selfHostedTier.description} — full MIT repository |`,
+    "",
+    `> ${OUTBOUND_DELIVERY_NOTE_SHORT}`,
+    "",
+    "## Local Validation & Architecture Notes",
+    "- Validate your repository config locally with `bun run config:validate`.",
+    "- Shipped today: Resend Inbound webhooks (`POST /webhooks/resend`) + real-time Convex Web Mail. Phase 2 roadmap: standalone port-25 SMTP (`packages/smtp`), desktop IMAP proxy, and Managed dedicated IP warming.",
+  ].join("\n");
 }

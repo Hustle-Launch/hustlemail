@@ -17,7 +17,9 @@
 
 import {
   FREE_SIGNUP_HREF,
+  OUTBOUND_DELIVERY_NOTE_SHORT,
   PRO_SIGNUP_HREF,
+  getPricingTier,
 } from "@/lib/pricing-tiers";
 
 export const PLAYGROUND_DOMAIN = "example.com" as const;
@@ -1607,17 +1609,17 @@ export function parsePlaygroundSearchParams(
 }
 
 /**
- * Builds a deterministic, canonical share URL on
- * `https://mail.hustlelaunch.com/docs#playground`, omitting default values
- * relative to the active preset so shared links stay compact and strictly allowlisted.
+ * Prototype-safe, closed-allowlist state normalizer shared by both
+ * `buildPlaygroundShareUrl` and `formatPlaygroundConfigMarkdown`.
+ * Fails closed on `null`, primitives, arrays, `Object.create(null)`, and
+ * prototype/unknown keys so untrusted inputs can never reach downstream helpers.
  */
-export function buildPlaygroundShareUrl(
+export function normalizePlaygroundState(
   rawInput?: Partial<Record<keyof PlaygroundState, unknown>> | null
-): string {
-  const safe: Record<string, unknown> =
-    rawInput !== null && typeof rawInput === "object" && !Array.isArray(rawInput)
-      ? (rawInput as Record<string, unknown>)
-      : {};
+): PlaygroundState {
+  const safe: Record<string, unknown> = isPlainRecord(rawInput)
+    ? (rawInput as Record<string, unknown>)
+    : {};
 
   const presetId: PlaygroundPresetId =
     hasOwnProp(safe, "presetId") &&
@@ -1703,36 +1705,172 @@ export function buildPlaygroundShareUrl(
       ? (safe.storageProvider as PlaygroundStorageProvider)
       : base.storageProvider;
 
+  return {
+    presetId,
+    enabledBoxes,
+    enabledRoutes,
+    catchAllEnabled,
+    spamProvider,
+    spamThreshold,
+    largeFileStrategy,
+    storageProvider,
+  };
+}
+
+/**
+ * Builds a deterministic, canonical share URL on
+ * `https://mail.hustlelaunch.com/docs#playground`, omitting default values
+ * relative to the active preset so shared links stay compact and strictly allowlisted.
+ */
+export function buildPlaygroundShareUrl(
+  rawInput?: Partial<Record<keyof PlaygroundState, unknown>> | null
+): string {
+  const normalized = normalizePlaygroundState(rawInput);
+  const base = PRESET_MAP.get(normalized.presetId)!.initialState;
+
   const queryParts: string[] = [];
-  if (presetId !== DEFAULT_PLAYGROUND_STATE.presetId) {
-    queryParts.push(`pg_preset=${presetId}`);
+  if (normalized.presetId !== DEFAULT_PLAYGROUND_STATE.presetId) {
+    queryParts.push(`pg_preset=${normalized.presetId}`);
   }
-  if (!arraysEqual(enabledBoxes, base.enabledBoxes)) {
+  if (!arraysEqual(normalized.enabledBoxes, base.enabledBoxes)) {
     queryParts.push(
-      `pg_boxes=${enabledBoxes.length === 0 ? "none" : enabledBoxes.join(",")}`
+      `pg_boxes=${normalized.enabledBoxes.length === 0 ? "none" : normalized.enabledBoxes.join(",")}`
     );
   }
-  if (!arraysEqual(enabledRoutes, base.enabledRoutes)) {
+  if (!arraysEqual(normalized.enabledRoutes, base.enabledRoutes)) {
     queryParts.push(
-      `pg_routes=${enabledRoutes.length === 0 ? "none" : enabledRoutes.join(",")}`
+      `pg_routes=${normalized.enabledRoutes.length === 0 ? "none" : normalized.enabledRoutes.join(",")}`
     );
   }
-  if (catchAllEnabled !== base.catchAllEnabled) {
-    queryParts.push(`pg_catchall=${catchAllEnabled ? "1" : "0"}`);
+  if (normalized.catchAllEnabled !== base.catchAllEnabled) {
+    queryParts.push(`pg_catchall=${normalized.catchAllEnabled ? "1" : "0"}`);
   }
-  if (spamProvider !== base.spamProvider) {
-    queryParts.push(`pg_spam=${spamProvider}`);
+  if (normalized.spamProvider !== base.spamProvider) {
+    queryParts.push(`pg_spam=${normalized.spamProvider}`);
   }
-  if (spamThreshold !== base.spamThreshold) {
-    queryParts.push(`pg_threshold=${spamThreshold}`);
+  if (normalized.spamThreshold !== base.spamThreshold) {
+    queryParts.push(`pg_threshold=${normalized.spamThreshold}`);
   }
-  if (largeFileStrategy !== base.largeFileStrategy) {
-    queryParts.push(`pg_strategy=${largeFileStrategy}`);
+  if (normalized.largeFileStrategy !== base.largeFileStrategy) {
+    queryParts.push(`pg_strategy=${normalized.largeFileStrategy}`);
   }
-  if (storageProvider !== base.storageProvider) {
-    queryParts.push(`pg_storage=${storageProvider}`);
+  if (normalized.storageProvider !== base.storageProvider) {
+    queryParts.push(`pg_storage=${normalized.storageProvider}`);
   }
 
   const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   return `${PLAYGROUND_SHARE_ORIGIN}${PLAYGROUND_CANONICAL_PATH}${queryString}#${PLAYGROUND_ANCHOR_ID}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Zero-PII Markdown Spec Exporter                               */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Generates a deterministic, zero-PII, RFC-2606 (`example.com`) Markdown
+ * specification for the active `/docs#playground` state:
+ * - Always normalizes inputs via `normalizePlaygroundState` before calling
+ *   downstream helpers (prototype-safe and fail-closed on malformed payloads).
+ * - Always ignores untrusted `_shareUrl` and reconstructs the bare canonical
+ *   reopen URL deterministically via `buildPlaygroundShareUrl(normalized)`.
+ * - Reuses `formatPlaygroundMailConfigTs(normalized)` verbatim (preserving its
+ *   `<= 27`-line invariant) inside a single fenced `ts` block (2 delimiters).
+ * - Reuses `buildRouteResolutionRows(validation)` for the live route-probe table.
+ * - Derives all published HustleMail tier prices strictly from `lib/pricing-tiers.ts`.
+ */
+export function formatPlaygroundConfigMarkdown(
+  state?: Partial<Record<keyof PlaygroundState, unknown>> | null,
+  _shareUrl?: string
+): string {
+  void _shareUrl;
+  const normalized = normalizePlaygroundState(state);
+  const preset = PRESET_MAP.get(normalized.presetId) ?? PLAYGROUND_PRESETS[0];
+  const rawConfig = buildPlaygroundMailConfigObject(normalized);
+  const validation = validatePlaygroundMailConfig(rawConfig);
+  const routeRows = buildRouteResolutionRows(validation);
+  const tsSnippet = formatPlaygroundMailConfigTs(normalized);
+  const catchAllTarget = resolveActiveCatchAllTarget(normalized);
+  const safeShareUrl = buildPlaygroundShareUrl(normalized);
+
+  const freeTier = getPricingTier("free");
+  const proTier = getPricingTier("pro");
+  const managedTier = getPricingTier("managed");
+  const selfHostedTier = getPricingTier("self-hosted");
+
+  const validationLine = validation.success
+    ? `Valid — passes \`@hustlemail/config\` \`MailConfigSchema\` (${validation.data.boxes.length} ${validation.data.boxes.length === 1 ? "box" : "boxes"}, domain \`${PLAYGROUND_DOMAIN}\`)`
+    : `Invalid — ${validation.issues[0]?.message ?? "Schema validation failed."}`;
+
+  const boxesSummary =
+    normalized.enabledBoxes.length > 0
+      ? normalized.enabledBoxes
+          .map((boxId) => `\`${boxId}@${PLAYGROUND_DOMAIN}\``)
+          .join(", ")
+      : "None (schema invalid until at least 1 box is enabled)";
+
+  const routesSummary =
+    normalized.enabledRoutes.length > 0
+      ? normalized.enabledRoutes
+          .map((routeId) => `\`${routeId}@\``)
+          .join(", ")
+      : "None (direct box delivery only)";
+
+  const catchAllSummary = normalized.catchAllEnabled
+    ? catchAllTarget
+      ? `Enabled (fallback to \`${catchAllTarget}@${PLAYGROUND_DOMAIN}\`)`
+      : "Enabled (requires at least 1 enabled box)"
+    : "Disabled";
+
+  const spamSummary =
+    normalized.spamProvider === "none"
+      ? `\`none\` (AI scoring disabled; threshold \`${normalized.spamThreshold}\` stays schema-valid)`
+      : `\`${normalized.spamProvider}\` (model \`${DEFAULT_SPAM_MODEL}\`, threshold \`${normalized.spamThreshold}\`)`;
+
+  const attachmentsSummary = `\`maxSize: "10mb"\`, \`largeFileStrategy: "${normalized.largeFileStrategy}"\`, \`storageProvider: "${normalized.storageProvider}"\``;
+
+  const routeTableLines = routeRows.map(
+    (row) =>
+      `| \`${row.address}\` | ${row.recipientsLabel} | \`${row.matchType}\` |`
+  );
+
+  return [
+    `# HustleMail \`mail.config.ts\` Spec (\`${PLAYGROUND_DOMAIN}\`)`,
+    "",
+    `> Generated locally in browser on RFC-2606 \`${PLAYGROUND_DOMAIN}\` (zero PII, zero secret tokens). Provide \`RESEND_API_KEY\` via environment variables—never commit secrets to git.`,
+    "",
+    "## Scenario Summary",
+    `- **Preset:** ${preset.label} (\`${preset.id}\`)`,
+    `- **Domain:** \`${PLAYGROUND_DOMAIN}\``,
+    `- **Schema Validation:** ${validationLine}`,
+    `- **Enabled Boxes (${normalized.enabledBoxes.length}):** ${boxesSummary}`,
+    `- **Explicit Routes (${normalized.enabledRoutes.length}):** ${routesSummary}`,
+    `- **Catch-All Fallback:** ${catchAllSummary}`,
+    `- **Spam Detection:** ${spamSummary}`,
+    `- **Attachments:** ${attachmentsSummary}`,
+    `- **Reopen in Playground:** ${safeShareUrl}`,
+    "",
+    "## Generated `mail.config.ts`",
+    "```ts",
+    tsSnippet,
+    "```",
+    "",
+    "## Live Route Resolution (`getRouteRecipients`)",
+    "| Inbound Address | Resolved Recipients | Match |",
+    "| --- | --- | --- |",
+    ...routeTableLines,
+    "",
+    "## Published HustleMail Pricing Tiers",
+    "| Tier | Published Price | Scope |",
+    "| --- | --- | --- |",
+    `| ${freeTier.name} | ${freeTier.price}${freeTier.period} | ${freeTier.description} — unlimited domains, mailboxes, routes & rules |`,
+    `| ${proTier.name} | ${proTier.price}${proTier.period} | ${proTier.description} — unlimited mailboxes, routes & rules |`,
+    `| ${managedTier.name} | ${managedTier.price}${managedTier.period} | ${managedTier.description} — migration & DNS assistance, 1TB bandwidth/mo |`,
+    `| ${selfHostedTier.name} | ${selfHostedTier.price} (${selfHostedTier.period}) | ${selfHostedTier.description} — full MIT repository |`,
+    "",
+    `> ${OUTBOUND_DELIVERY_NOTE_SHORT}`,
+    "",
+    "## Local Validation & Architecture Notes",
+    "- Validate locally before deploy with `bun run config:validate`.",
+    "- Shipped today: Resend Inbound webhooks (`POST /webhooks/resend`) + real-time Convex Web Mail. Phase 2 roadmap: standalone port-25 SMTP (`packages/smtp`), desktop IMAP proxy, and Managed dedicated IP warming.",
+  ].join("\n");
 }

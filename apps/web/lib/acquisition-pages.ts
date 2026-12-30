@@ -87,7 +87,7 @@ export const COMPARE_HUB_META = {
   title: "Compare HustleMail Architectures & Pricing Models",
   metaTitle: "Compare HustleMail",
   description:
-    "Compare flat-rate vs per-seat email, Fastmail, Forward Email, ImprovMX, Cloudflare Email Routing, Gmail aliases, mail.config.ts & MIT OSS.",
+    "Compare flat-rate vs per-seat email, Zoho Mail, Fastmail, Forward Email, ImprovMX, Cloudflare Email Routing, Gmail aliases & mail.config.ts.",
   eyebrow: "Architecture & Pricing Comparisons",
   summary:
     "Objective architectural breakdowns grounded in HustleMail's open-source codebase and published pricing: Free Forever ($0 BYO keys), Pro ($8/month for 1 managed domain with unlimited mailboxes), Managed ($80/domain/month), and MIT Self-Hosted OSS.",
@@ -1694,6 +1694,169 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-zoho-mail-for-teams",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Flat-Rate Config-as-Code vs Per-User Email Suite",
+    title: "HustleMail vs Zoho Mail for Teams",
+    metaTitle: "HustleMail vs Zoho Mail for Teams",
+    metaDescription:
+      "Compare HustleMail flat-rate team mailboxes ($0 BYO or $8/mo Pro) vs Zoho Mail per-user suite: Git mail.config.ts, CLI, API & webhooks.",
+    summary:
+      "Zoho Mail is a traditional per-user hosted email suite managed through a web admin console alongside a broader SaaS productivity bundle. HustleMail takes a developer-first, flat-rate config-as-code approach: unlimited custom-domain mailboxes declared in Git-tracked mail.config.ts, @hustlemail/cli, Next.js and Convex HTTP routes, Svix-verified inbound webhooks, and Resend (AWS SES-backed) outbound on Free Forever ($0 BYO), Pro ($8/month), Managed ($80/domain/month), or Free MIT Self-Hosted OSS.",
+    cardTag: "vs Zoho Mail",
+    ogSubtitle:
+      "Flat-rate unlimited team mailboxes, Git mail.config.ts, CLI & webhooks vs Zoho Mail per-user admin-console suite.",
+    ogBadges: [
+      "Flat Per-Domain Cost",
+      "Git mail.config.ts",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail flat-rate config-as-code team email vs Zoho Mail per-user admin console",
+    leftColumnTitle: "HustleMail Team Stack (Flat-Rate + Git)",
+    rightColumnTitle: "Zoho Mail (Per-User Admin-Console Suite)",
+    comparisonRows: [
+      {
+        dimension: "Pricing model as team & role boxes expand",
+        leftLabel:
+          "Flat domain-level tiers with unlimited personal, shared, and alias mailboxes: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month for 1 managed domain), Managed ($80/domain/month white-glove), or Free MIT Self-Hosted OSS.",
+        rightLabel:
+          "Traditional per-user seat licensing managed per account, where adding dedicated employee or functional mailboxes scales recurring seat billing inside a suite.",
+      },
+      {
+        dimension: "Configuration workflow & developer automation",
+        leftLabel:
+          "Git-versioned typed mail.config.ts validated by @hustlemail/config Zod schemas and bun run config:validate, paired with @hustlemail/cli (scoped Cloudflare API token DNS deploys and canonical SPF/DMARC defaults), 10 Next.js API routes + 3 Convex HTTP Actions, and Svix-verified inbound webhooks.",
+        rightLabel:
+          "Configured point-and-click inside a hosted web admin control panel designed for general business IT administration rather than pull-request-reviewed TypeScript config or an open-source Next.js + Convex codebase.",
+      },
+      {
+        dimension: "Inbox experience, shared boxes & protocol scope",
+        leftLabel:
+          "Focused real-time Convex Web Mail built for shared role boxes, keyboard triage, offline draft backup (excluding BCC), up to 50 Pro WCAG-AA labels, up to 25 Pro inbox automation rules per box, and verified Clerk consent RBAC. Desktop IMAP proxy is on the Phase 2 roadmap.",
+        rightLabel:
+          "Bundles webmail with broader office/collaboration apps inside a closed-source hosted suite, adding control-panel surface area when a team only wants clean, code-managed custom-domain email.",
+      },
+      {
+        dimension: "Deliverability safeguards & infrastructure portability",
+        leftLabel:
+          "Resend (AWS SES-backed) outbound with fail-closed MX/SPF/2048-bit RSA DKIM gates, RFC 1035 255-char split DKIM formatting, self-only test emails, domain-scoped bounce suppressions, 23-hour HMAC idempotent retries, and full MIT self-hosting portability.",
+        rightLabel:
+          "Operates strictly on vendor-hosted closed infrastructure with no BYO Resend/Convex/OpenRouter mode and no MIT source repository to self-host or audit.",
+      },
+    ],
+    capabilitiesHeading:
+      "Why developer and operations teams switch to HustleMail",
+    capabilities: [
+      {
+        title: "Zero seat inflation across every team and role box",
+        detail:
+          "Run founder@, support@, billing@, security@, ops@, and teammate mailboxes on one domain at $0/mo (Free BYO) or $8/month flat (Pro for 1 managed domain) without per-user license tracking.",
+      },
+      {
+        title: "Pull-request-reviewed mail.config.ts instead of admin sprawl",
+        detail:
+          "Declare boxes, fan-out routes, catch-all rules, OpenRouter spam thresholds, and attachment policies in TypeScript validated deterministically by @hustlemail/config before shipping.",
+      },
+      {
+        title: "Real-time shared mailboxes with Pro labels & inbox rules",
+        detail:
+          "Triage shared operational inboxes in Convex-backed Web Mail with keyboard shortcuts, up to 50 WCAG-AA labels and 25 automated inbox rules per writable box on Pro, and revocable Clerk RBAC.",
+      },
+      {
+        title: "Auditable MIT stack with fail-closed DNS & webhook security",
+        detail:
+          "Inspect Svix HMAC-SHA256 webhook verification (POST /webhooks/resend), HKDF-SHA256 + AES-256-GCM encrypted RSA-2048 DKIM keys, sandboxed attachment downloads, and full self-hosting freedom.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Flat-Rate Team & Role Mailboxes",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) replacing per-user admin-console setup with Git-tracked team boxes and explicit routing.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "support", displayName: "Support Desk", type: "shared" },
+    { name: "billing", displayName: "Billing Desk", type: "shared" },
+    { name: "ops", displayName: "Operations", type: "shared" },
+    { name: "security", displayName: "Security", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    support: ["support", "ops"],
+    billing: ["billing", "founder"],
+    security: ["security", "ops"],
+    "*": ["ops"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pricing reflects HustleMail's published tiers in lib/pricing-tiers.ts: Free Forever ($0/mo BYO keys, unlimited domains), Pro ($8/month for 1 managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), Managed ($80/domain/month white-glove), and Self-Hosted (Free MIT OSS). Architectural scope note: HustleMail ships real-time Web Mail, Resend Inbound webhooks (POST /webhooks/resend), and Clerk session / Convex JWT API routes (no user-mintable static REST API keys today), with desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming on the Phase 2 roadmap. Zoho Mail suits teams seeking a bundled office productivity suite with a traditional admin console.",
+    faqs: [
+      {
+        question:
+          "How does HustleMail differ from Zoho Mail for growing teams?",
+        answer:
+          "Zoho Mail is a traditional per-user hosted email suite configured in a web admin console. HustleMail prices per domain with unlimited mailboxes ($0/mo Free BYO, $8/month Pro for 1 managed domain, $80/domain/month Managed, or Free MIT Self-Hosted), versions all boxes and routes in Git-tracked mail.config.ts validated by Zod, and ships @hustlemail/cli plus an auditable MIT Next.js and Convex codebase.",
+      },
+      {
+        question:
+          "Can our team migrate a custom domain from Zoho Mail without dropping email?",
+        answer:
+          "Yes. Prototype your boxes and routing in the interactive mail.config.ts playground, walk through the DNS Readiness Pre-Flight Checklist, and follow our zero-downtime DNS migration playbook—lowering TTL to 300s first, publishing merged SPF and RFC 1035 255-char split RSA-2048 DKIM records, syncing Resend, and running a self-only test send before switching MX.",
+      },
+      {
+        question:
+          "Does HustleMail include desktop IMAP/SMTP or an office suite today?",
+        answer:
+          "No—HustleMail intentionally focuses on clean, developer-controlled custom-domain email rather than an office suite. Real-time Convex Web Mail with shared boxes, keyboard shortcuts, Pro custom labels, and Pro inbox rules is live today, while desktop IMAP proxy and standalone port-25 SMTP (packages/smtp) are Phase 2 roadmap items.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Build, validate, and export team mailbox and routing specs as Markdown or shareable links.",
+        href: "/docs#playground",
+      },
+      {
+        title: "DNS Readiness Pre-Flight Checklist",
+        description:
+          "Step through Pro, Free BYO, or Self-Hosted DNS checks and export a GitHub-flavored Markdown checklist.",
+        href: "/demo#dns-checklist",
+      },
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Zero-downtime MX cutover steps and provider-ready RFC 1035 255-char DKIM splits for Cloudflare, Route 53, Namecheap, and Vercel.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Trace shared team routing, catch-all fallback, OpenRouter spam thresholds, and Pro inbox rules interactively.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -3274,6 +3437,178 @@ export default defineMailConfig({
         description:
           "Verify Pro, Free BYO, or Self-Hosted DNS setup steps on example.com and share your readiness link.",
         href: "/demo#dns-checklist",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "dev-agencies-and-client-handovers",
+    defaultEstimatorPreset: "agency-multi-domain",
+    eyebrow: "Use Case · Dev Agencies & Launch Handovers",
+    title: "Dev Agencies & Client Domain Handovers",
+    metaTitle: "Dev Agencies & Client Handovers",
+    metaDescription:
+      "Ship Git-tracked mail.config.ts per client domain (hello@, support@, billing@, ops@, alerts@) for clean handovers ($0 BYO, $8/mo Pro, $80 Managed).",
+    summary:
+      "Software studios and web development agencies spin up custom domains for every client launch—and dread untangling per-seat email admin consoles at handover. HustleMail lets your studio commit a clean, Zod-validated mail.config.ts (hello@, support@, billing@, ops@, alerts@) straight inside each client repository so every domain launches reproducibly under the client's own account or MIT self-hosted stack.",
+    cardTag: "Dev Agencies",
+    ogSubtitle:
+      "Commit Git-tracked mail.config.ts per client domain (hello@, support@, billing@, ops@, alerts@) for clean launch handovers.",
+    ogBadges: [
+      "Per-Client Git Config",
+      "Clean Launch Handover",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Free Forever", href: FREE_SIGNUP_HREF },
+    secondaryCta: {
+      label: "Estimate Client Tiers",
+      href: "/pricing#estimator",
+    },
+    comparisonHeading:
+      "Repo-native client email builds & handovers vs manual per-seat admin consoles",
+    leftColumnTitle: "HustleMail Repo-Native Client Handover",
+    rightColumnTitle: "Manual Per-Seat Admin Console Setup",
+    comparisonRows: [
+      {
+        dimension: "Per-client mailbox & route blueprint",
+        leftLabel:
+          "Commit one typed mail.config.ts per client repository defining hello@, support@, billing@, ops@, and alerts@ with explicit fan-out routes, validated in CI via bun run config:validate before launch.",
+        rightLabel:
+          "Click through separate admin consoles for each client with undocumented forwarding chains, fragile catch-all hacks, and no version history in the project repo.",
+      },
+      {
+        dimension: "Clean ownership & launch handover boundary",
+        leftLabel:
+          "Provision the client's domain directly under their own Clerk owner account (Pro $8/month for 1 managed domain or Free Forever $0 BYO keys) or deploy the MIT repo to their own Vercel + Convex stack, inviting agency engineers via revocable member/readonly consent access during launch.",
+        rightLabel:
+          "Agencies either hold client mailboxes inside a shared agency billing console forever or perform error-prone post-launch account migrations.",
+      },
+      {
+        dimension: "Repeatable DNS & pre-flight verification",
+        leftLabel:
+          "Run @hustlemail/cli (`hustlemail dns`, `hustlemail test <domain>`, scoped Cloudflare API token deploys), export Markdown pre-flight checklists from /demo#dns-checklist, and confirm live Resend sync + self-only test emails before sign-off.",
+        rightLabel:
+          "Handover checklists drift across ad-hoc docs, leaving broken 255-char DKIM splits, missing SPF merges, or unverified From addresses discovered after go-live.",
+      },
+      {
+        dimension: "Predictable client cost after handover",
+        leftLabel:
+          "Each client chooses Free Forever ($0/mo BYO keys, unlimited domains), Pro ($8/month flat for 1 managed domain with unlimited mailboxes), Managed ($80/domain/month white-glove), or Free MIT Self-Hosted OSS—zero per-seat surprises as their team grows.",
+        rightLabel:
+          "Clients inherit recurring per-seat invoices that climb every time they add a role desk, contractor, or automated alert inbox.",
+      },
+    ],
+    capabilitiesHeading:
+      "Built for repeatable studio builds and zero-drama client handovers",
+    capabilities: [
+      {
+        title: "One reusable mail.config.ts template in every client repo",
+        detail:
+          "Standardize hello@, support@, billing@, ops@, and alerts@ across client projects using @hustlemail/config Zod validation and deterministic SHA-256 checks (`bun run config:validate`).",
+      },
+      {
+        title: "Shareable Markdown config specs & DNS pre-flight checklists",
+        detail:
+          "Export zero-PII Markdown specs from /docs#playground and GFM pre-flight checklists from /demo#dns-checklist straight into client launch tickets and handover PRs.",
+      },
+      {
+        title: "Client-owned Clerk accounts with revocable studio RBAC",
+        detail:
+          "Have the client own their domain under their own Clerk account (or self-hosted MIT stack) while agency developers collaborate through verified consent-based member or readonly mailbox access that revokes cleanly at launch.",
+      },
+      {
+        title: "Clear tier path from $0 BYO launch to $8/mo Pro or $80 Managed",
+        detail:
+          "Hand off single-domain launches on Pro ($8/month flat, unlimited mailboxes) or Free BYO ($0/mo), or keep ongoing multi-domain portfolios on Managed ($80/domain/month)—see our Agency Multi-Domain Email Ops playbook for retained multi-domain management.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Client Launch & Handover Template",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) giving each client repository reproducible hello@, support@, billing@, ops@, and alerts@ boxes.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "hello", displayName: "General Inquiries", type: "shared" },
+    { name: "support", displayName: "Customer Support", type: "shared" },
+    { name: "billing", displayName: "Billing & Invoices", type: "shared" },
+    { name: "ops", displayName: "Operations", type: "shared" },
+    { name: "alerts", displayName: "System Alerts", type: "shared" },
+  ],
+  routes: {
+    hello: ["hello", "ops"],
+    support: ["support", "ops"],
+    billing: ["billing", "ops"],
+    alerts: ["alerts", "ops"],
+    "*": ["hello"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pricing reflects lib/pricing-tiers.ts: Free Forever ($0/mo BYO keys, unlimited domains), Pro ($8/month for 1 managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), Managed ($80/domain/month white-glove), and Self-Hosted (Free MIT OSS). Handover architecture note: HustleMail binds domain ownership (domain.ownerId) to the creating Clerk user and does not currently provide a 1-click in-app ownership-transfer button—for clean client handovers, commit mail.config.ts in the client's repository and provision the domain under the client's own Clerk account (using revocable agency member/readonly consent invitations during launch) or deploy the MIT codebase onto the client's own Vercel + Convex infrastructure. Standalone port-25 SMTP (packages/smtp), desktop IMAP proxy, and Managed dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "How should a dev agency hand over domain ownership cleanly at client launch?",
+        answer:
+          "Commit the validated mail.config.ts inside the client's Git repository and provision the live domain under the client's own Clerk account (Free Forever $0 BYO or Pro $8/month) or their self-hosted MIT Vercel + Convex deployment. Because domain.ownerId stays bound to the creating Clerk user (with no 1-click ownership-transfer button today), agencies can join via revocable member/readonly consent invitations during launch and step away cleanly at sign-off.",
+      },
+      {
+        question:
+          "How does this workflow differ from retained Agency Multi-Domain Email Ops?",
+        answer:
+          "This handover playbook covers project-based dev studios committing per-client mail.config.ts repos and handing off independent ownership at launch. Agencies that operate and retain multiple client domains long-term with migration assistance, DNS help, mail.config.ts review, 1TB bandwidth/mo, and priority Slack support use our Managed ($80/domain/month) workflow on /use-cases/agency-multi-domain-email-ops.",
+      },
+      {
+        question:
+          "Can clients run hello@, support@, billing@, ops@, and alerts@ without paying per mailbox?",
+        answer:
+          "Yes. Every HustleMail tier includes unlimited mailboxes, routes, and rules—clients pay $0/mo on Free Forever with their own Resend, OpenRouter, Convex, and Uploadthing keys, $8/month flat on Pro for 1 managed domain, or $80/domain/month on Managed, or self-host the MIT repository.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Assemble client boxes and routes, validate live against MailConfigSchema, and copy a Markdown spec for handover PRs.",
+        href: "/docs#playground",
+      },
+      {
+        title: "DNS Readiness Pre-Flight Checklist",
+        description:
+          "Walk clients through Pro, Free BYO, or Self-Hosted DNS steps and copy a GFM Markdown checklist.",
+        href: "/demo#dns-checklist",
+      },
+      {
+        title: "CLI & mail.config.ts Reference Playbook",
+        description:
+          "Automate client DNS checks and zero-exec parseMailConfig() validation with @hustlemail/cli.",
+        href: "/docs/cli#cli-command-builder",
+      },
+      {
+        title: "Self-Hosting Guide & Readiness Planner",
+        description:
+          "Compare handing clients a Managed Pro ($8/mo) domain vs deploying the MIT stack into their own Vercel + Convex accounts.",
+        href: "/docs/self-hosting#self-hosting-readiness-planner",
+      },
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Zero-downtime MX cutovers and RFC 1035 255-char split DKIM records for Cloudflare, Route 53, Namecheap, and Vercel DNS.",
+        href: "/docs/dns#formatter",
       },
     ],
   },
