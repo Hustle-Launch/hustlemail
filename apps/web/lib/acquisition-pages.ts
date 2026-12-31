@@ -25,7 +25,13 @@ import {
   GITHUB_REPO_URL,
   MANAGED_CONTACT_HREF,
   PRO_SIGNUP_HREF,
+  getPricingTier,
 } from "@/lib/pricing-tiers";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
+const SELF_HOSTED_TIER = getPricingTier("self-hosted");
 
 export { COMPARE_SLUGS, USE_CASE_SLUGS };
 export type { CompareSlug, UseCaseSlug };
@@ -2364,6 +2370,170 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-mailgun-routes",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Git Config-as-Code vs Inbound Route API",
+    title: "HustleMail vs Mailgun Routes for Custom Domains",
+    metaTitle: "HustleMail vs Mailgun Routes",
+    metaDescription: `Compare HustleMail flat-rate domain mailboxes (${FREE_TIER.price} BYO, ${PRO_TIER.price}/mo ${PRO_TIER.name}, ${MANAGED_TIER.price} ${MANAGED_TIER.name}) vs Mailgun Routes: Git mail.config.ts, Web Mail & CLI.`,
+    summary: `Mailgun Routes evaluates inbound route expressions to forward messages or POST parsed MIME payloads to developer webhooks, without providing a first-class hosted team mailbox UI or a Git-versioned domain repository. HustleMail delivers flat-rate unlimited custom-domain mailboxes declared in typed mail.config.ts, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, fail-closed Svix HMAC-SHA256 inbound webhooks, and Resend (AWS SES-backed) outbound on ${FREE_TIER.name} (${FREE_TIER.price} BYO unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+    cardTag: "vs Mailgun Routes",
+    ogSubtitle:
+      "Flat-rate domain mailboxes, Git mail.config.ts, Web Mail, CLI & Svix webhooks vs Mailgun Routes.",
+    ogBadges: [
+      "Git mail.config.ts",
+      "Unlimited Mailboxes",
+      `${FREE_TIER.price} BYO · ${PRO_TIER.price}/mo ${PRO_TIER.name}`,
+    ],
+    primaryCta: {
+      label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
+      href: PRO_SIGNUP_HREF,
+    },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail Git-versioned team mailboxes vs Mailgun Routes inbound webhook engine",
+    leftColumnTitle: "HustleMail (Mailboxes + Config-as-Code)",
+    rightColumnTitle: "Mailgun Routes (Inbound Routing API)",
+    comparisonRows: [
+      {
+        dimension: "Hosted team mailbox UI & shared role desks",
+        leftLabel: `Ships real-time Convex Web Mail for unlimited personal, shared, and alias mailboxes (support@, billing@, ops@, security@) with keyboard triage, BCC-free offline draft recovery, up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, and revocable Clerk RBAC. Desktop IMAP proxy is on the Phase 2 roadmap.`,
+        rightLabel:
+          "Focuses on inbound route expressions that forward messages or store/POST payloads to developer HTTP endpoints rather than offering a built-in collaborative multi-mailbox web client for operators.",
+      },
+      {
+        dimension: "Configuration workflow & version control",
+        leftLabel:
+          "Declares domains, boxes, fan-out routes, OpenRouter spam thresholds, attachment policies, and Resend outbound in typed Git-versioned mail.config.ts validated deterministically by @hustlemail/config Zod schemas and bun run config:validate, paired with @hustlemail/cli.",
+        rightLabel:
+          "Manages inbound route priority expressions via a proprietary hosted API or web control panel rather than a repo-native TypeScript mailbox schema with an MIT self-hostable Next.js + Convex stack.",
+      },
+      {
+        dimension: "Webhooks, API auth & extensibility boundaries",
+        leftLabel:
+          "Ships fail-closed Svix HMAC-SHA256 inbound webhooks into Convex (POST /webhooks/resend, ±300s replay tolerance, 512 KiB streaming cap) plus 10 Next.js API routes authenticated via Clerk sessions or Convex JWTs and 3 Convex HTTP actions. No user-mintable static REST API keys or built-in arbitrary HTTP route forwarding webhooks ship today—teams extend the MIT convex/ handlers directly.",
+        rightLabel:
+          "Ships arbitrary user-configured inbound HTTP webhook forwarding rules, MIME parsing, SMTP relay credentials, and static API keys out of the box for headless programmatic mail pipelines.",
+      },
+      {
+        dimension: "Pricing structure & outbound deliverability model",
+        leftLabel: `Flat-rate domain pricing with unlimited mailboxes across every tier: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain on Resend's shared IP pool), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS—with fail-closed MX/SPF/255-char split DKIM checks, bounce suppressions, and 23-hour HMAC retries.`,
+        rightLabel:
+          "Commercial email API platform oriented around usage-based sending and inbound routing tiers without a BYO Resend/Convex/OpenRouter mode or MIT open-source team mailbox deployment.",
+      },
+    ],
+    capabilitiesHeading:
+      "Why developer teams pair config-as-code routing with HustleMail mailboxes",
+    capabilities: [
+      {
+        title: "Full team inbox workspace—not just raw forwarding rules",
+        detail:
+          "Give founders, engineering, support, and billing operators dedicated shared mailboxes with real-time Convex subscriptions, verified custom-domain replies, and draft recovery instead of building a custom webmail UI on top of inbound webhooks.",
+      },
+      {
+        title: "Pull-request-reviewed routing in typed mail.config.ts",
+        detail:
+          "Model exact mailbox fan-out, catch-all fallbacks, OpenRouter spam thresholds, and attachment storage in mail.config.ts validated by @hustlemail/config and bun run config:validate before touching production DNS.",
+      },
+      {
+        title: "Fail-closed Svix HMAC-SHA256 webhooks & MIT Convex code",
+        detail:
+          "Inbound Resend payloads pass constant-time Svix HMAC-SHA256 verification (503 unset secret, 413 >512 KiB, 401 bad signature/timestamp), and engineering teams can inspect or extend the MIT convex/ handlers without vendor lock-in.",
+      },
+      {
+        title: "Predictable domain-level tiers from BYO to Managed",
+        detail: `Start at ${FREE_TIER.price}/mo on ${FREE_TIER.name} (BYO Resend, Convex, OpenRouter, and Uploadthing keys across unlimited domains), upgrade ${PRO_TIER.includedManagedDomains} flagship domain to ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), self-host the MIT stack, or choose ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}).`,
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Repo-Native Routing & Team Desks",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) combining explicit fan-out routes, shared role mailboxes, alias forwarding, and Resend outbound.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "support", displayName: "Support Desk", type: "shared" },
+    { name: "billing", displayName: "Billing Desk", type: "shared" },
+    { name: "ops", displayName: "Platform Ops", type: "shared" },
+    { name: "webhooks", displayName: "Inbound Triage", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    support: ["support", "ops"],
+    billing: ["billing", "founder"],
+    webhooks: ["webhooks", "ops"],
+    "*": ["ops"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.72,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote: `Pricing reflects HustleMail's published tiers in lib/pricing-tiers.ts: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), and ${SELF_HOSTED_TIER.name} (${SELF_HOSTED_TIER.price} MIT OSS). Architectural scope disclosure: Mailgun Routes ships arbitrary user-configured inbound HTTP webhook forwarding rules, MIME parsing, SMTP relay credentials, and static API keys out of the box. HustleMail ships real-time Convex Web Mail, Resend Inbound webhooks (POST /webhooks/resend verified via Svix HMAC-SHA256), @hustlemail/cli, and 10 Next.js API routes + 3 Convex HTTP actions authenticated via Clerk sessions or Convex JWTs (no user-mintable static REST API keys and no built-in user-configured outbound webhook push fan-out today—teams can extend the MIT convex/ handlers directly). Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items.`,
+    faqs: [
+      {
+        question:
+          "How does HustleMail differ from Mailgun Routes for custom-domain email?",
+        answer: `Mailgun Routes is an inbound routing and webhook API engine that forwards or POSTs parsed inbound messages to your own endpoints without shipping a hosted team mailbox UI or a Git-versioned domain config repo. HustleMail combines Git-tracked mail.config.ts, real-time Convex Web Mail with unlimited shared mailboxes, @hustlemail/cli, Svix-verified inbound webhooks, and Resend outbound on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+      },
+      {
+        question:
+          "When should an engineering team pick Mailgun Routes instead of HustleMail?",
+        answer:
+          "Choose Mailgun Routes if you strictly want headless, user-configured arbitrary HTTP webhook forwarding rules, raw MIME parsing, static API keys, and SMTP relay credentials with zero hosted team inbox UI. Choose HustleMail when you want real-time collaborative Web Mail for custom-domain role desks backed by Git-reviewed mail.config.ts—and remember you can extend HustleMail's MIT convex/ handlers directly for custom webhook workflows, while standalone port-25 SMTP (packages/smtp) and desktop IMAP proxy are Phase 2 roadmap items.",
+      },
+      {
+        question:
+          "Can developers test routing traces, API schemas, and domain costs before switching?",
+        answer:
+          "Yes. Model domain and mailbox totals in /pricing#estimator, validate mail.config.ts schemas in /docs#playground, inspect all 10 Next.js API routes and 3 Convex HTTP actions in /docs/api#api-webhook-reference-builder, and simulate shared-box fan-out and Pro inbox rules in /docs/spam-and-routing#simulator—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description: `Model ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), and ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) across domains and mailboxes.`,
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure boxes, routes, spam thresholds, and attachment policies with live @hustlemail/config validation and Markdown specs.",
+        href: "/docs#playground",
+      },
+      {
+        title: "API & Webhook Reference & cURL Builder",
+        description:
+          "Inspect all 10 Next.js API routes and 3 Convex HTTP actions with verified cURL, JSON, and Markdown specifications.",
+        href: "/docs/api#api-webhook-reference-builder",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Trace shared-box fan-out, OpenRouter spam thresholds, attachment policies, and Pro inbox rules with Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "Developer Email Infrastructure as Code",
+        description:
+          "See how engineering teams manage boxes, routes, spam AI, and Resend outbound inside a Git-tracked repository.",
+        href: "/use-cases/developer-email-infrastructure-as-code",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -4629,6 +4799,171 @@ export default defineMailConfig({
         description:
           "Model Free Forever ($0 BYO), Pro ($8/month), and Managed ($80/domain/month) across operational mailboxes and domains.",
         href: "/pricing#estimator",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "customer-onboarding-and-lifecycle-email-ops",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Use Case · Customer Success & Lifecycle Ops",
+    title: "Customer Onboarding & Lifecycle Email Ops",
+    metaTitle: "Customer Onboarding & Lifecycle Email",
+    metaDescription: `Run welcome@, onboarding@, success@ & renewals@ in Git mail.config.ts with shared Web Mail, Pro rules & Svix webhooks (${FREE_TIER.price} BYO or ${PRO_TIER.price}/mo ${PRO_TIER.name}).`,
+    summary: `SaaS, product, and agency customer-success teams lose high-intent replies when onboarding check-ins, kickoff scheduling, and renewal reminders go out from unmonitored noreply@ addresses or siloed personal rep inboxes. HustleMail powers dedicated writable custom-domain lifecycle mailboxes—welcome@, onboarding@, success@, renewals@, and handoff@—in Git-versioned mail.config.ts with real-time Convex Web Mail shared triage, ${PRO_TIER.name} custom labels & inbox rules, and fail-closed Svix HMAC-SHA256 inbound webhooks without per-seat mailbox taxes (${FREE_TIER.price} BYO, ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}, ${MANAGED_TIER.price}${MANAGED_TIER.period} ${MANAGED_TIER.name}, or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS).`,
+    cardTag: "Customer Success",
+    ogSubtitle:
+      "Operate welcome@, onboarding@, success@ & renewals@ via Git mail.config.ts, Web Mail & Pro rules.",
+    ogBadges: [
+      "Git mail.config.ts",
+      "Lifecycle Role Boxes",
+      `${FREE_TIER.price} BYO · ${PRO_TIER.price}/mo ${PRO_TIER.name}`,
+    ],
+    primaryCta: {
+      label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
+      href: PRO_SIGNUP_HREF,
+    },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail shared lifecycle reply desks vs unmonitored noreply@ & per-seat silos",
+    leftColumnTitle: "HustleMail Lifecycle Role Mailboxes",
+    rightColumnTitle: "noreply@ Senders & Per-Seat Rep Silos",
+    comparisonRows: [
+      {
+        dimension: "Dedicated lifecycle & renewal reply mailboxes",
+        leftLabel:
+          "Declare welcome@, onboarding@, success@, renewals@, and handoff@ as writable shared mailboxes in Git-tracked mail.config.ts validated by @hustlemail/config and bun run config:validate—keeping every routing handoff pull-request reviewed.",
+        rightLabel:
+          "Customer replies bounce off noreply@ or land in individual employee accounts that break continuity whenever an onboarding specialist or account manager changes territories.",
+      },
+      {
+        dimension: "Collaborative Web Mail triage, drafts & Pro rules",
+        leftLabel: `Real-time Convex Web Mail lets customer-success teammates work shared queues together with keyboard triage, debounced draft auto-save with BCC-free offline recovery for long onboarding guides, up to 50 ${PRO_TIER.name} WCAG-AA labels (stage/account tags), up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, and Clerk RBAC (owner > member > readonly).`,
+        rightLabel:
+          "Shared passwords or forwarded distribution lists lose thread state, drop long draft replies on tab disconnect, and lack consistent per-box labeling across teammates.",
+      },
+      {
+        dimension: "Verified custom-domain replies & bounce safeguards",
+        leftLabel:
+          "Replies send directly from welcome@, onboarding@, success@, or renewals@ via Resend custom-domain verification with fail-closed MX/SPF/DKIM gates, transparent fallback sender indicators until verified, domain-scoped bounce suppression lists, and 23-hour HMAC idempotent retries.",
+        rightLabel:
+          "Unaligned reply-from aliases and unmonitored bounce lists degrade domain trust during critical kickoff and contract renewal threads.",
+      },
+      {
+        dimension: "Flat-rate economics & honest scope boundaries",
+        leftLabel: `Unlimited lifecycle mailboxes on ${PRO_TIER.includedManagedDomains} managed domain for ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}, unlimited domains at ${FREE_TIER.price}/mo on ${FREE_TIER.name} (BYO keys), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS—plus fail-closed Svix HMAC-SHA256 inbound webhooks into MIT-extensible convex/ code.`,
+        rightLabel:
+          "Per-seat mailbox taxes charge every role address and teammate seat separately, pushing teams to collapse welcome, onboarding, and renewal conversations into one cluttered alias.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified workflows for customer onboarding & lifecycle email ops",
+    capabilities: [
+      {
+        title: "Clean handoffs from welcome@ to onboarding@ and renewals@",
+        detail:
+          "Map explicit fan-out routes in mail.config.ts so new-customer replies to welcome@ reach onboarding@, implementation threads flow to success@, and renewal notices never stall behind a single rep.",
+      },
+      {
+        title: "Shared Convex Web Mail with stage labels & draft recovery",
+        detail: `Organize customer milestones with up to 50 ${PRO_TIER.name} WCAG-AA labels and up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, while BCC-free offline draft backup protects detailed onboarding checklists.`,
+      },
+      {
+        title: "Fail-closed Resend replies & bounce suppression hygiene",
+        detail:
+          "Send verified custom-domain replies once MX, SPF, 255-char split DKIM, and Resend checks pass—with domain-scoped suppression checks guarding both fresh sends and 23-hour HMAC manual retries.",
+      },
+      {
+        title: "Svix HMAC-SHA256 inbound webhooks & MIT Convex extensibility",
+        detail:
+          "Inbound Resend email payloads pass fail-closed Svix HMAC-SHA256 verification (POST /webhooks/resend, ±300s replay tolerance, 512 KiB streaming cap), and engineering teams can extend the MIT convex/ handlers for custom internal syncs.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Customer Onboarding & Lifecycle Ops",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) declaring writable shared lifecycle mailboxes (welcome@, onboarding@, success@, renewals@, handoff@) with explicit fan-out routing.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "welcome", displayName: "Welcome Desk", type: "shared" },
+    { name: "onboarding", displayName: "Customer Onboarding", type: "shared" },
+    { name: "success", displayName: "Customer Success", type: "shared" },
+    { name: "renewals", displayName: "Account Renewals", type: "shared" },
+    { name: "handoff", displayName: "Implementation Handoff", type: "shared" },
+  ],
+  routes: {
+    welcome: ["welcome", "onboarding"],
+    onboarding: ["onboarding", "success"],
+    success: ["success"],
+    renewals: ["renewals", "success"],
+    handoff: ["handoff", "onboarding"],
+    "*": ["success"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.72,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote: `Pricing reflects lib/pricing-tiers.ts: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), and ${SELF_HOSTED_TIER.name} (${SELF_HOSTED_TIER.price} MIT OSS). Product & compliance disclosure: HustleMail is not a marketing drip scheduler, bulk campaign broadcaster, open/click tracker, or CRM—it provides the human-monitored custom-domain mailboxes, Git-reviewed routing, real-time shared Web Mail, and verified replies for your lifecycle team. HustleMail makes no formal uptime SLA guarantee and does not claim third-party regulatory attestations. Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend, POST /api/webhooks/clerk) are inbound provider webhooks into Convex, and the 10 Next.js API routes authenticate via Clerk sessions or Convex JWTs (no user-mintable static REST API keys or built-in user-configured outbound webhook push fan-out today—teams can extend the MIT convex/ codebase directly). Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items.`,
+    faqs: [
+      {
+        question:
+          "Why run dedicated welcome@, onboarding@, success@, and renewals@ mailboxes instead of noreply@?",
+        answer: `Customer replies to welcome notes, onboarding checklists, and renewal reminders carry high retention intent. Declaring welcome@, onboarding@, success@, renewals@, and handoff@ as writable shared mailboxes in Git-tracked mail.config.ts lets your entire customer-success team triage and reply from your verified custom domain in real-time Convex Web Mail at flat-rate ${FREE_TIER.price} BYO or ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}—without per-seat mailbox fees.`,
+      },
+      {
+        question:
+          "Is HustleMail a marketing drip tool or CRM, or does it pair with our product stack?",
+        answer:
+          "HustleMail is not a marketing drip scheduler, bulk campaign broadcaster, open/click tracker, or CRM. It provides the human-monitored shared custom-domain mailboxes, Pro custom labels and zero-ReDoS inbox rules, BCC-free offline draft recovery, and verified Resend replies that handle real customer conversations alongside your product's automated lifecycle emails—and teams can extend the MIT convex/ codebase directly for custom internal integrations.",
+      },
+      {
+        question:
+          "How can customer-success and engineering teams validate routing and deliverability before launch?",
+        answer:
+          "Model domain and mailbox costs in /pricing#estimator, test welcome@/onboarding@/success@/renewals@ schemas in /docs#playground, simulate fan-out routes and Pro rules in /docs/spam-and-routing#simulator, and trace Resend custom-domain sync, bounce suppressions, and 23-hour HMAC retries in /docs/deliverability#outbound-deliverability-simulator—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description: `Model ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), and ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) across lifecycle mailboxes and domains.`,
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure welcome@, onboarding@, success@, and renewals@ boxes with live Zod validation and Markdown specs.",
+        href: "/docs#playground",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Trace shared-box fan-out, OpenRouter spam thresholds, attachment policies, and Pro inbox rules with Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "Outbound Deliverability & Retry Simulator",
+        description:
+          "Simulate Resend custom-domain sync, fallback-to-custom sender promotion, bounce suppressions, and 23-hour HMAC retries.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "Unlimited Mailboxes vs Shared Aliases",
+        description:
+          "Compare writable shared team mailboxes with verified replies against receive-only forwarding aliases.",
+        href: "/compare/unlimited-mailboxes-vs-shared-aliases",
       },
     ],
   },

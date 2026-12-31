@@ -1,6 +1,6 @@
 /**
  * Pure Server Component discovery hub surfacing all 10 pure-client, zero-PII
- * interactive Markdown-export tools across `/docs` and `/compare`.
+ * interactive Markdown-export tools across `/docs`, `/compare`, and `/use-cases`.
  *
  * Security, Static & Accessibility invariants:
  * - Zero `"use client"`, zero network requests, zero storage, zero inputs.
@@ -21,7 +21,7 @@ import {
 export interface InteractiveToolsHubProps {
   readonly headingId: string;
   readonly id?: string;
-  readonly currentPath?: "/docs" | "/compare";
+  readonly currentPath?: "/docs" | "/compare" | "/use-cases";
 }
 
 export function InteractiveToolsHub({
