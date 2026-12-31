@@ -32,6 +32,17 @@ export const DELIVERABILITY_FALLBACK_FROM =
   "HustleMail <noreply@mail.hustlelaunch.com>" as const;
 
 /* -------------------------------------------------------------------------- */
+/*  Canonical Mirrored Pricing Constants (1:1 Tested Against pricing-tiers)   */
+/* -------------------------------------------------------------------------- */
+
+export const DELIVERABILITY_FREE_MONTHLY_USD = 0 as const;
+export const DELIVERABILITY_PRO_MONTHLY_USD = 8 as const;
+export const DELIVERABILITY_PRO_INCLUDED_DOMAINS = 1 as const;
+export const DELIVERABILITY_MANAGED_PER_DOMAIN_MONTHLY_USD = 80 as const;
+export const DELIVERABILITY_OUTBOUND_DELIVERY_NOTE_SHORT =
+  "Pro tier outbound is routed through Resend's shared IP infrastructure. Need additional managed domains or dedicated IP warming (roadmap)? Email support@hustlelaunch.com." as const;
+
+/* -------------------------------------------------------------------------- */
 /*  Mirrored Verified Runtime Constants (1:1 cross-tested against convex/lib) */
 /* -------------------------------------------------------------------------- */
 
@@ -1092,6 +1103,47 @@ export const DEFAULT_DELIVERABILITY_SELECTION: DeliverabilitySelection =
     deliveryMode: "queued" as const,
   });
 
+function hasOwnDeliverabilityProp(
+  obj: Record<string, unknown>,
+  key: string
+): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/**
+ * Prototype-safe, fail-closed selection normalizer shared across all
+ * deliverability simulator builders (`evaluateDeliverabilityTrace`,
+ * `formatDeliverabilityTraceOutput`, `buildDeliverabilityShareUrl`, and
+ * `formatDeliverabilityMarkdown`).
+ * Safely handles `Object.create(null)` while rejecting inherited prototype
+ * properties, prototype keys, `null`, `undefined`, primitives, and arrays.
+ */
+export function normalizeDeliverabilitySelection(
+  rawInput?: Partial<Record<keyof DeliverabilitySelection, unknown>> | null
+): DeliverabilitySelection {
+  const safe: Record<string, unknown> =
+    rawInput !== null &&
+    typeof rawInput === "object" &&
+    !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+
+  return Object.freeze({
+    scenarioId: hasOwnDeliverabilityProp(safe, "scenarioId")
+      ? normalizeDeliverabilityScenarioId(safe.scenarioId)
+      : DEFAULT_DELIVERABILITY_SELECTION.scenarioId,
+    domainState: hasOwnDeliverabilityProp(safe, "domainState")
+      ? normalizeDeliverabilityDomainState(safe.domainState)
+      : DEFAULT_DELIVERABILITY_SELECTION.domainState,
+    planId: hasOwnDeliverabilityProp(safe, "planId")
+      ? normalizeDeliverabilityPlanId(safe.planId)
+      : DEFAULT_DELIVERABILITY_SELECTION.planId,
+    deliveryMode: hasOwnDeliverabilityProp(safe, "deliveryMode")
+      ? normalizeDeliverabilityModeId(safe.deliveryMode)
+      : DEFAULT_DELIVERABILITY_SELECTION.deliveryMode,
+  });
+}
+
 export interface DeliverabilityTraceStep {
   readonly id: "sender" | "hmac" | "delivery" | "checklist";
   readonly stepTitle: string;
@@ -1134,14 +1186,9 @@ export interface DeliverabilityTraceResult {
 export const DELIVERABILITY_TRACE_LINE_COUNT = 16 as const;
 
 export function evaluateDeliverabilityTrace(
-  rawInput?: Partial<Record<keyof DeliverabilitySelection, unknown>>
+  rawInput?: Partial<Record<keyof DeliverabilitySelection, unknown>> | null
 ): DeliverabilityTraceResult {
-  const selection: DeliverabilitySelection = {
-    scenarioId: normalizeDeliverabilityScenarioId(rawInput?.scenarioId),
-    domainState: normalizeDeliverabilityDomainState(rawInput?.domainState),
-    planId: normalizeDeliverabilityPlanId(rawInput?.planId),
-    deliveryMode: normalizeDeliverabilityModeId(rawInput?.deliveryMode),
-  };
+  const selection = normalizeDeliverabilitySelection(rawInput);
 
   const scenario = SCENARIO_MAP.get(selection.scenarioId)!;
   const domainOption = DOMAIN_STATE_MAP.get(selection.domainState)!;
@@ -1700,7 +1747,7 @@ export function evaluateDeliverabilityTrace(
  * across all 80 simulator states (guarantees `0.0px` vertical CLS inside `h-[24rem]`).
  */
 export function formatDeliverabilityTraceOutput(
-  rawInput?: Partial<Record<keyof DeliverabilitySelection, unknown>>
+  rawInput?: Partial<Record<keyof DeliverabilitySelection, unknown>> | null
 ): string {
   const trace = evaluateDeliverabilityTrace(rawInput);
   const { scenario, domainOption, planOption, modeOption } = trace;
@@ -1818,9 +1865,14 @@ export function parseDeliverabilitySearchParams(
 
   const params = new URLSearchParams(query);
 
-  // Up-front HPP protection: any duplicated allowlisted key fails closed to defaults
+  // Up-front HPP & decoded control-char protection: any duplicated or
+  // control-char-smuggled allowlisted key fails closed to defaults
   for (const key of DELIVERABILITY_ALLOWLISTED_QUERY_KEYS) {
-    if (params.getAll(key).length > 1) {
+    const values = params.getAll(key);
+    if (
+      values.length > 1 ||
+      values.some((v) => DELIVERABILITY_CONTROL_CHAR_RE.test(v))
+    ) {
       return freezeParsedDeliverabilityParams(
         DEFAULT_DELIVERABILITY_SELECTION,
         false
@@ -1878,12 +1930,8 @@ export function parseDeliverabilitySearchParams(
 export function buildDeliverabilityShareUrl(
   rawInput?: Partial<Record<keyof DeliverabilitySelection, unknown>> | null
 ): string {
-  const safe =
-    rawInput !== null && typeof rawInput === "object" ? rawInput : {};
-  const scenarioId = normalizeDeliverabilityScenarioId(safe.scenarioId);
-  const domainState = normalizeDeliverabilityDomainState(safe.domainState);
-  const planId = normalizeDeliverabilityPlanId(safe.planId);
-  const deliveryMode = normalizeDeliverabilityModeId(safe.deliveryMode);
+  const { scenarioId, domainState, planId, deliveryMode } =
+    normalizeDeliverabilitySelection(rawInput);
 
   const queryParts: string[] = [];
   if (scenarioId !== DEFAULT_DELIVERABILITY_SELECTION.scenarioId) {
@@ -1901,4 +1949,94 @@ export function buildDeliverabilityShareUrl(
 
   const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   return `${DELIVERABILITY_SHARE_ORIGIN}${DELIVERABILITY_CANONICAL_PATH}${queryString}#${DELIVERABILITY_SIMULATOR_ANCHOR_ID}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Zero-PII Markdown Deliverability Trace Exporter               */
+/* -------------------------------------------------------------------------- */
+
+function escapeDeliverabilityMarkdownTableCell(value: string): string {
+  return value.replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
+}
+
+/**
+ * Generates a deterministic, zero-PII, RFC-2606 Markdown trace & summary for
+ * the active `/docs/deliverability#outbound-deliverability-simulator` state:
+ * - Always normalizes inputs via `normalizeDeliverabilitySelection` (fail-closed
+ *   on `null`, primitives, arrays, inherited prototype properties, and unknown keys).
+ * - Always ignores untrusted `_shareUrl` and reconstructs the bare canonical
+ *   reopen URL deterministically via `buildDeliverabilityShareUrl(normalized)`.
+ * - Reuses `evaluateDeliverabilityTrace(normalized)` and
+ *   `formatDeliverabilityTraceOutput(normalized)` verbatim inside a single
+ *   fenced `text` block (exact 2 triple-backtick delimiters).
+ * - Uses mirrored pricing constants 1:1 parity-tested against `lib/pricing-tiers.ts`
+ *   while preserving this engine's zero-import invariant.
+ */
+export function formatDeliverabilityMarkdown(
+  selection?: Partial<Record<keyof DeliverabilitySelection, unknown>> | null,
+  _shareUrl?: string
+): string {
+  void _shareUrl;
+  const normalized = normalizeDeliverabilitySelection(selection);
+  const trace = evaluateDeliverabilityTrace(normalized);
+  const traceOutput = formatDeliverabilityTraceOutput(normalized);
+  const safeShareUrl = buildDeliverabilityShareUrl(normalized);
+
+  const senderMode = trace.usingCustomDomain
+    ? "Verified custom domain (`From` locked to bare mailbox address)"
+    : trace.usingFallback
+      ? `Platform fallback (\`${DELIVERABILITY_FALLBACK_EMAIL}\` + custom \`Reply-To\`)`
+      : "Blocked pre-dispatch (zero Resend egress)";
+
+  const stepTableLines = trace.steps.map(
+    (step) =>
+      `| ${escapeDeliverabilityMarkdownTableCell(step.stepTitle)} | \`${escapeDeliverabilityMarkdownTableCell(step.badge)}\` | ${escapeDeliverabilityMarkdownTableCell(step.summary)} |`
+  );
+
+  return [
+    `# HustleMail Outbound Deliverability & HMAC Retry Trace (\`${DELIVERABILITY_DOMAIN}\`)`,
+    "",
+    `> Generated locally in browser on RFC-2606 fixtures (\`${DELIVERABILITY_DOMAIN}\`, \`partner.example.org\`, \`client.example.org\`, \`vendor.example.org\`, \`bounced.example.net\`, fallback \`${DELIVERABILITY_FALLBACK_DOMAIN}\`; zero PII, zero secret tokens). Server-side signing keys (\`SENT_RECEIPT_SECRET\` or \`RESEND_API_KEY\`) never leave Convex/Next.js servers.`,
+    "",
+    "## Simulation Configuration",
+    `- **Scenario:** ${trace.scenario.shortLabel} (\`${trace.scenario.id}\` · ${trace.scenario.providerOutcomeLabel})`,
+    `- **Domain Verification & Resend Sync:** ${trace.domainOption.label} (\`${trace.domainOption.id}\` · \`isDomainSendReady=${String(trace.domainOption.isDomainSendReady)}\` · raw Resend status \`${trace.domainOption.rawResendStatus}\`)`,
+    `- **Workspace Plan Tier:** ${trace.planOption.label} (\`${trace.planOption.id}\` · \`managed_outbound=${String(trace.planOption.hasManagedOutbound)}\`)`,
+    `- **Outbound Delivery Mode:** ${trace.modeOption.label} (\`${trace.modeOption.id}\` · ${trace.modeOption.sublabel})`,
+    `- **Sender Mode:** ${senderMode}`,
+    `- **Effective From:** \`${trace.effectiveFrom}\``,
+    `- **Server-Locked Reply-To:** \`${trace.lockedReplyTo}\``,
+    `- **Recipient Fixture:** \`${trace.scenario.recipientEmail}\``,
+    `- **Idempotency Header:** \`${trace.idempotencyHeader}\``,
+    `- **HMAC Scope:** \`${trace.hmacScope}\``,
+    `- **HTTP Outcome Verdict:** \`${trace.httpStatusLabel}\` (${trace.envelope.verdictLabel})`,
+    `- **Retry Eligible / Auto-Suppress:** \`retry=${String(trace.canRetry)}\` · \`autoSuppress=${String(trace.willSuppress)}\``,
+    `- **Reopen in Simulator:** ${safeShareUrl}`,
+    "",
+    "## 4-Step Pipeline Evaluation Trace",
+    "| Stage | Verdict | Detail |",
+    "| --- | --- | --- |",
+    ...stepTableLines,
+    "",
+    `## Exact 16-Line Outbound Trace (\`${DELIVERABILITY_DOMAIN}\`)`,
+    "```text",
+    traceOutput,
+    "```",
+    "",
+    "## Published HustleMail Pricing Tiers",
+    "| Tier | Published Price | Scope |",
+    "| --- | --- | --- |",
+    `| Free Forever | $${DELIVERABILITY_FREE_MONTHLY_USD}/mo — forever | Bring your own API keys — unlimited domains, mailboxes, routes & rules |`,
+    `| Pro | $${DELIVERABILITY_PRO_MONTHLY_USD}/month | Managed infrastructure (${DELIVERABILITY_PRO_INCLUDED_DOMAINS} managed domain) — unlimited mailboxes, routes & rules |`,
+    `| Managed | $${DELIVERABILITY_MANAGED_PER_DOMAIN_MONTHLY_USD}/domain/month | White glove service — migration & DNS assistance, 1TB bandwidth/mo |`,
+    `| Self-Hosted | Free (OSS) | Run it yourself — full MIT repository |`,
+    "",
+    `> ${DELIVERABILITY_OUTBOUND_DELIVERY_NOTE_SHORT}`,
+    "",
+    "## Runtime & Delivery Safety Notes",
+    `- Enqueue and Pro-gate HMAC tokens expire in \`5m\`; direct-mode Sent receipts expire in \`10m\`; uncertain deliveries enforce a strict \`23h\` cap inside Resend's 24h idempotency window (HTTP \`409\` past \`23h\`).`,
+    `- Queued worker allows up to \`${RUNTIME_MAX_OUTBOUND_ATTEMPTS}\` automatic attempts (\`15s..300s\` equal-jitter backoff honoring \`Retry-After\`) and \`${RUNTIME_MAX_MANUAL_RETRIES}\` sender-only manual retries (\`5s\` cooldown).`,
+    "- Soft/transient bounces (such as `MailboxFull` or 4xx errors) never auto-suppress recipients; permanent hard bounces and complaints upsert domain-scoped suppressions that block repeat sends with HTTP `422` pre-Resend.",
+    "- Shipped today: Resend Inbound webhooks (`POST /webhooks/resend`), Resend outbound relay, and real-time Convex Web Mail. Phase 2 roadmap: standalone port-25 SMTP (`packages/smtp`), desktop IMAP proxy, and Managed dedicated IP warming.",
+  ].join("\n");
 }

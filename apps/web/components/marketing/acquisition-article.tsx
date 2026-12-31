@@ -117,7 +117,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
               {...(page.secondaryCta.external
                 ? { target: "_blank", rel: "noopener noreferrer" }
                 : {})}
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-100 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
             >
               {page.secondaryCta.label}
               {page.secondaryCta.external && (
@@ -385,7 +385,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
             </a>
             <a
               href={FREE_SIGNUP_HREF}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap"
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap"
             >
               Start Free Forever
             </a>

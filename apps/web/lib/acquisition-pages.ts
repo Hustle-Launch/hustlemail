@@ -2026,6 +2026,175 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-mxroute-for-domains",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Git Config-as-Code vs Storage-Tiered SMTP/IMAP",
+    title: "HustleMail vs MXroute for Custom Domains",
+    metaTitle: "HustleMail vs MXroute for Domains",
+    metaDescription:
+      "Compare HustleMail flat-rate domain email ($0 BYO, $8/mo Pro, $80 Managed) vs MXroute storage-tiered SMTP/IMAP hosting: mail.config.ts, CLI & webhooks.",
+    summary:
+      "MXroute offers storage-tiered multi-domain SMTP and IMAP hosting managed through traditional mail control panels and classic webmail clients. HustleMail takes a developer-native, config-as-code approach: unlimited custom-domain mailboxes declared in Git-versioned mail.config.ts, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, Svix-verified inbound webhooks, and Resend (AWS SES-backed) outbound on Free Forever ($0 BYO unlimited domains), Pro ($8/month for 1 managed domain), Managed ($80/domain/month), or Free MIT Self-Hosted OSS.",
+    cardTag: "vs MXroute",
+    ogSubtitle:
+      "Flat-rate unlimited domain mailboxes, Git mail.config.ts, Web Mail, CLI & webhooks vs MXroute SMTP/IMAP hosting.",
+    ogBadges: [
+      "Git mail.config.ts",
+      "Unlimited Mailboxes",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail Git-versioned custom-domain email vs MXroute storage-tiered SMTP/IMAP hosting",
+    leftColumnTitle: "HustleMail (Config-as-Code + MIT Stack)",
+    rightColumnTitle: "MXroute (Storage-Tiered Multi-Domain Hosting)",
+    comparisonRows: [
+      {
+        dimension: "Domain & mailbox pricing architecture",
+        leftLabel:
+          "Unlimited personal, shared, and alias mailboxes per domain across every tier: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month strictly for 1 managed domain), Managed ($80/domain/month white-glove), or Free MIT Self-Hosted OSS.",
+        rightLabel:
+          "Storage-tiered multi-domain SMTP/IMAP hosting accounts priced by aggregate disk quota and outbound hourly rate limits inside a closed-source shared mail-hosting infrastructure.",
+      },
+      {
+        dimension: "Configuration workflow & developer tooling",
+        leftLabel:
+          "Version-controlled typed mail.config.ts validated by @hustlemail/config Zod schemas and bun run config:validate, paired with @hustlemail/cli (scoped Cloudflare API token DNS deploys and canonical SPF/DMARC defaults), 10 Next.js API routes + 3 Convex HTTP actions, and Svix-verified inbound webhooks.",
+        rightLabel:
+          "Managed through classic hosting control panels (such as DirectAdmin-style web forms) without a pull-request-reviewed TypeScript schema, inbound webhook pipeline, or MIT-licensed Next.js + Convex repository.",
+      },
+      {
+        dimension: "Inbox experience, shared boxes & protocol boundaries",
+        leftLabel:
+          "Real-time Convex Web Mail built for shared team role desks (support@, billing@, ops@, security@), keyboard triage, BCC-free offline draft recovery, up to 50 Pro WCAG-AA labels, up to 25 Pro inbox automation rules per box, and Clerk consent RBAC. Desktop IMAP proxy is on the Phase 2 roadmap.",
+        rightLabel:
+          "Ships traditional IMAP, POP3, and SMTP protocol access for desktop and mobile mail clients alongside standard webmail interfaces out of the box, without a real-time collaborative Convex workspace.",
+      },
+      {
+        dimension: "Outbound deliverability, security gates & portability",
+        leftLabel:
+          "Resend (AWS SES-backed) outbound with fail-closed MX/SPF/2048-bit RSA DKIM checks, RFC 1035 255-char split DKIM formatting, self-only test emails, domain-scoped bounce suppressions, 23-hour HMAC idempotent retries, AES-256-GCM encrypted DKIM keys, and full MIT self-hosting portability.",
+        rightLabel:
+          "Routes outbound mail over proprietary shared SMTP clusters with strict anti-spam operational rules, without a BYO Resend/Convex/OpenRouter mode or auditable open-source codebase to self-host.",
+      },
+    ],
+    capabilitiesHeading:
+      "Why developer teams choose HustleMail for custom-domain email",
+    capabilities: [
+      {
+        title: "Git pull-request change control for mailboxes & routes",
+        detail:
+          "Declare founder@, support@, billing@, ops@, and security@ in typed mail.config.ts validated deterministically by @hustlemail/config and bun run config:validate before changing DNS.",
+      },
+      {
+        title: "Transparent tier path across single-domain & multi-domain ops",
+        detail:
+          "Run 1 flagship managed domain on Pro ($8/month flat, unlimited mailboxes), run unlimited domains at $0/mo on Free Forever (BYO Resend/Convex/OpenRouter/Uploadthing keys) or Free MIT Self-Hosted OSS, or choose Managed ($80/domain/month) for white-glove multi-domain operations.",
+      },
+      {
+        title: "Fail-closed deliverability, bounce suppression & HMAC retries",
+        detail:
+          "Audit Resend custom-domain sync, fallback-to-custom sender promotion, soft vs hard bounce classification, 23-hour HMAC retry safety, Svix webhook verification, and AES-256-GCM RSA-2048 DKIM keys directly in live interactive tools.",
+      },
+      {
+        title: "Real-time shared Web Mail with Pro labels & inbox rules",
+        detail:
+          "Triage shared team inboxes in real-time Convex Web Mail with OpenRouter spam thresholds, up to 50 Pro WCAG-AA labels, up to 25 zero-ReDoS Pro inbox rules per writable box, and revocable Clerk RBAC.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Developer Multi-Box Workspace",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) declaring personal, shared, and alias boxes with explicit fan-out routes and catch-all triage.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "support", displayName: "Support Desk", type: "shared" },
+    { name: "billing", displayName: "Billing Desk", type: "shared" },
+    { name: "ops", displayName: "Operations", type: "shared" },
+    { name: "security", displayName: "Security", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    support: ["support", "ops"],
+    billing: ["billing", "founder"],
+    security: ["security", "ops"],
+    "*": ["ops"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pricing reflects HustleMail's published tiers in lib/pricing-tiers.ts: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month strictly for 1 managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), Managed ($80/domain/month white-glove), and Self-Hosted (Free MIT OSS). Multi-domain deployments use Free Forever ($0 BYO), MIT Self-Hosted OSS, or Managed ($80/domain/month)—Pro covers 1 managed domain. Architectural scope note: MXroute ships traditional multi-domain desktop IMAP/POP3/SMTP hosting today; HustleMail ships real-time Convex Web Mail, Resend Inbound webhooks (POST /webhooks/resend), @hustlemail/cli, and Clerk session / Convex JWT API routes (no user-mintable static REST API keys today), with desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming on the Phase 2 roadmap.",
+    faqs: [
+      {
+        question:
+          "How does HustleMail compare to MXroute for custom-domain email workflows?",
+        answer:
+          "MXroute provides storage-tiered multi-domain SMTP/IMAP hosting managed via traditional hosting panels. HustleMail provides Git-versioned mail.config.ts, real-time Convex Web Mail for shared team desks, @hustlemail/cli, Svix-verified inbound webhooks, and Resend outbound across Free Forever ($0/mo BYO unlimited domains), Pro ($8/month for 1 managed domain), Managed ($80/domain/month), or Free MIT Self-Hosted OSS.",
+      },
+      {
+        question:
+          "Should teams pick MXroute if they require native desktop IMAP/SMTP clients today?",
+        answer:
+          "Yes—if native desktop IMAP/POP3/SMTP client sync is mandatory right now, MXroute ships traditional IMAP/SMTP out of the box. HustleMail ships real-time Convex Web Mail with shared boxes, keyboard shortcuts, custom WCAG-AA labels, and Pro inbox rules today, while desktop IMAP proxy and standalone port-25 SMTP (packages/smtp) are Phase 2 roadmap items.",
+      },
+      {
+        question:
+          "Can we inspect HustleMail's deliverability, security, and DNS formatting before signing up?",
+        answer:
+          "Yes. Test all 80 outbound retry and bounce states in /docs/deliverability#outbound-deliverability-simulator, all 90 webhook and DKIM vault probes in /docs/security#security-architecture-inspector, RFC 1035 255-char DKIM splits in /docs/dns#formatter, and cutover checks in /demo#dns-checklist—all export shareable zero-PII Markdown specs locally in your browser.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Outbound Deliverability & Retry Simulator",
+        description:
+          "Simulate Resend custom-domain sync, fallback-to-custom sender promotion, bounce suppressions, and 23-hour HMAC retries with Markdown export.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "Security Architecture & Webhook Inspector",
+        description:
+          "Inspect fail-closed Svix HMAC-SHA256 webhooks, AES-256-GCM RSA-2048 DKIM vault encryption, tenant RBAC, and Markdown security briefs.",
+        href: "/docs/security#security-architecture-inspector",
+      },
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Preview Cloudflare, Route 53, Namecheap, and Vercel DNS records with RFC 1035 255-char DKIM splits and export Markdown specs.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "DNS Readiness Pre-Flight Checklist",
+        description:
+          "Walk through Pro, Free BYO, or Self-Hosted DNS cutover steps and export a GitHub-flavored Markdown checklist.",
+        href: "/demo#dns-checklist",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Simulate OpenRouter spam thresholds, shared-box routing, attachment limits, and Pro rules and export Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -3947,6 +4116,178 @@ export default defineMailConfig({
         description:
           "Compare running Pro ($8/month) vs self-hosting the MIT Next.js + Convex stack with .env.example-safe Markdown checklists.",
         href: "/docs/self-hosting#self-hosting-readiness-planner",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "security-and-compliance-domain-email",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Use Case · Security & Engineering Ops",
+    title: "Security & Audit-Ready Custom Domain Email",
+    metaTitle: "Security & Audit-Ready Domain Email",
+    metaDescription:
+      "Operate security@, dmarc@, abuse@, privacy@, legal@ & postmaster@ with AES-256-GCM RSA-2048 DKIM, Svix webhooks & Git mail.config.ts ($0 BYO or $8/mo).",
+    summary:
+      "Engineering, security, and operations teams must keep dedicated role addresses—security@, dmarc@, abuse@, privacy@, legal@, and postmaster@—reachable, isolated, and reviewable without paying per-seat license taxes. HustleMail pairs Git-reviewed mail.config.ts change control with Node-only RSA-2048 DKIM keys encrypted at rest via HKDF-SHA256 + AES-256-GCM, fail-closed Svix HMAC-SHA256 webhook verification, verified-email Clerk tenant RBAC, and zero-public-URL attachment streaming across Free Forever ($0 BYO), Pro ($8/month), Managed ($80/domain/month), or MIT Self-Hosted OSS.",
+    cardTag: "Security & Ops",
+    ogSubtitle:
+      "Run security@, dmarc@, abuse@, privacy@, legal@ & postmaster@ with encrypted DKIM, Svix webhooks & Git review.",
+    ogBadges: [
+      "AES-256-GCM DKIM",
+      "Svix HMAC Webhooks",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail auditable MIT controls & Git change control vs ad-hoc shared role inboxes",
+    leftColumnTitle: "HustleMail Security-First Role Desks",
+    rightColumnTitle: "Ad-Hoc Shared Passwords & Unreviewed Panels",
+    comparisonRows: [
+      {
+        dimension: "Role mailbox coverage & Git change control",
+        leftLabel:
+          "Declare security@, dmarc@, abuse@, privacy@, legal@, and postmaster@ in Git-tracked mail.config.ts validated by @hustlemail/config and bun run config:validate—giving every routing change a pull-request diff and commit history.",
+        rightLabel:
+          "Critical role boxes either bounce or forward silently to a single employee inbox through unversioned admin-console clicks with no peer-review trail.",
+      },
+      {
+        dimension: "DKIM key custody & webhook verification boundary",
+        leftLabel:
+          "Node-only internalAction generates 2048-bit RSA DKIM keys stored exclusively in internal domainDkimKeys encrypted at rest with HKDF-SHA256 + AES-256-GCM bound to per-domain AAD (plus decrypt-only master key rollover); POST /webhooks/resend enforces fail-closed Svix HMAC-SHA256 within ±300s and a streaming 512 KiB body cap.",
+        rightLabel:
+          "Opaque closed-source hosting panels hide key lifecycle semantics, webhook replay windows, and failure modes behind undocumented vendor defaults.",
+      },
+      {
+        dimension: "Multi-tenant RBAC, invitations & attachment defense",
+        leftLabel:
+          "Verified Clerk JWT email claims enforce domain ownership and bounded mailbox RBAC (owner > member > readonly) with anti-enumeration consent invitations. Attachments stream solely through auth-scoped Convex endpoints (zero ctx.storage.getUrl public URLs) with 58 blocked extensions, 33 allowed MIME types, 512-byte magic-byte scans, sandbox CSP, and HTTPS-443 SSRF guards.",
+        rightLabel:
+          "Shared logins, unverified auto-invites, or public attachment links expose sensitive vulnerability reports and legal notices to unauthorized access.",
+      },
+      {
+        dimension: "Flat-rate economics & open-source auditability",
+        leftLabel:
+          "Run unlimited role desks on 1 managed domain for $8/month on Pro, run unlimited domains at $0/mo on Free Forever (BYO keys), choose Managed ($80/domain/month) for white-glove support, or self-host and audit the full MIT repository directly.",
+        rightLabel:
+          "Per-seat billing penalizes creating dedicated dmarc@, abuse@, privacy@, and postmaster@ mailboxes, encouraging teams to collapse unrelated queues together.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified technical controls backing security & governance role desks",
+    capabilities: [
+      {
+        title: "Encrypted RSA-2048 DKIM vault with zero-downtime key rollover",
+        detail:
+          "Each 2048-bit RSA PKCS#8 private key is encrypted with HKDF-SHA256 (16-byte CSPRNG salt, derived key zeroed in finally) and AES-256-GCM bound to domainId:selector:v1 AAD, with staged selector rotation and decrypt-only previous master key rollover.",
+      },
+      {
+        title: "Fail-closed Svix HMAC-SHA256 webhook & 23h outbound retry fences",
+        detail:
+          "POST /webhooks/resend rejects unset secrets (503), oversized streams >512 KiB (413), and drifted/invalid signatures (401) via constant-time compare, while outbound retries use domain-separated 5m/10m HMAC tokens and a strict 23-hour uncertain-delivery safety cap.",
+      },
+      {
+        title: "Strict tenant isolation & zero-public-URL attachment hardening",
+        detail:
+          "Cross-tenant probes return uniform Unauthorized errors with zero existence oracles; every attachment downloads auth-scoped with Content-Disposition: attachment, nosniff, CSP default-src 'none'; sandbox, private no-store, and X-Frame-Options: DENY.",
+      },
+      {
+        title: "Interactive offline audit inspectors & self-hosted MIT parity",
+        detail:
+          "Run 90 deterministic security boundary probes in /docs/security#security-architecture-inspector and 80 deliverability/HMAC retry traces in /docs/deliverability#outbound-deliverability-simulator—exporting zero-PII Markdown briefs for internal security reviews.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Security & Role Desk Change Control",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) separating security@, dmarc@, abuse@, privacy@, legal@, and postmaster@ with explicit routing and OpenRouter spam filtering.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "security", displayName: "Security Response", type: "shared" },
+    { name: "dmarc", displayName: "DMARC Reports", type: "shared" },
+    { name: "abuse", displayName: "Abuse Desk", type: "shared" },
+    { name: "privacy", displayName: "Privacy Requests", type: "shared" },
+    { name: "legal", displayName: "Legal Notices", type: "shared" },
+    { name: "postmaster", displayName: "Postmaster", type: "shared" },
+  ],
+  routes: {
+    security: ["security"],
+    dmarc: ["dmarc"],
+    abuse: ["abuse", "security"],
+    privacy: ["privacy", "legal"],
+    legal: ["legal"],
+    postmaster: ["postmaster", "security"],
+    "*": ["postmaster"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.8,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pricing reflects lib/pricing-tiers.ts: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month for 1 managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), Managed ($80/domain/month white-glove), and Self-Hosted (Free MIT OSS). Scope & audit disclosure: this guide documents concrete, open-source technical security controls implemented in the HustleMail repository and does not claim third-party compliance attestations or regulatory program certifications; engineering and security teams can inspect every boundary directly in the MIT source and /docs/security#security-architecture-inspector. Shipped inbound mail uses Resend Inbound webhooks (POST /webhooks/resend) with real-time Convex Web Mail; standalone port-25 SMTP (packages/smtp), desktop IMAP proxy, and Managed dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "Why run security@, dmarc@, abuse@, privacy@, legal@, and postmaster@ as dedicated shared boxes?",
+        answer:
+          "Separating operational security, DMARC aggregate reports, abuse notifications, privacy inquiries, legal notices, and postmaster bounces keeps access scoped by Clerk mailbox RBAC (owner > member > readonly) and allows Git-reviewed mail.config.ts routing—without paying per-mailbox seat fees on Free Forever ($0 BYO) or Pro ($8/month for 1 managed domain).",
+      },
+      {
+        question:
+          "How does HustleMail protect DKIM private keys, inbound webhooks, and email attachments?",
+        answer:
+          "DKIM RSA-2048 private keys are generated in a Node-only Convex internalAction and encrypted at rest in internal domainDkimKeys using HKDF-SHA256 + AES-256-GCM bound to per-domain AAD. Inbound webhooks enforce fail-closed Svix HMAC-SHA256 within ±300s and a streaming 512 KiB body cap, and attachments stream solely through auth-scoped Convex endpoints (zero public storage URLs) with 58 blocked extensions, 512-byte magic scans, sandbox CSP, and HTTPS-443 SSRF guards.",
+      },
+      {
+        question:
+          "Does HustleMail claim third-party regulatory attestations, or can our security team audit the stack directly?",
+        answer:
+          "HustleMail does not claim third-party regulatory attestations or formal external certifications. Instead, every webhook gate, DKIM encryption routine, Clerk RBAC guard, and attachment validator is open-source under the MIT license—so teams can audit the repository directly, test 90 deterministic scenarios in /docs/security#security-architecture-inspector, and export zero-PII Markdown security briefs or self-host on their own infrastructure.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Security Architecture & Webhook Inspector",
+        description:
+          "Run 90 offline probes across Svix HMAC webhooks, AES-256-GCM RSA-2048 DKIM vault, tenant RBAC, and attachment guards with Markdown brief export.",
+        href: "/docs/security#security-architecture-inspector",
+      },
+      {
+        title: "Outbound Deliverability & Retry Simulator",
+        description:
+          "Trace Resend custom-domain sync, anti-spoofing fallback transitions, bounce suppressions, and 23-hour HMAC retries with Markdown export.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Generate provider-ready MX, SPF, RFC 1035 255-char split DKIM, and progressive DMARC records with Markdown spec export.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "Self-Hosting Guide & Readiness Planner",
+        description:
+          "Plan private self-hosted deployments with Convex-only DKIM key custody, Clerk JWT wiring, and .env.example-safe Markdown checklists.",
+        href: "/docs/self-hosting#self-hosting-readiness-planner",
+      },
+      {
+        title: "API & Webhook Reference & cURL Builder",
+        description:
+          "Inspect all 10 Next.js API routes and 3 Convex HTTP actions with fail-closed Svix webhook and HMAC auth headers.",
+        href: "/docs/api#api-webhook-reference-builder",
       },
     ],
   },

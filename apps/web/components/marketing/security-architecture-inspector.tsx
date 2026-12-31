@@ -7,8 +7,9 @@
  *   `@/lib/domains`, `@/lib/api/*`, `@/lib/billing*`, `@/lib/pro-gate`, `@/lib/sent-receipt`,
  *   `@/lib/resend-transition`, `@/lib/analytics`, or `@/lib/convex-api` runtime imports.
  * - ZERO network calls, ZERO browser storage, ZERO history/navigation mutations,
- *   ZERO editable free-text inputs (strictly closed-enum buttons and a single
- *   overlaid `<input type="text" readOnly spellCheck={false}>` scenario-link fallback).
+ *   ZERO editable free-text inputs (strictly closed-enum buttons, one overlaid
+ *   `<input type="text" readOnly spellCheck={false}>` scenario-link fallback,
+ *   and one overlaid `<textarea readOnly spellCheck={false}>` Markdown-brief fallback).
  * - Reads `window.location.search` strictly post-hydration inside `useEffect`
  *   via `parseSecurityInspectorSearchParams` (preserving `force-static` & `0.0000` CLS).
  * - Strictly closed RFC-2606 allowlist (`example.com`, `ops.example.com`).
@@ -44,6 +45,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  FileText,
   Info,
   Link2,
   RotateCcw,
@@ -64,6 +66,7 @@ import {
   buildSecurityTelemetryAttributes,
   emitSecurityTelemetryEvent,
   evaluateSecurityInspection,
+  formatSecurityInspectionMarkdown,
   formatSecurityTraceOutput,
   getSecurityScenario,
   parseSecurityInspectorSearchParams,
@@ -81,6 +84,7 @@ export interface SecurityArchitectureInspectorProps {
 }
 
 type CopyStatus = "idle" | "copied" | "fallback";
+type LastCopyAction = "trace" | "link" | "markdown" | null;
 
 const INSPECTOR_SURFACE = "docs_security_inspector" as const;
 
@@ -181,12 +185,18 @@ export function SecurityArchitectureInspector({
   );
   const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
   const [linkCopyStatus, setLinkCopyStatus] = useState<CopyStatus>("idle");
+  const [markdownCopyStatus, setMarkdownCopyStatus] =
+    useState<CopyStatus>("idle");
+  const [lastCopyAction, setLastCopyAction] = useState<LastCopyAction>(null);
   const [announcement, setAnnouncement] = useState<string>("");
   const copyTimerRef = useRef<number | null>(null);
   const linkCopyTimerRef = useRef<number | null>(null);
+  const markdownCopyTimerRef = useRef<number | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const copyLinkButtonRef = useRef<HTMLButtonElement | null>(null);
+  const copyMarkdownButtonRef = useRef<HTMLButtonElement | null>(null);
   const linkFallbackInputRef = useRef<HTMLInputElement | null>(null);
+  const markdownFallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Strictly post-hydration query readback: preserves `force-static` SSR & 0.0000 CLS.
   useEffect(() => {
@@ -213,6 +223,10 @@ export function SecurityArchitectureInspector({
     () => buildSecurityInspectorShareUrl(selection),
     [selection]
   );
+  const markdownBrief = useMemo(
+    () => formatSecurityInspectionMarkdown(selection),
+    [selection]
+  );
   const isAtDefault = useMemo(() => isDefaultSelection(selection), [selection]);
 
   useEffect(() => {
@@ -222,6 +236,9 @@ export function SecurityArchitectureInspector({
       }
       if (linkCopyTimerRef.current !== null) {
         window.clearTimeout(linkCopyTimerRef.current);
+      }
+      if (markdownCopyTimerRef.current !== null) {
+        window.clearTimeout(markdownCopyTimerRef.current);
       }
     };
   }, []);
@@ -233,6 +250,20 @@ export function SecurityArchitectureInspector({
       linkFallbackInputRef.current.select();
     }
   }, [linkCopyStatus]);
+
+  // Post-mount focus & select when entering Markdown brief clipboard-denied fallback
+  useEffect(() => {
+    if (
+      markdownCopyStatus === "fallback" &&
+      markdownFallbackTextareaRef.current
+    ) {
+      const el = markdownFallbackTextareaRef.current;
+      el.focus({ preventScroll: true });
+      el.select();
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }
+  }, [markdownCopyStatus]);
 
   const clearTraceCopyTimer = () => {
     if (copyTimerRef.current !== null) {
@@ -248,11 +279,21 @@ export function SecurityArchitectureInspector({
     }
   };
 
+  const clearMarkdownCopyTimer = () => {
+    if (markdownCopyTimerRef.current !== null) {
+      window.clearTimeout(markdownCopyTimerRef.current);
+      markdownCopyTimerRef.current = null;
+    }
+  };
+
   const clearCopyState = () => {
     clearTraceCopyTimer();
     clearLinkCopyTimer();
+    clearMarkdownCopyTimer();
     setCopyStatus("idle");
     setLinkCopyStatus("idle");
+    setMarkdownCopyStatus("idle");
+    setLastCopyAction(null);
   };
 
   const applySelectionUpdate = (
@@ -352,8 +393,9 @@ export function SecurityArchitectureInspector({
 
   const handleCopyTrace = async () => {
     clearTraceCopyTimer();
-    clearLinkCopyTimer();
-    setLinkCopyStatus("idle");
+    setLinkCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setMarkdownCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setLastCopyAction("trace");
     emitSecurityTelemetryEvent({
       event: "security_trace_copied",
       surface: INSPECTOR_SURFACE,
@@ -387,8 +429,9 @@ export function SecurityArchitectureInspector({
 
   const handleCopyLink = async () => {
     clearLinkCopyTimer();
-    clearTraceCopyTimer();
-    setCopyStatus("idle");
+    setCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setMarkdownCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setLastCopyAction("link");
     emitSecurityTelemetryEvent({
       event: "security_link_copied",
       surface: INSPECTOR_SURFACE,
@@ -432,6 +475,60 @@ export function SecurityArchitectureInspector({
     }
   };
 
+  const handleCopyMarkdown = async () => {
+    clearMarkdownCopyTimer();
+    setCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setLinkCopyStatus((prev) => (prev === "fallback" ? "idle" : prev));
+    setLastCopyAction("markdown");
+    emitSecurityTelemetryEvent({
+      event: "security_markdown_copied",
+      surface: INSPECTOR_SURFACE,
+    });
+
+    if (
+      markdownCopyStatus === "fallback" &&
+      markdownFallbackTextareaRef.current
+    ) {
+      const el = markdownFallbackTextareaRef.current;
+      el.focus({ preventScroll: true });
+      el.select();
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+      setAnnouncement(
+        "Markdown security brief selected in the read-only box. Press Ctrl+C or Cmd+C to copy."
+      );
+      return;
+    }
+
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(markdownBrief);
+        setMarkdownCopyStatus("copied");
+        setAnnouncement(
+          `Copied Markdown security brief for ${trace.scenario.shortLabel} (${trace.domain.id}).`
+        );
+        markdownCopyTimerRef.current = window.setTimeout(() => {
+          setMarkdownCopyStatus("idle");
+          markdownCopyTimerRef.current = null;
+        }, 2500);
+        return;
+      }
+      setMarkdownCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard unavailable. Markdown security brief is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    } catch {
+      setMarkdownCopyStatus("fallback");
+      setAnnouncement(
+        "Clipboard permission denied. Markdown security brief is selected below—press Ctrl+C or Cmd+C, or Esc to close."
+      );
+    }
+  };
+
   const closeLinkFallbackAndRestoreFocus = () => {
     setLinkCopyStatus("idle");
     setAnnouncement("Closed manual copy box.");
@@ -456,7 +553,40 @@ export function SecurityArchitectureInspector({
 
   // Prevent Safari/WebKit premature blur when clicking Close or label inside overlay.
   const handleLinkFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
-    if (e.target !== linkFallbackInputRef.current) {
+    if (
+      e.target !== linkFallbackInputRef.current &&
+      e.target !== markdownFallbackTextareaRef.current
+    ) {
+      e.preventDefault();
+    }
+  };
+
+  const closeMarkdownFallbackAndRestoreFocus = () => {
+    setMarkdownCopyStatus("idle");
+    setAnnouncement("Closed manual copy box.");
+    copyMarkdownButtonRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleMarkdownFallbackKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeMarkdownFallbackAndRestoreFocus();
+    }
+  };
+
+  // WCAG 2.4.11: auto-dismiss floating Markdown fallback when focus leaves container.
+  const handleMarkdownFallbackBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (typeof document !== "undefined" && !document.hasFocus()) return;
+    const nextFocused = e.relatedTarget as Node | null;
+    if (nextFocused && e.currentTarget.contains(nextFocused)) return;
+    setMarkdownCopyStatus("idle");
+  };
+
+  const handleMarkdownFallbackMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (
+      e.target !== linkFallbackInputRef.current &&
+      e.target !== markdownFallbackTextareaRef.current
+    ) {
       e.preventDefault();
     }
   };
@@ -470,17 +600,27 @@ export function SecurityArchitectureInspector({
 
   const HeadingTag = headingLevel === "h3" ? "h3" : "h2";
 
-  // All 5 caption states strictly <= 95 chars so min-h-[4.5rem] sm:min-h-[2.75rem] never shifts
+  // Fallback states take priority; all branches strictly <= 95 chars so min-h never shifts
   const copyCaptionText =
-    linkCopyStatus === "copied"
-      ? "Copied canonical security scenario link. Shares allowlisted probe IDs only (zero PII)."
+    markdownCopyStatus === "fallback"
+      ? "Clipboard blocked. Markdown brief selected above—press Ctrl+C/Cmd+C, or Esc to close."
       : linkCopyStatus === "fallback"
         ? "Clipboard blocked. Scenario link selected above—press Ctrl+C/Cmd+C, or Esc to close."
-        : copyStatus === "copied"
-          ? "Copied 16-line RFC-2606 security boundary trace summary to clipboard."
-          : copyStatus === "fallback"
-            ? "Clipboard blocked. Click the trace box above and press Ctrl+C or Cmd+C to copy."
-            : "Zero PII, zero network calls—shareable links encode allowlisted RFC-2606 inspector IDs.";
+        : lastCopyAction === "markdown" && markdownCopyStatus === "copied"
+          ? "Copied Markdown security brief (4-gate verdict, 16-line trace, canonical reopen link)."
+          : lastCopyAction === "link" && linkCopyStatus === "copied"
+            ? "Copied canonical security scenario link. Shares allowlisted probe IDs only (zero PII)."
+            : lastCopyAction === "trace" && copyStatus === "copied"
+              ? "Copied 16-line RFC-2606 security boundary trace summary to clipboard."
+              : copyStatus === "fallback"
+                ? "Clipboard blocked. Click the trace box above and press Ctrl+C or Cmd+C to copy."
+                : markdownCopyStatus === "copied"
+                  ? "Copied Markdown security brief (4-gate verdict, 16-line trace, canonical reopen link)."
+                  : linkCopyStatus === "copied"
+                    ? "Copied canonical security scenario link. Shares allowlisted probe IDs only (zero PII)."
+                    : copyStatus === "copied"
+                      ? "Copied 16-line RFC-2606 security boundary trace summary to clipboard."
+                      : "Zero PII, zero network calls—copy shareable links, traces, or Markdown briefs.";
 
   return (
     <section
@@ -805,14 +945,14 @@ export function SecurityArchitectureInspector({
 
           {/* Exact 16-Line Audit Trace (outer non-scrolling relative h-[24rem], inner overflow-auto for WCAG 1.4.4 zoom + 0.0000 CLS) */}
           <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 min-w-0">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 min-w-0">
               <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
                 <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span className="truncate font-mono">
                   security-audit-trace.txt ({trace.domain.id} · 16 lines)
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:flex md:items-center gap-2 shrink-0 min-w-0">
+              <div className="grid grid-cols-1 md:grid-cols-3 lg:flex lg:items-center gap-2 shrink-0 min-w-0">
                 <button
                   ref={copyLinkButtonRef}
                   type="button"
@@ -822,33 +962,62 @@ export function SecurityArchitectureInspector({
                     event: "security_link_copied",
                     surface: INSPECTOR_SURFACE,
                   })}
-                  className="inline-flex items-center justify-center gap-1.5 w-full md:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[172px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {linkCopyStatus === "copied" ? (
-                    <>
-                      <Check
-                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>Copied link!</span>
-                    </>
-                  ) : linkCopyStatus === "fallback" ? (
-                    <>
-                      <Link2
-                        className="w-3.5 h-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>Select link</span>
-                    </>
+                    <Check
+                      className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                      aria-hidden="true"
+                    />
                   ) : (
-                    <>
-                      <Link2
-                        className="w-3.5 h-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>Copy scenario link</span>
-                    </>
+                    <Link2
+                      className="w-3.5 h-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
                   )}
+                  <span
+                    key={linkCopyStatus}
+                    className="inline-block w-[126px] text-center"
+                  >
+                    {linkCopyStatus === "copied"
+                      ? "Copied link!"
+                      : linkCopyStatus === "fallback"
+                        ? "Select link"
+                        : "Copy scenario link"}
+                  </span>
+                </button>
+                <button
+                  ref={copyMarkdownButtonRef}
+                  type="button"
+                  data-testid="sec-copy-markdown"
+                  onClick={handleCopyMarkdown}
+                  {...buildSecurityTelemetryAttributes({
+                    event: "security_markdown_copied",
+                    surface: INSPECTOR_SURFACE,
+                  })}
+                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[180px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                >
+                  {markdownCopyStatus === "copied" ? (
+                    <Check
+                      className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <FileText
+                      className="w-3.5 h-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span
+                    key={markdownCopyStatus}
+                    className="inline-block w-[134px] text-center"
+                  >
+                    {markdownCopyStatus === "copied"
+                      ? "Copied Markdown!"
+                      : markdownCopyStatus === "fallback"
+                        ? "Select Markdown"
+                        : "Copy Markdown brief"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -858,34 +1027,38 @@ export function SecurityArchitectureInspector({
                     event: "security_trace_copied",
                     surface: INSPECTOR_SURFACE,
                   })}
-                  className="inline-flex items-center justify-center gap-1.5 w-full md:w-[144px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[148px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {copyStatus === "copied" ? (
-                    <>
-                      <Check
-                        className="w-3.5 h-3.5 text-emerald-300 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>Copied!</span>
-                    </>
-                  ) : copyStatus === "fallback" ? (
-                    <span>Select to copy</span>
+                    <Check
+                      className="w-3.5 h-3.5 text-emerald-300 shrink-0"
+                      aria-hidden="true"
+                    />
                   ) : (
-                    <>
-                      <Copy
-                        className="w-3.5 h-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>Copy trace</span>
-                    </>
+                    <Copy
+                      className="w-3.5 h-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
                   )}
+                  <span
+                    key={copyStatus}
+                    className="inline-block w-[100px] text-center"
+                  >
+                    {copyStatus === "copied"
+                      ? "Copied!"
+                      : copyStatus === "fallback"
+                        ? "Select to copy"
+                        : "Copy trace"}
+                  </span>
                 </button>
               </div>
             </div>
 
             <div
+              data-testid="sec-trace-frame"
               className={`relative h-[24rem] w-full rounded-xl border overflow-hidden bg-black/80 transition-colors min-w-0 ${
-                linkCopyStatus === "fallback"
+                linkCopyStatus === "fallback" ||
+                markdownCopyStatus === "fallback"
                   ? "border-accent-400"
                   : "border-white/10"
               }`}
@@ -944,7 +1117,52 @@ export function SecurityArchitectureInspector({
                     aria-label="Canonical security inspector scenario URL"
                     aria-describedby={`${baseId}-copy-caption`}
                     onFocus={(e) => e.currentTarget.select()}
-                    className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  />
+                </div>
+              )}
+
+              {/* Tier-3 Markdown brief clipboard fallback overlay anchored inside non-scrolling frame (0.0000 CLS) */}
+              {markdownCopyStatus === "fallback" && (
+                <div
+                  role="region"
+                  aria-label="Manual copy security Markdown brief"
+                  data-testid="sec-markdown-fallback"
+                  onKeyDown={handleMarkdownFallbackKeyDown}
+                  onBlur={handleMarkdownFallbackBlur}
+                  onMouseDown={handleMarkdownFallbackMouseDown}
+                  className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <label
+                      htmlFor={`${baseId}-markdown-fallback-textarea`}
+                      className="text-xs font-semibold text-accent-200 truncate"
+                    >
+                      Copy Markdown brief (Ctrl+C / Cmd+C)
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="sec-markdown-fallback-close"
+                      aria-label="Close manual Markdown brief box"
+                      onClick={closeMarkdownFallbackAndRestoreFocus}
+                      className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                      <span>Close</span>
+                    </button>
+                  </div>
+                  <textarea
+                    ref={markdownFallbackTextareaRef}
+                    id={`${baseId}-markdown-fallback-textarea`}
+                    data-testid="sec-markdown-fallback-textarea"
+                    readOnly
+                    spellCheck={false}
+                    rows={6}
+                    value={markdownBrief}
+                    aria-label="Canonical security architecture inspector Markdown brief"
+                    aria-describedby={`${baseId}-copy-caption`}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="block w-full min-w-0 h-36 resize-none px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   />
                 </div>
               )}

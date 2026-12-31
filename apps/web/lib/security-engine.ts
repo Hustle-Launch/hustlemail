@@ -42,6 +42,17 @@ export const SECURITY_DEMO_KEY_SEED =
 export const SECURITY_PRIMARY_DOMAIN = "example.com" as const;
 export const SECURITY_SUBDOMAIN = "ops.example.com" as const;
 
+/* -------------------------------------------------------------------------- */
+/*  Canonical Mirrored Pricing Constants (1:1 Tested Against pricing-tiers)   */
+/* -------------------------------------------------------------------------- */
+
+export const SECURITY_FREE_MONTHLY_USD = 0 as const;
+export const SECURITY_PRO_MONTHLY_USD = 8 as const;
+export const SECURITY_PRO_INCLUDED_DOMAINS = 1 as const;
+export const SECURITY_MANAGED_PER_DOMAIN_MONTHLY_USD = 80 as const;
+export const SECURITY_OUTBOUND_DELIVERY_NOTE_SHORT =
+  "Pro tier outbound is routed through Resend's shared IP infrastructure. Need additional managed domains or dedicated IP warming (roadmap)? Email support@hustlelaunch.com." as const;
+
 // Svix webhook invariants (`convex/lib/svix.ts`)
 export const RUNTIME_SVIX_TIMESTAMP_TOLERANCE_SECONDS = 300 as const;
 export const RUNTIME_SVIX_MAX_WEBHOOK_BODY_BYTES = 512 * 1024;
@@ -135,6 +146,7 @@ export const SECURITY_TELEMETRY_EVENTS = Object.freeze([
   "security_posture_changed",
   "security_trace_copied",
   "security_link_copied",
+  "security_markdown_copied",
   "security_inspector_reset",
   "security_cta_clicked",
 ] as const);
@@ -159,6 +171,7 @@ export const ALLOWED_SECURITY_SURFACE_EVENTS: Readonly<
     "security_posture_changed",
     "security_trace_copied",
     "security_link_copied",
+    "security_markdown_copied",
     "security_inspector_reset",
     "security_cta_clicked",
   ] as const),
@@ -2528,6 +2541,46 @@ export function normalizeSecurityPostureId(raw: unknown): SecurityPostureId {
     : DEFAULT_SECURITY_SELECTION.postureId;
 }
 
+function hasOwnSecurityProp(
+  obj: Record<string, unknown>,
+  key: string
+): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/**
+ * Prototype-safe, fail-closed selection normalizer shared across all security
+ * inspector builders (`evaluateSecurityInspection`, `formatSecurityTraceOutput`,
+ * `buildSecurityInspectorShareUrl`, and `formatSecurityInspectionMarkdown`).
+ * Safely handles `Object.create(null)` while rejecting inherited prototype
+ * properties, prototype keys, `null`, `undefined`, primitives, and arrays.
+ */
+export function normalizeSecuritySelection(
+  rawInput?: Partial<Record<keyof SecurityInspectionSelection, unknown>> | null
+): SecurityInspectionSelection {
+  const safe: Record<string, unknown> =
+    rawInput !== null &&
+    typeof rawInput === "object" &&
+    !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+
+  return Object.freeze({
+    scenarioId: hasOwnSecurityProp(safe, "scenarioId")
+      ? normalizeSecurityScenarioId(safe.scenarioId)
+      : DEFAULT_SECURITY_SELECTION.scenarioId,
+    domainId: hasOwnSecurityProp(safe, "domainId")
+      ? normalizeSecurityDomainId(safe.domainId)
+      : DEFAULT_SECURITY_SELECTION.domainId,
+    roleId: hasOwnSecurityProp(safe, "roleId")
+      ? normalizeSecurityRoleId(safe.roleId)
+      : DEFAULT_SECURITY_SELECTION.roleId,
+    postureId: hasOwnSecurityProp(safe, "postureId")
+      ? normalizeSecurityPostureId(safe.postureId)
+      : DEFAULT_SECURITY_SELECTION.postureId,
+  });
+}
+
 export interface SecurityGateStep {
   readonly id: "svix" | "dkim" | "rbac" | "attachments";
   readonly stepTitle: string;
@@ -2570,14 +2623,9 @@ export interface SecurityInspectionTrace {
  * 90 closed RFC-2606 states (5 scenarios × 2 domains × 3 roles × 3 key/DNS postures).
  */
 export function evaluateSecurityInspection(
-  input: Partial<Record<keyof SecurityInspectionSelection, unknown>>
+  input?: Partial<Record<keyof SecurityInspectionSelection, unknown>> | null
 ): SecurityInspectionTrace {
-  const selection: SecurityInspectionSelection = {
-    scenarioId: normalizeSecurityScenarioId(input.scenarioId),
-    domainId: normalizeSecurityDomainId(input.domainId),
-    roleId: normalizeSecurityRoleId(input.roleId),
-    postureId: normalizeSecurityPostureId(input.postureId),
-  };
+  const selection = normalizeSecuritySelection(input);
 
   const scenario = SCENARIO_MAP.get(selection.scenarioId)!;
   const domain = DOMAIN_MAP.get(selection.domainId)!;
@@ -2989,7 +3037,7 @@ export function evaluateSecurityInspection(
  * Zero real secrets or secret prefixes (`[REDACTED: RESEND_WEBHOOK_SECRET]`).
  */
 export function formatSecurityTraceOutput(
-  input: Partial<Record<keyof SecurityInspectionSelection, unknown>>
+  input?: Partial<Record<keyof SecurityInspectionSelection, unknown>> | null
 ): string {
   const trace = evaluateSecurityInspection(input);
   const { selection, scenario, domain } = trace;
@@ -3161,12 +3209,8 @@ export function parseSecurityInspectorSearchParams(
 export function buildSecurityInspectorShareUrl(
   rawInput?: Partial<Record<keyof SecurityInspectionSelection, unknown>> | null
 ): string {
-  const safe =
-    rawInput !== null && typeof rawInput === "object" ? rawInput : {};
-  const scenarioId = normalizeSecurityScenarioId(safe.scenarioId);
-  const domainId = normalizeSecurityDomainId(safe.domainId);
-  const roleId = normalizeSecurityRoleId(safe.roleId);
-  const postureId = normalizeSecurityPostureId(safe.postureId);
+  const { scenarioId, domainId, roleId, postureId } =
+    normalizeSecuritySelection(rawInput);
 
   const queryParts: string[] = [];
   if (scenarioId !== DEFAULT_SECURITY_SELECTION.scenarioId) {
@@ -3184,4 +3228,93 @@ export function buildSecurityInspectorShareUrl(
 
   const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   return `${SECURITY_SHARE_ORIGIN}${SECURITY_CANONICAL_PATH}${queryString}#${SECURITY_INSPECTOR_ANCHOR_ID}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Zero-PII Markdown Security Inspection Brief Exporter          */
+/* -------------------------------------------------------------------------- */
+
+function escapeSecurityMarkdownTableCell(value: string): string {
+  return value.replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
+}
+
+/**
+ * Generates a deterministic, zero-PII, RFC-2606 Markdown security brief for
+ * the active `/docs/security#security-architecture-inspector` state:
+ * - Always normalizes inputs via `normalizeSecuritySelection` (fail-closed on
+ *   `null`, primitives, arrays, inherited prototype properties, and unknown keys).
+ * - Always ignores untrusted `_shareUrl` and reconstructs the bare canonical
+ *   reopen URL deterministically via `buildSecurityInspectorShareUrl(normalized)`.
+ * - Reuses `evaluateSecurityInspection(normalized)` and
+ *   `formatSecurityTraceOutput(normalized)` verbatim inside a single fenced
+ *   `text` block (exact 2 triple-backtick delimiters).
+ * - Uses mirrored pricing constants 1:1 parity-tested against `lib/pricing-tiers.ts`
+ *   while preserving this engine's zero-import invariant.
+ */
+export function formatSecurityInspectionMarkdown(
+  selection?: Partial<Record<keyof SecurityInspectionSelection, unknown>> | null,
+  _shareUrl?: string
+): string {
+  void _shareUrl;
+  const normalized = normalizeSecuritySelection(selection);
+  const trace = evaluateSecurityInspection(normalized);
+  const traceOutput = formatSecurityTraceOutput(normalized);
+  const safeShareUrl = buildSecurityInspectorShareUrl(normalized);
+
+  const roleOpt =
+    SECURITY_ROLE_OPTIONS.find((opt) => opt.id === normalized.roleId) ??
+    SECURITY_ROLE_OPTIONS[0];
+  const postureOpt =
+    SECURITY_POSTURE_OPTIONS.find((opt) => opt.id === normalized.postureId) ??
+    SECURITY_POSTURE_OPTIONS[0];
+
+  const gateTableLines = trace.steps.map(
+    (step) =>
+      `| ${escapeSecurityMarkdownTableCell(step.stepTitle)} | \`${escapeSecurityMarkdownTableCell(step.badge)}\` | ${escapeSecurityMarkdownTableCell(step.summary)} |`
+  );
+
+  return [
+    `# HustleMail Security Architecture & Webhook Verification Brief (\`${trace.domain.id}\`)`,
+    "",
+    `> Generated locally in browser on deterministic RFC-2606 fixtures (\`${SECURITY_PRIMARY_DOMAIN}\`, \`${SECURITY_SUBDOMAIN}\`; zero PII, zero real secrets). Production signing secrets (\`RESEND_WEBHOOK_SECRET\`, \`DKIM_ENCRYPTION_KEY\`, \`DKIM_ENCRYPTION_KEY_PREVIOUS\`) stay strictly server-side and are never returned to browsers.`,
+    "",
+    "## Inspector Configuration",
+    `- **Security Probe:** ${trace.scenario.shortLabel} (\`${trace.scenario.id}\` · ${trace.scenario.title})`,
+    `- **Tenant Domain Fixture:** \`${trace.domain.id}\` (\`${trace.domain.domainId}\` · selector \`${trace.domain.selector}\` · mailbox \`${trace.domain.mailboxName}@${trace.domain.id}\`)`,
+    `- **Caller Role & JWT Context:** ${roleOpt.label} (\`${roleOpt.id}\` · ${roleOpt.sublabel})`,
+    `- **Runtime Key & DNS Posture:** ${postureOpt.label} (\`${postureOpt.id}\` · ${postureOpt.sublabel})`,
+    `- **Webhook Gate Decision:** \`${trace.summary.webhookLabel}\` (HTTP \`${trace.webhookStatus}\`)`,
+    `- **DKIM & Auth Summary:** \`${trace.summary.cryptoAuthLabel}\` · AAD \`${trace.aadBinding}\` · \`dkimSendReady=${String(trace.dkimSendReady)}\` · \`rbacAllowedWrite=${String(trace.rbacAllowedWrite)}\``,
+    `- **Attachment & SSRF Fixture:** file \`${trace.scenario.attachmentFilename}\` (\`${trace.scenario.attachmentMime}\`) · fetch URL \`${trace.scenario.fetchUrl}\` · \`attachmentAllowed=${String(trace.attachmentAllowed)}\` · \`ssrfSafe=${String(trace.ssrfSafe)}\``,
+    `- **Hardened Download CSP:** \`${trace.hardenedCsp}\``,
+    `- **Overall Verdict:** \`${trace.summary.verdictLabel}\``,
+    `- **Reopen in Security Inspector:** ${safeShareUrl}`,
+    "",
+    "## 4-Gate Security Evaluation Summary",
+    "| Security Gate | Verdict | Detail |",
+    "| --- | --- | --- |",
+    ...gateTableLines,
+    "",
+    `## Exact 16-Line Security Boundary Trace (\`${trace.domain.id}\`)`,
+    "```text",
+    traceOutput,
+    "```",
+    "",
+    "## Published HustleMail Pricing Tiers",
+    "| Tier | Published Price | Scope |",
+    "| --- | --- | --- |",
+    `| Free Forever | $${SECURITY_FREE_MONTHLY_USD}/mo — forever | Bring your own API keys — unlimited domains, mailboxes, routes & rules |`,
+    `| Pro | $${SECURITY_PRO_MONTHLY_USD}/month | Managed infrastructure (${SECURITY_PRO_INCLUDED_DOMAINS} managed domain) — unlimited mailboxes, routes & rules |`,
+    `| Managed | $${SECURITY_MANAGED_PER_DOMAIN_MONTHLY_USD}/domain/month | White glove service — migration & DNS assistance, 1TB bandwidth/mo |`,
+    `| Self-Hosted | Free (OSS) | Run it yourself — full MIT repository |`,
+    "",
+    `> ${SECURITY_OUTBOUND_DELIVERY_NOTE_SHORT}`,
+    "",
+    "## Architecture & Audit Notes",
+    `- Webhook boundary (\`POST /webhooks/resend\`) enforces fail-closed \`503\` on unset secret, \`±${RUNTIME_SVIX_TIMESTAMP_TOLERANCE_SECONDS}s\` replay tolerance, streaming \`512 KiB\` body cap (\`413\`), and byte-wise constant-time WebCrypto HMAC-SHA256 verification across at most \`${RUNTIME_SVIX_MAX_SIGNATURE_CANDIDATES}\` v1 candidates.`,
+    `- Node-only RSA-${RUNTIME_DKIM_KEY_BITS} DKIM private keys live exclusively in internal \`domainDkimKeys\` encrypted at rest with HKDF-SHA256 (\`${RUNTIME_DKIM_HKDF_INFO}\`) + AES-256-GCM bound to per-domain AAD, supporting decrypt-only master key rollover.`,
+    "- Multi-tenant access enforces verified Clerk JWT email claims, domain-owner / bounded mailbox RBAC (`owner > member > readonly`), anti-enumeration consent invitations, and 5-minute domain-separated HMAC Pro gates.",
+    `- Attachments stream exclusively through auth-scoped Convex HTTP downloads (zero \`ctx.storage.getUrl\` public URLs) with \`${RUNTIME_BLOCKED_ATTACHMENT_EXTENSION_COUNT}\` blocked extensions, \`${RUNTIME_ALLOWED_ATTACHMENT_MIME_COUNT}\` allowed MIME types, 512-byte active-content magic scans, and HTTPS-443 SSRF guards.`,
+    "- All technical controls above are open-source and directly inspectable in the MIT repository.",
+  ].join("\n");
 }

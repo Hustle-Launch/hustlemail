@@ -289,12 +289,17 @@ import {
   DELIVERABILITY_FALLBACK_EMAIL,
   DELIVERABILITY_FALLBACK_FROM,
   DELIVERABILITY_FAQS,
+  DELIVERABILITY_FREE_MONTHLY_USD,
   DELIVERABILITY_HERO_CTAS,
+  DELIVERABILITY_MANAGED_PER_DOMAIN_MONTHLY_USD,
   DELIVERABILITY_MODE_IDS,
   DELIVERABILITY_OG_ALT,
   DELIVERABILITY_OG_CARD,
+  DELIVERABILITY_OUTBOUND_DELIVERY_NOTE_SHORT,
   DELIVERABILITY_PAGE_META,
   DELIVERABILITY_PLAN_IDS,
+  DELIVERABILITY_PRO_INCLUDED_DOMAINS,
+  DELIVERABILITY_PRO_MONTHLY_USD,
   DELIVERABILITY_SCENARIOS,
   DELIVERABILITY_SCENARIO_IDS,
   DELIVERABILITY_SHARE_ORIGIN,
@@ -346,6 +351,7 @@ import {
   buildDeliverabilityShareUrl,
   checkDeliverabilityFromAddressAllowed,
   evaluateDeliverabilityTrace,
+  formatDeliverabilityMarkdown,
   formatDeliverabilityTraceOutput,
   getDeliverabilityDomainState,
   getDeliverabilityScenario,
@@ -353,6 +359,7 @@ import {
   normalizeDeliverabilityModeId,
   normalizeDeliverabilityPlanId,
   normalizeDeliverabilityScenarioId,
+  normalizeDeliverabilitySelection,
   parseDeliverabilitySearchParams,
 } from "./lib/deliverability-playbook";
 import {
@@ -415,14 +422,19 @@ import {
   MAX_SECURITY_TOKEN_LENGTH,
   SECURITY_CANONICAL_PATH,
   SECURITY_FAQS,
+  SECURITY_FREE_MONTHLY_USD,
   SECURITY_HERO_CTAS,
   SECURITY_INSPECTOR_ANCHOR_ID,
   SECURITY_INSPECTOR_CTAS,
+  SECURITY_MANAGED_PER_DOMAIN_MONTHLY_USD,
   SECURITY_OG_ALT,
   SECURITY_OG_CARD,
+  SECURITY_OUTBOUND_DELIVERY_NOTE_SHORT,
   SECURITY_PAGE_META,
   SECURITY_POSTURE_IDS,
   SECURITY_PRIMARY_DOMAIN,
+  SECURITY_PRO_INCLUDED_DOMAINS,
+  SECURITY_PRO_MONTHLY_USD,
   SECURITY_ROLE_IDS,
   SECURITY_SCENARIOS,
   SECURITY_SCENARIO_IDS,
@@ -433,6 +445,7 @@ import {
   buildSecurityTelemetryAttributes,
   emitSecurityTelemetryEvent,
   evaluateSecurityInspection,
+  formatSecurityInspectionMarkdown,
   formatSecurityTraceOutput,
   getSecurityDomainOption,
   getSecurityScenario,
@@ -441,6 +454,7 @@ import {
   normalizeSecurityPostureId,
   normalizeSecurityRoleId,
   normalizeSecurityScenarioId,
+  normalizeSecuritySelection,
   parseSecurityInspectorSearchParams,
 } from "./lib/security-playbook";
 import {
@@ -1196,6 +1210,7 @@ describe("estimator pure-client shareable deep-links and Markdown summary", () =
       "/compare/hustlemail-vs-fastmail-for-teams",
       "/compare/hustlemail-vs-zoho-mail-for-teams",
       "/compare/hustlemail-vs-migadu-for-domains",
+      "/compare/hustlemail-vs-mxroute-for-domains",
       "/use-cases/saas-transactional-and-team-domain-email",
       "/use-cases/consultants-and-fractional-executives",
       "/use-cases/ecommerce-and-local-business-domain-email",
@@ -1204,6 +1219,7 @@ describe("estimator pure-client shareable deep-links and Markdown summary", () =
       "/use-cases/ai-agent-and-automation-inboxes",
       "/use-cases/dev-agencies-and-client-handovers",
       "/use-cases/startup-domain-email-migration",
+      "/use-cases/security-and-compliance-domain-email",
       agencyDetailPath,
     ];
     for (const basePath of basePaths) {
@@ -1343,7 +1359,7 @@ describe("estimator pure-client shareable deep-links and Markdown summary", () =
 });
 
 describe("allowlisted /compare and /use-cases routes and static params", () => {
-  test("exact 13+13 slug allowlists, valid preset mappings, hub jump strips, and prototype/traversal rejection", () => {
+  test("exact 14+14 slug allowlists, valid preset mappings, hub jump strips, and prototype/traversal rejection", () => {
     expect(COMPARE_SLUGS).toEqual([
       "flat-rate-vs-per-seat-email",
       "config-as-code-vs-admin-console-email",
@@ -1358,6 +1374,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       "hustlemail-vs-fastmail-for-teams",
       "hustlemail-vs-zoho-mail-for-teams",
       "hustlemail-vs-migadu-for-domains",
+      "hustlemail-vs-mxroute-for-domains",
     ]);
     expect(USE_CASE_SLUGS).toEqual([
       "founder-and-indie-team-mailboxes",
@@ -1373,6 +1390,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       "ai-agent-and-automation-inboxes",
       "dev-agencies-and-client-handovers",
       "startup-domain-email-migration",
+      "security-and-compliance-domain-email",
     ]);
 
     const validPresetIds = new Set(ESTIMATOR_PRESETS.map((p) => p.id));
@@ -1767,7 +1785,85 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       'domain: "example.com"'
     );
     expect(startupMigrationUseCase.codeBlock?.code).not.toMatch(
-      /apiKey|gmail\.com|fastmail|zoho|migadu/i
+      /apiKey|gmail\.com|fastmail|zoho|migadu|mxroute/i
+    );
+
+    const mxrouteCompare = getComparePage("hustlemail-vs-mxroute-for-domains");
+    expect(mxrouteCompare.title.length).toBeLessThanOrEqual(48);
+    expect(
+      `${mxrouteCompare.metaTitle} | HustleMail`.length
+    ).toBeLessThanOrEqual(60);
+    expect(mxrouteCompare.metaDescription.length).toBeGreaterThanOrEqual(120);
+    expect(mxrouteCompare.metaDescription.length).toBeLessThanOrEqual(160);
+    expect(mxrouteCompare.ogBadges).toHaveLength(3);
+    expect(mxrouteCompare.defaultEstimatorPreset).toBe("growing-team");
+    expect(mxrouteCompare.secondaryCta.href).toBe("/pricing#estimator");
+    expect(mxrouteCompare.relatedLinks.map((l) => l.href)).toEqual([
+      "/docs/deliverability#outbound-deliverability-simulator",
+      "/docs/security#security-architecture-inspector",
+      "/docs/dns#formatter",
+      "/demo#dns-checklist",
+      "/docs/spam-and-routing#simulator",
+    ]);
+    expect(mxrouteCompare.codeBlock?.code).toContain('domain: "example.com"');
+    expect(mxrouteCompare.codeBlock?.code).not.toMatch(
+      /apiKey|gmail\.com|fastmail|zoho|migadu|mxroute/i
+    );
+    const mxrouteCompareJson = JSON.stringify(mxrouteCompare);
+    expect(mxrouteCompareJson).not.toMatch(
+      /gmail\.com|fastmail|zoho|migadu|mxroute\.com|mxroute\.net|mxrouting\.net/i
+    );
+    expect(mxrouteCompareJson).not.toMatch(
+      /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/
+    );
+
+    const securityComplianceUseCase = getUseCasePage(
+      "security-and-compliance-domain-email"
+    );
+    expect(securityComplianceUseCase.title.length).toBeLessThanOrEqual(48);
+    expect(
+      `${securityComplianceUseCase.metaTitle} | HustleMail`.length
+    ).toBeLessThanOrEqual(60);
+    expect(
+      securityComplianceUseCase.metaDescription.length
+    ).toBeGreaterThanOrEqual(120);
+    expect(
+      securityComplianceUseCase.metaDescription.length
+    ).toBeLessThanOrEqual(160);
+    expect(securityComplianceUseCase.ogBadges).toHaveLength(3);
+    expect(securityComplianceUseCase.defaultEstimatorPreset).toBe(
+      "growing-team"
+    );
+    expect(securityComplianceUseCase.secondaryCta.href).toBe(
+      "/pricing#estimator"
+    );
+    expect(securityComplianceUseCase.relatedLinks.map((l) => l.href)).toEqual([
+      "/docs/security#security-architecture-inspector",
+      "/docs/deliverability#outbound-deliverability-simulator",
+      "/docs/dns#formatter",
+      "/docs/self-hosting#self-hosting-readiness-planner",
+      "/docs/api#api-webhook-reference-builder",
+    ]);
+    expect(securityComplianceUseCase.codeBlock?.code).toContain(
+      'domain: "example.com"'
+    );
+    for (const boxName of [
+      "security",
+      "dmarc",
+      "abuse",
+      "privacy",
+      "legal",
+      "postmaster",
+    ]) {
+      expect(securityComplianceUseCase.codeBlock?.code).toContain(
+        `name: "${boxName}"`
+      );
+    }
+    expect(securityComplianceUseCase.codeBlock?.code).not.toMatch(
+      /apiKey|gmail\.com|fastmail|zoho|migadu|mxroute/i
+    );
+    expect(JSON.stringify(securityComplianceUseCase)).not.toMatch(
+      /\b(?:SOC\s*[123]|ISO(?:\/IEC)?\s*270(?:01|17|18)|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|HITRUST|FIPS\s*140|BAA|E2EE|end-to-end\s+encrypt\w*|zero[- ]knowledge|(?:audit-)?certified)\b/i
     );
     expect(devAgenciesUseCase.codeBlock?.code).not.toMatch(
       /apiKey|gmail\.com|fastmail|zoho/i
@@ -1779,6 +1875,65 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
 
     // Verify new codeBlock configs validate strictly against @hustlemail/config
     for (const sampleConfig of [
+      {
+        domain: "example.com",
+        boxes: [
+          "founder",
+          { name: "support", displayName: "Support Desk", type: "shared" },
+          { name: "billing", displayName: "Billing Desk", type: "shared" },
+          { name: "ops", displayName: "Operations", type: "shared" },
+          { name: "security", displayName: "Security", type: "shared" },
+          { name: "hello", type: "alias", forwardTo: ["founder"] },
+        ],
+        routes: {
+          support: ["support", "ops"],
+          billing: ["billing", "founder"],
+          security: ["security", "ops"],
+          "*": ["ops"],
+        },
+        spam: {
+          provider: "openrouter",
+          model: "meta-llama/llama-3.2-3b-instruct:free",
+          threshold: 0.7,
+        },
+        attachments: {
+          maxSize: "10mb",
+          largeFileStrategy: "store",
+          storageProvider: "convex",
+        },
+        outbound: { provider: "resend" },
+      },
+      {
+        domain: "example.com",
+        boxes: [
+          { name: "security", displayName: "Security Response", type: "shared" },
+          { name: "dmarc", displayName: "DMARC Reports", type: "shared" },
+          { name: "abuse", displayName: "Abuse Desk", type: "shared" },
+          { name: "privacy", displayName: "Privacy Requests", type: "shared" },
+          { name: "legal", displayName: "Legal Notices", type: "shared" },
+          { name: "postmaster", displayName: "Postmaster", type: "shared" },
+        ],
+        routes: {
+          security: ["security"],
+          dmarc: ["dmarc"],
+          abuse: ["abuse", "security"],
+          privacy: ["privacy", "legal"],
+          legal: ["legal"],
+          postmaster: ["postmaster", "security"],
+          "*": ["postmaster"],
+        },
+        spam: {
+          provider: "openrouter",
+          model: "meta-llama/llama-3.2-3b-instruct:free",
+          threshold: 0.8,
+        },
+        attachments: {
+          maxSize: "10mb",
+          largeFileStrategy: "store",
+          storageProvider: "convex",
+        },
+        outbound: { provider: "resend" },
+      },
       {
         domain: "example.com",
         boxes: [
@@ -2221,9 +2376,15 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(normalizeCanonicalPath("/use-cases///")).toBe("/use-cases");
   });
 
-  test("all 41 sitemap URLs match normalized canonical paths cleanly", () => {
+  test("all 43 sitemap URLs match normalized canonical paths cleanly", () => {
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toHaveLength(41);
+    expect(urls).toHaveLength(43);
+    expect(urls).toContain(
+      `${SITE_URL}/compare/hustlemail-vs-mxroute-for-domains`
+    );
+    expect(urls).toContain(
+      `${SITE_URL}/use-cases/security-and-compliance-domain-email`
+    );
     expect(urls).toContain(
       `${SITE_URL}/compare/hustlemail-vs-migadu-for-domains`
     );
@@ -2289,7 +2450,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 40 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+  test("all 42 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
     expect(docsPageRoute.dynamic).toBe("force-static");
     expect(docsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(DOCS_OG_ALT);
     expect(docsOgRoute.alt).toBe(DOCS_OG_ALT);
@@ -2489,8 +2650,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       seenTwitterUrls.add(meta.twitter.images[0].url);
     }
 
-    expect(seenOgUrls.size).toBe(40);
-    expect(seenTwitterUrls.size).toBe(40);
+    expect(seenOgUrls.size).toBe(42);
+    expect(seenTwitterUrls.size).toBe(42);
 
     for (const badSlug of ["unknown-slug", "__proto__", "constructor"]) {
       await expectNotFoundThrow(() =>
@@ -2506,7 +2667,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 32 force-static OG/Twitter PNG route modules (80 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
+  test("all 32 force-static OG/Twitter PNG route modules (84 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
     const staticOgRoutes = [
       ["app/pricing/opengraph-image.tsx", pricingOgRoute],
       ["app/pricing/twitter-image.tsx", pricingTwitterRoute],
@@ -2610,7 +2771,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       }
     }
 
-    expect(concreteRenders).toBe(80);
+    expect(concreteRenders).toBe(84);
 
     const cardSrc = stripComments(
       readFileSync(join(WEB_ROOT, "lib/og-card.tsx"), "utf8")
@@ -2620,9 +2781,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(cardSrc).not.toMatch(/https?:\/\/fonts\./i);
   });
 
-  test("next.config.ts headers() configures /llms.txt and all 80 allowlisted OG/Twitter PNG routes (85 total rules) without caching or mislabeling unknown-slug 404s", async () => {
+  test("next.config.ts headers() configures /llms.txt and all 84 allowlisted OG/Twitter PNG routes (89 total rules) without caching or mislabeling unknown-slug 404s", async () => {
     const headerRules = await nextConfig.headers();
-    expect(headerRules).toHaveLength(85);
+    expect(headerRules).toHaveLength(89);
     const bySource = new Map(headerRules.map((rule) => [rule.source, rule.headers]));
 
     const llmsHeaders = new Map(
@@ -2673,7 +2834,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
         `/use-cases/${slug}/twitter-image`,
       ]),
     ];
-    expect(expectedConcreteOgPaths).toHaveLength(80);
+    expect(expectedConcreteOgPaths).toHaveLength(84);
 
     for (const path of expectedConcreteOgPaths) {
       const hMap = new Map(
@@ -2807,7 +2968,7 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
       expect(collection.breadcrumb["@id"]).toBe(breadcrumb["@id"]);
 
       expect(itemList.itemListElement.map((i) => i.position)).toEqual([
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
       ]);
       for (const item of itemList.itemListElement) {
         expect(item.url.startsWith(`${SITE_URL}${hub.path}/`)).toBe(true);
@@ -5572,11 +5733,14 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
     expect(RUNTIME_ALLOWED_ATTACHMENT_MIME_COUNT).toBe(33);
     expect(RUNTIME_EXTENSION_TO_SAFE_MIME_COUNT).toBe(32);
 
-    // security-engine.ts must have ZERO import / export-from / dynamic import / require / Date.now / Math.random / crypto.*
-    const engineCode = readFileSync(
+    // security-engine.ts must have ZERO import / export-from / dynamic import / require / Date / Math.random / crypto.*
+    const engineRaw = readFileSync(
       join(WEB_ROOT, "lib/security-engine.ts"),
       "utf8"
-    )
+    );
+    const engineTranspiler = new Bun.Transpiler({ loader: "ts" });
+    expect(engineTranspiler.scanImports(engineRaw)).toEqual([]);
+    const engineCode = engineRaw
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/\/\/.*$/gm, "");
     expect(engineCode).not.toMatch(/^\s*import\b/m);
@@ -5584,6 +5748,7 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
     expect(engineCode).not.toMatch(/\bimport\s*\(/);
     expect(engineCode).not.toMatch(/\brequire\s*\(/);
     expect(engineCode).not.toMatch(/\bDate\.now\b/);
+    expect(engineCode).not.toMatch(/\bnew\s+Date\b/);
     expect(engineCode).not.toMatch(/\bMath\.random\b/);
     expect(engineCode).not.toMatch(/\bcrypto\./);
   });
@@ -5629,7 +5794,7 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
     // Closed (surface, event) pair allowlist parity
     expect(SECURITY_ANALYTICS_CUSTOM_EVENT).toBe("hustlemail:analytics");
     expect(ALLOWED_SECURITY_TELEMETRY_SURFACES.size).toBe(2);
-    expect(ALLOWED_SECURITY_TELEMETRY_EVENTS.size).toBe(8);
+    expect(ALLOWED_SECURITY_TELEMETRY_EVENTS.size).toBe(9);
     expect(ALLOWED_SECURITY_SURFACE_EVENTS.docs_security_page).toEqual([
       "security_cta_clicked",
     ]);
@@ -5645,6 +5810,33 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
         "security_link_copied"
       )
     ).toBe(false);
+    expect(
+      isAllowedSecuritySurfaceEvent(
+        "docs_security_inspector",
+        "security_markdown_copied"
+      )
+    ).toBe(true);
+    expect(
+      isAllowedSecuritySurfaceEvent(
+        "docs_security_page",
+        "security_markdown_copied"
+      )
+    ).toBe(false);
+    expect(
+      buildSecurityTelemetryAttributes({
+        event: "security_markdown_copied",
+        surface: "docs_security_inspector",
+      })
+    ).toEqual({
+      "data-analytics-event": "security_markdown_copied",
+      "data-analytics-surface": "docs_security_inspector",
+    });
+    expect(
+      buildSecurityTelemetryAttributes({
+        event: "security_markdown_copied",
+        surface: "docs_security_page",
+      })
+    ).toEqual({});
     expect(
       isAllowedSecuritySurfaceEvent(
         "docs_security_page",
@@ -5739,7 +5931,7 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
     expect(Array.from(traceLineCounts)).toEqual([SECURITY_TRACE_LINE_COUNT]);
   });
 
-  test("pure-client /docs/security scenario deep-link helpers round-trip all 90 states, reject HPP/prototype/PEM/secret payloads, and stay disjoint across all 6 prefixes", () => {
+  test("pure-client /docs/security scenario deep-link helpers round-trip all 90 states, reject HPP/prototype/PEM/secret payloads, and stay disjoint across all 10 prefixes", () => {
     expect(SECURITY_SHARE_ORIGIN).toBe(SITE_URL);
     expect(SECURITY_CANONICAL_PATH).toBe("/docs/security");
     expect(MAX_SECURITY_SEARCH_LENGTH).toBe(512);
@@ -5822,9 +6014,9 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
       expect(built).not.toMatch(/BEGIN|whsec_|Bearer|evil\.com|script|__proto__|constructor/i);
     }
 
-    // Cross-prefix non-collision across all 6 parsers
+    // Cross-prefix non-collision across all 10 interactive tool parsers
     const foreignOnlyQuery =
-      "?preset=agency-multi-domain&domains=4&mailboxes=30&mode=managed&rate=6&sh_preset=solo&cli_cmd=deploy&dlv_scenario=hard-bounce-suppressed&api_ep=post-api-send&api_tab=markdown";
+      "?preset=agency-multi-domain&domains=4&mailboxes=30&mode=managed&rate=6&sh_preset=solo&cli_cmd=deploy&dlv_scenario=hard-bounce-suppressed&api_ep=post-api-send&api_tab=markdown&dns_provider=route53&sr_spam=strict&pg_catchall=1&chk_mode=byo";
     expect(parseSecurityInspectorSearchParams(foreignOnlyQuery)).toEqual({
       ...DEFAULT_SECURITY_SELECTION,
       hasExplicitParams: false,
@@ -5832,7 +6024,7 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
     // Mixed native sec_* + duplicate foreign keys parses sec_* cleanly
     expect(
       parseSecurityInspectorSearchParams(
-        "?preset=solo-founder&preset=growing-team&sh_domains=1&sh_domains=2&cli_tab=command&cli_tab=config&dlv_mode=queued&dlv_mode=direct&api_ep=post-api-send&api_ep=get-api-dns-domain&sec_scenario=dkim-fault&sec_domain=ops.example.com&sec_role=readonly&sec_posture=rollover-recheck"
+        "?preset=solo-founder&preset=growing-team&sh_domains=1&sh_domains=2&cli_tab=command&cli_tab=config&dlv_mode=queued&dlv_mode=direct&api_ep=post-api-send&api_ep=get-api-dns-domain&dns_provider=cloudflare&dns_provider=route53&sr_spam=strict&sr_spam=off&pg_preset=solo&pg_preset=saas&chk_mode=pro&chk_mode=byo&sec_scenario=dkim-fault&sec_domain=ops.example.com&sec_role=readonly&sec_posture=rollover-recheck"
       )
     ).toEqual({
       scenarioId: "dkim-fault",
@@ -5841,7 +6033,7 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
       postureId: "rollover-recheck",
       hasExplicitParams: true,
     });
-    // Foreign sec_* query must not perturb any of the other 5 parsers
+    // Foreign sec_* query (and duplicate sec_* HPP) must not perturb any of the other 9 parsers
     const secOnlyQuery =
       "?sec_scenario=attachment-ssrf&sec_domain=ops.example.com&sec_role=readonly&sec_posture=secret-missing";
     expect(parseMailboxEstimatorSearchParams(secOnlyQuery).hasExplicitParams).toBe(false);
@@ -5849,6 +6041,221 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
     expect(parseCliBuilderSearchParams(secOnlyQuery).hasExplicitParams).toBe(false);
     expect(parseDeliverabilitySearchParams(secOnlyQuery).hasExplicitParams).toBe(false);
     expect(parseApiBuilderSearchParams(secOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseDnsFormatterSearchParams(secOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseSpamRoutingSearchParams(secOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parsePlaygroundSearchParams(secOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseDomainReadinessSearchParams(secOnlyQuery).hasExplicitParams).toBe(false);
+
+    const dupSecPrefix =
+      "sec_scenario=dkim-fault&sec_scenario=svix-replay&sec_role=owner&sec_role=readonly";
+    expect(
+      parseMailboxEstimatorSearchParams(`?${dupSecPrefix}&domains=3`).domains
+    ).toBe(3);
+    expect(
+      parseSelfHostingPlannerSearchParams(`?${dupSecPrefix}&sh_domains=4`)
+        .domains
+    ).toBe(4);
+    expect(
+      parseCliBuilderSearchParams(`?${dupSecPrefix}&cli_cmd=dns`).commandId
+    ).toBe("dns");
+    expect(
+      parseDeliverabilitySearchParams(`?${dupSecPrefix}&dlv_mode=direct`)
+        .deliveryMode
+    ).toBe("direct");
+    expect(
+      parseApiBuilderSearchParams(`?${dupSecPrefix}&api_tab=markdown`).activeTab
+    ).toBe("markdown");
+    expect(
+      parseDnsFormatterSearchParams(`?${dupSecPrefix}&dns_provider=route53`)
+        .provider
+    ).toBe("route53");
+    expect(
+      parseSpamRoutingSearchParams(`?${dupSecPrefix}&sr_spam=strict`).spamMode
+    ).toBe("strict");
+    expect(
+      parsePlaygroundSearchParams(`?${dupSecPrefix}&pg_catchall=1`)
+        .catchAllEnabled
+    ).toBe(true);
+    expect(
+      parseDomainReadinessSearchParams(`?${dupSecPrefix}&chk_mode=byo`).mode
+    ).toBe("byo");
+  });
+
+  test("formatSecurityInspectionMarkdown outputs deterministic zero-PII Markdown briefs across all 90 states with 1:1 pricing parity and neutralizes poisoned inputs & shareUrl injection", () => {
+    const SECRET_OR_PII_RE =
+      /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*|sk-or-|-----BEGIN|\beyJ[A-Za-z0-9_-]{8,}\.|\bBearer\s+|\bapiKey\b|(?:RESEND_API_KEY|SENT_RECEIPT_SECRET|RESEND_WEBHOOK_SECRET|DKIM_ENCRYPTION_KEY|DKIM_ENCRYPTION_KEY_PREVIOUS)\s*=/;
+    const CONTROL_OR_HTML_RE =
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|<(?:script|img|iframe|svg|a\b|div\b|span\b)/i;
+
+    // 1:1 mirrored pricing constant parity against canonical lib/pricing-tiers.ts
+    const freeTier = getPricingTier("free");
+    const proTier = getPricingTier("pro");
+    const managedTier = getPricingTier("managed");
+    const selfHostedTier = getPricingTier("self-hosted");
+    expect(SECURITY_FREE_MONTHLY_USD).toBe(freeTier.monthlyPriceUsd);
+    expect(SECURITY_PRO_MONTHLY_USD).toBe(proTier.monthlyPriceUsd);
+    expect(SECURITY_PRO_INCLUDED_DOMAINS).toBe(proTier.includedManagedDomains);
+    expect(SECURITY_MANAGED_PER_DOMAIN_MONTHLY_USD).toBe(
+      managedTier.monthlyPriceUsd
+    );
+    expect(SECURITY_OUTBOUND_DELIVERY_NOTE_SHORT).toBe(
+      OUTBOUND_DELIVERY_NOTE_SHORT
+    );
+
+    let count = 0;
+    for (const scenarioId of SECURITY_SCENARIO_IDS) {
+      for (const domainId of SECURITY_DOMAIN_IDS) {
+        for (const roleId of SECURITY_ROLE_IDS) {
+          for (const postureId of SECURITY_POSTURE_IDS) {
+            count += 1;
+            const sel = { scenarioId, domainId, roleId, postureId };
+            const md = formatSecurityInspectionMarkdown(sel);
+            expect(formatSecurityInspectionMarkdown(sel)).toBe(md);
+
+            // Exact 1 fenced text block (2 triple-backtick delimiters — zero fence breakout)
+            expect((md.match(/```/g) ?? []).length).toBe(2);
+            expect(CONTROL_OR_HTML_RE.test(md)).toBe(false);
+            expect(SECRET_OR_PII_RE.test(md)).toBe(false);
+            expect(FORBIDDEN_SECURITY_CLAIMS_RE.test(md)).toBe(false);
+
+            // Bare canonical reopen URL matches buildSecurityInspectorShareUrl verbatim (no <...>)
+            const expectedUrl = buildSecurityInspectorShareUrl(sel);
+            expect(md).toContain(
+              `- **Reopen in Security Inspector:** ${expectedUrl}`
+            );
+            expect(md).not.toContain(`<${expectedUrl}>`);
+
+            // Exact 4-gate summary parity with evaluateSecurityInspection (strictly 3 columns, zero unescaped pipes)
+            const trace = evaluateSecurityInspection(sel);
+            expect(Object.isFrozen(trace.selection)).toBe(true);
+            for (const step of trace.steps) {
+              const row = `| ${step.stepTitle} | \`${step.badge}\` | ${step.summary} |`;
+              expect(md).toContain(row);
+              expect(row.split("|")).toHaveLength(5);
+            }
+
+            // Never leaks synthetic envelope or SPKI DER blobs into Markdown brief
+            expect(md).not.toContain(trace.domain.envelope);
+            expect(md).not.toContain(trace.domain.spkiBase64);
+
+            // Attachment fetchUrl stays backticked in prose so only canonical reopen URL is bare
+            expect(md).toContain(`fetch URL \`${trace.scenario.fetchUrl}\``);
+
+            // Exact 16-line security trace embedded verbatim inside single fenced text block
+            const renderedTrace = formatSecurityTraceOutput(sel);
+            expect(renderedTrace.split("\n")).toHaveLength(
+              SECURITY_TRACE_LINE_COUNT
+            );
+            expect(md).toContain(`\`\`\`text\n${renderedTrace}\n\`\`\``);
+
+            // Published pricing parity strictly matching lib/pricing-tiers.ts (only $0, $8, $80)
+            expect(md).toContain(
+              `| ${freeTier.name} | ${freeTier.price}${freeTier.period} |`
+            );
+            expect(md).toContain(
+              `| ${proTier.name} | ${proTier.price}${proTier.period} |`
+            );
+            expect(md).toContain(
+              `| ${managedTier.name} | ${managedTier.price}${managedTier.period} |`
+            );
+            expect(md).toContain(
+              `| ${selfHostedTier.name} | ${selfHostedTier.price} (${selfHostedTier.period}) |`
+            );
+            expect(md).toContain(`> ${OUTBOUND_DELIVERY_NOTE_SHORT}`);
+            for (const lit of md.match(/(?<!\\)\$\d[\d,.]*/g) ?? []) {
+              expect(["$0", "$8", "$80"]).toContain(lit);
+            }
+          }
+        }
+      }
+    }
+    expect(count).toBe(90);
+
+    // Untrusted shareUrl injection fails closed cleanly
+    const baselineSel = {
+      scenarioId: "attachment-ssrf",
+      domainId: "ops.example.com",
+      roleId: "readonly",
+      postureId: "rollover-recheck",
+    };
+    const baseline = formatSecurityInspectionMarkdown(baselineSel);
+    const adversarialUrls = [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "https://evil.example/docs/security?token=whsec_fake#security-architecture-inspector",
+      "https://mail.hustlelaunch.com/docs/security#security-architecture-inspector\r\n<img src=x onerror=alert(1)>",
+      "https://mail.hustlelaunch.com/docs/security#security-architecture-inspector\n```\nEVIL",
+    ];
+    for (const evilUrl of adversarialUrls) {
+      expect(formatSecurityInspectionMarkdown(baselineSel, evilUrl)).toBe(
+        baseline
+      );
+    }
+
+    // Null/undefined/primitive/array, Object.create(null), inherited-prototype poisoning & prototype keys
+    const defaultMd = formatSecurityInspectionMarkdown(
+      DEFAULT_SECURITY_SELECTION
+    );
+    expect(formatSecurityInspectionMarkdown()).toBe(defaultMd);
+    expect(formatSecurityInspectionMarkdown(null)).toBe(defaultMd);
+    expect(formatSecurityInspectionMarkdown("bad-string")).toBe(defaultMd);
+    expect(formatSecurityInspectionMarkdown(["clean-verified"])).toBe(defaultMd);
+    expect(evaluateSecurityInspection().selection).toEqual(
+      DEFAULT_SECURITY_SELECTION
+    );
+    expect(evaluateSecurityInspection(null).selection).toEqual(
+      DEFAULT_SECURITY_SELECTION
+    );
+    expect(formatSecurityTraceOutput(null)).toBe(
+      formatSecurityTraceOutput(DEFAULT_SECURITY_SELECTION)
+    );
+
+    const nullProtoValid = Object.assign(Object.create(null), {
+      scenarioId: "dkim-fault",
+      domainId: "ops.example.com",
+      roleId: "member",
+      postureId: "secret-missing",
+    });
+    expect(normalizeSecuritySelection(nullProtoValid)).toEqual({
+      scenarioId: "dkim-fault",
+      domainId: "ops.example.com",
+      roleId: "member",
+      postureId: "secret-missing",
+    });
+    expect(Object.isFrozen(normalizeSecuritySelection(nullProtoValid))).toBe(
+      true
+    );
+    expect(formatSecurityInspectionMarkdown(nullProtoValid)).toContain(
+      "sec_scenario=dkim-fault&sec_domain=ops.example.com&sec_role=member&sec_posture=secret-missing#security-architecture-inspector"
+    );
+
+    const inheritedPoison = Object.create({
+      scenarioId: "svix-replay",
+      domainId: "ops.example.com",
+      roleId: "readonly",
+      postureId: "secret-missing",
+    });
+    expect(normalizeSecuritySelection(inheritedPoison)).toEqual(
+      DEFAULT_SECURITY_SELECTION
+    );
+    expect(formatSecurityInspectionMarkdown(inheritedPoison)).toBe(defaultMd);
+    expect(evaluateSecurityInspection(inheritedPoison).selection).toEqual(
+      DEFAULT_SECURITY_SELECTION
+    );
+    expect(formatSecurityTraceOutput(inheritedPoison)).toBe(
+      formatSecurityTraceOutput(DEFAULT_SECURITY_SELECTION)
+    );
+    expect(buildSecurityInspectorShareUrl(inheritedPoison)).toBe(
+      buildSecurityInspectorShareUrl(DEFAULT_SECURITY_SELECTION)
+    );
+    expect(
+      formatSecurityInspectionMarkdown({
+        scenarioId: "__proto__",
+        domainId: "constructor",
+        roleId: "toString",
+        postureId: "hasOwnProperty",
+      })
+    ).toBe(defaultMd);
   });
 
   test("/docs/security modules enforce zero network, zero storage, zero history mutations, zero free-text PII, zero private imports, zero invented certifications, and clean cross-links", () => {
@@ -5894,8 +6301,11 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
       expect(codeOnly).not.toMatch(/\buseSearchParams\b/);
       expect(codeOnly).not.toMatch(/\b(?:pushState|replaceState)\b/);
       expect(codeOnly).not.toMatch(/<form\b/i);
-      expect(codeOnly).not.toMatch(/<textarea\b/i);
+      expect(codeOnly).not.toMatch(/<select\b/i);
       expect(codeOnly).not.toMatch(/\bcontentEditable\b/i);
+      expect(codeOnly).not.toMatch(
+        /type\s*=\s*["'](?:email|url|search|tel|password)["']/
+      );
       expect(codeOnly).not.toMatch(/from\s*["']next\/link["']/);
       expect(codeOnly).not.toMatch(/from\s*["']next\/navigation["']/);
       expect(codeOnly).not.toMatch(/from\s*["']next\/headers["']/);
@@ -5915,7 +6325,7 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
 
       if (rel === "lib/security-engine.ts") {
         expect(codeOnly).not.toMatch(/window\.location|\blocation\.search\b/);
-        expect(codeOnly).not.toMatch(/<input\b/i);
+        expect(codeOnly).not.toMatch(/<input\b|<textarea\b/i);
       } else if (
         rel === "components/marketing/security-architecture-inspector.tsx"
       ) {
@@ -5926,11 +6336,23 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
         expect(codeOnly).not.toMatch(/window\.location(?:\.search)?\s*=/);
         expect(codeOnly).toContain("onBlur={handleLinkFallbackBlur}");
         expect(codeOnly).toContain("onMouseDown={handleLinkFallbackMouseDown}");
+        expect(codeOnly).toContain("onBlur={handleMarkdownFallbackBlur}");
+        expect(codeOnly).toContain(
+          "onMouseDown={handleMarkdownFallbackMouseDown}"
+        );
+        expect(codeOnly).toContain("onKeyDown={handleMarkdownFallbackKeyDown}");
         expect(codeOnly).toContain("e.currentTarget.contains(nextFocused)");
         expect(codeOnly).toContain("document.hasFocus()");
         expect(codeOnly).toContain('aria-live="polite"');
+        expect(codeOnly).toContain('aria-atomic="true"');
         expect(codeOnly).toContain("sec-copy-link");
+        expect(codeOnly).toContain("sec-copy-markdown");
         expect(codeOnly).toContain("sec-link-fallback-input");
+        expect(codeOnly).toContain("sec-markdown-fallback-textarea");
+        expect(codeOnly).toContain("security_markdown_copied");
+        expect(codeOnly).toContain("copyTimerRef");
+        expect(codeOnly).toContain("linkCopyTimerRef");
+        expect(codeOnly).toContain("markdownCopyTimerRef");
 
         const inputTags = extractJsxSelfClosingTags(codeOnly, "input");
         expect(inputTags).toHaveLength(1);
@@ -5940,10 +6362,20 @@ describe("pure-client SecurityArchitectureInspector & /docs/security playbook (C
         expect(inputTags[0]).not.toMatch(
           /\b(?:onChange|onInput|defaultValue)\s*=/
         );
+
+        const textareaTags = extractJsxSelfClosingTags(codeOnly, "textarea");
+        expect(textareaTags).toHaveLength(1);
+        expect(codeOnly).not.toMatch(/<\/textarea>/i);
+        expect(textareaTags[0]).toMatch(/\bvalue=\{/);
+        expect(textareaTags[0]).toMatch(/\breadOnly\b/);
+        expect(textareaTags[0]).toMatch(/\bspellCheck=\{false\}/);
+        expect(textareaTags[0]).not.toMatch(
+          /\b(?:onChange|onInput|defaultValue)\s*=/
+        );
       } else {
         expect(codeOnly).not.toMatch(/\bURLSearchParams\b/);
         expect(codeOnly).not.toMatch(/window\.location|\blocation\.search\b/);
-        expect(codeOnly).not.toMatch(/<input\b/i);
+        expect(codeOnly).not.toMatch(/<input\b|<textarea\b/i);
       }
     }
 
@@ -6365,6 +6797,8 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
       "?dlv_plan=pro&dlv_plan=free",
       "?dlv_mode=queued&dlv_mode=direct",
       "?dlv_scenario=transient-429&dlv_mode=queued&dlv_mode=direct",
+      "?dlv%5Fplan=free&dlv_plan=pro",
+      "?dlv_plan=free%00&dlv_mode=direct",
     ];
     for (const dup of dlvDuplicateQueries) {
       const parsed = parseDeliverabilitySearchParams(dup);
@@ -6429,6 +6863,246 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
         }
       }
     }
+
+    // Bidirectional 10-way cross-prefix non-collision & reverse HPP-DoS guard for dlv_*
+    const dlvForeignOnlyQuery =
+      "?preset=agency-multi-domain&domains=4&mailboxes=30&mode=managed&rate=6&sh_preset=solo&cli_cmd=deploy&sec_scenario=dkim-fault&api_ep=post-api-send&api_tab=markdown&dns_provider=route53&sr_spam=strict&pg_catchall=1&chk_mode=byo";
+    expect(parseDeliverabilitySearchParams(dlvForeignOnlyQuery)).toEqual({
+      ...DEFAULT_DELIVERABILITY_SELECTION,
+      hasExplicitParams: false,
+    });
+    expect(
+      parseDeliverabilitySearchParams(
+        "?preset=solo-founder&preset=growing-team&sh_domains=1&sh_domains=2&cli_tab=command&cli_tab=config&sec_role=owner&sec_role=readonly&api_ep=post-api-send&api_ep=get-api-dns-domain&dns_provider=cloudflare&dns_provider=route53&sr_spam=strict&sr_spam=off&pg_preset=solo&pg_preset=saas&chk_mode=pro&chk_mode=byo&dlv_scenario=transient-429&dlv_domain=resend-pending&dlv_plan=pro&dlv_mode=direct"
+      )
+    ).toEqual({
+      scenarioId: "transient-429",
+      domainState: "resend-pending",
+      planId: "pro",
+      deliveryMode: "direct",
+      hasExplicitParams: true,
+    });
+    const dlvOnlyQuery =
+      "?dlv_scenario=hard-bounce-suppressed&dlv_domain=resend-failed&dlv_plan=free&dlv_mode=direct";
+    expect(parseMailboxEstimatorSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseSelfHostingPlannerSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseCliBuilderSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseSecurityInspectorSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseApiBuilderSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseDnsFormatterSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseSpamRoutingSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parsePlaygroundSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+    expect(parseDomainReadinessSearchParams(dlvOnlyQuery).hasExplicitParams).toBe(false);
+
+    const dupDlvPrefix =
+      "dlv_scenario=transient-429&dlv_scenario=soft-bounce&dlv_mode=queued&dlv_mode=direct";
+    expect(
+      parseMailboxEstimatorSearchParams(`?${dupDlvPrefix}&domains=3`).domains
+    ).toBe(3);
+    expect(
+      parseSelfHostingPlannerSearchParams(`?${dupDlvPrefix}&sh_domains=4`)
+        .domains
+    ).toBe(4);
+    expect(
+      parseCliBuilderSearchParams(`?${dupDlvPrefix}&cli_cmd=dns`).commandId
+    ).toBe("dns");
+    expect(
+      parseSecurityInspectorSearchParams(`?${dupDlvPrefix}&sec_role=readonly`)
+        .roleId
+    ).toBe("readonly");
+    expect(
+      parseApiBuilderSearchParams(`?${dupDlvPrefix}&api_tab=markdown`).activeTab
+    ).toBe("markdown");
+    expect(
+      parseDnsFormatterSearchParams(`?${dupDlvPrefix}&dns_provider=route53`)
+        .provider
+    ).toBe("route53");
+    expect(
+      parseSpamRoutingSearchParams(`?${dupDlvPrefix}&sr_spam=strict`).spamMode
+    ).toBe("strict");
+    expect(
+      parsePlaygroundSearchParams(`?${dupDlvPrefix}&pg_catchall=1`)
+        .catchAllEnabled
+    ).toBe(true);
+    expect(
+      parseDomainReadinessSearchParams(`?${dupDlvPrefix}&chk_mode=byo`).mode
+    ).toBe("byo");
+  });
+
+  test("formatDeliverabilityMarkdown outputs deterministic zero-PII Markdown traces across all 80 states with 1:1 pricing parity and neutralizes poisoned inputs & shareUrl injection", () => {
+    const SECRET_OR_PII_RE =
+      /\b(?:re|sk|pk|whsec|ghp|github_pat)_[A-Za-z0-9_-]*|sk-or-|-----BEGIN|\beyJ[A-Za-z0-9_-]{8,}\.|\bBearer\s+|\bapiKey\b|(?:RESEND_API_KEY|SENT_RECEIPT_SECRET|RESEND_WEBHOOK_SECRET|DKIM_ENCRYPTION_KEY)\s*=/;
+    const CONTROL_OR_HTML_RE =
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|<(?:script|img|iframe|svg|a\b|div\b|span\b)/i;
+    const FORBIDDEN_COMPLIANCE_RE =
+      /\b(?:SOC\s*[123]|ISO(?:\/IEC)?\s*270(?:01|17|18)|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|HITRUST|FIPS\s*140|BAA|E2EE|end-to-end\s+encrypt\w*|zero[- ]knowledge)\b/i;
+
+    // 1:1 mirrored pricing constant parity against canonical lib/pricing-tiers.ts
+    const freeTier = getPricingTier("free");
+    const proTier = getPricingTier("pro");
+    const managedTier = getPricingTier("managed");
+    const selfHostedTier = getPricingTier("self-hosted");
+    expect(DELIVERABILITY_FREE_MONTHLY_USD).toBe(freeTier.monthlyPriceUsd);
+    expect(DELIVERABILITY_PRO_MONTHLY_USD).toBe(proTier.monthlyPriceUsd);
+    expect(DELIVERABILITY_PRO_INCLUDED_DOMAINS).toBe(
+      proTier.includedManagedDomains
+    );
+    expect(DELIVERABILITY_MANAGED_PER_DOMAIN_MONTHLY_USD).toBe(
+      managedTier.monthlyPriceUsd
+    );
+    expect(DELIVERABILITY_OUTBOUND_DELIVERY_NOTE_SHORT).toBe(
+      OUTBOUND_DELIVERY_NOTE_SHORT
+    );
+
+    let count = 0;
+    for (const scenarioId of DELIVERABILITY_SCENARIO_IDS) {
+      for (const domainState of DELIVERABILITY_DOMAIN_STATES) {
+        for (const planId of DELIVERABILITY_PLAN_IDS) {
+          for (const deliveryMode of DELIVERABILITY_MODE_IDS) {
+            count += 1;
+            const sel = { scenarioId, domainState, planId, deliveryMode };
+            const md = formatDeliverabilityMarkdown(sel);
+            expect(formatDeliverabilityMarkdown(sel)).toBe(md);
+
+            // Exact 1 fenced text block (2 triple-backtick delimiters — zero fence breakout)
+            expect((md.match(/```/g) ?? []).length).toBe(2);
+            expect(CONTROL_OR_HTML_RE.test(md)).toBe(false);
+            expect(SECRET_OR_PII_RE.test(md)).toBe(false);
+            expect(FORBIDDEN_COMPLIANCE_RE.test(md)).toBe(false);
+
+            // Bare canonical reopen URL matches buildDeliverabilityShareUrl verbatim (no <...>)
+            const expectedUrl = buildDeliverabilityShareUrl(sel);
+            expect(md).toContain(`- **Reopen in Simulator:** ${expectedUrl}`);
+            expect(md).not.toContain(`<${expectedUrl}>`);
+
+            // Exact 4-step trace parity with evaluateDeliverabilityTrace (3 columns, zero unescaped pipes)
+            const trace = evaluateDeliverabilityTrace(sel);
+            expect(Object.isFrozen(trace.selection)).toBe(true);
+            for (const step of trace.steps) {
+              const row = `| ${step.stepTitle} | \`${step.badge}\` | ${step.summary} |`;
+              expect(md).toContain(row);
+              expect(row.split("|")).toHaveLength(5);
+            }
+
+            // Effective From (incl. angle-bracket fallback sender) is wrapped in inline backticks
+            expect(md).toContain(`- **Effective From:** \`${trace.effectiveFrom}\``);
+            expect(md).toContain(
+              `- **Server-Locked Reply-To:** \`${trace.lockedReplyTo}\``
+            );
+            expect(md).toContain(
+              `- **Recipient Fixture:** \`${trace.scenario.recipientEmail}\``
+            );
+
+            // Exact 16-line trace output embedded verbatim inside single fenced text block
+            const renderedTrace = formatDeliverabilityTraceOutput(sel);
+            expect(renderedTrace.split("\n")).toHaveLength(
+              DELIVERABILITY_TRACE_LINE_COUNT
+            );
+            expect(md).toContain(`\`\`\`text\n${renderedTrace}\n\`\`\``);
+
+            // Published pricing parity strictly matching lib/pricing-tiers.ts (only $0, $8, $80)
+            expect(md).toContain(
+              `| ${freeTier.name} | ${freeTier.price}${freeTier.period} |`
+            );
+            expect(md).toContain(
+              `| ${proTier.name} | ${proTier.price}${proTier.period} |`
+            );
+            expect(md).toContain(
+              `| ${managedTier.name} | ${managedTier.price}${managedTier.period} |`
+            );
+            expect(md).toContain(
+              `| ${selfHostedTier.name} | ${selfHostedTier.price} (${selfHostedTier.period}) |`
+            );
+            expect(md).toContain(`> ${OUTBOUND_DELIVERY_NOTE_SHORT}`);
+            for (const lit of md.match(/(?<!\\)\$\d[\d,.]*/g) ?? []) {
+              expect(["$0", "$8", "$80"]).toContain(lit);
+            }
+          }
+        }
+      }
+    }
+    expect(count).toBe(80);
+
+    // Untrusted shareUrl injection fails closed cleanly
+    const baselineSel = {
+      scenarioId: "transient-429",
+      domainState: "resend-pending",
+      planId: "pro",
+      deliveryMode: "queued",
+    };
+    const baseline = formatDeliverabilityMarkdown(baselineSel);
+    const adversarialUrls = [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "https://evil.example/docs/deliverability?email=victim@corp.com#outbound-deliverability-simulator",
+      "https://mail.hustlelaunch.com/docs/deliverability#outbound-deliverability-simulator\r\n<img src=x onerror=alert(1)>",
+      "https://mail.hustlelaunch.com/docs/deliverability#outbound-deliverability-simulator\n```\nEVIL",
+    ];
+    for (const evilUrl of adversarialUrls) {
+      expect(formatDeliverabilityMarkdown(baselineSel, evilUrl)).toBe(baseline);
+    }
+
+    // Null/undefined/primitive/array, Object.create(null), inherited-prototype poisoning & prototype keys
+    const defaultMd = formatDeliverabilityMarkdown(
+      DEFAULT_DELIVERABILITY_SELECTION
+    );
+    expect(formatDeliverabilityMarkdown()).toBe(defaultMd);
+    expect(formatDeliverabilityMarkdown(null)).toBe(defaultMd);
+    expect(formatDeliverabilityMarkdown("bad-string")).toBe(defaultMd);
+    expect(formatDeliverabilityMarkdown(["clean-delivery"])).toBe(defaultMd);
+    expect(evaluateDeliverabilityTrace(null).selection).toEqual(
+      DEFAULT_DELIVERABILITY_SELECTION
+    );
+    expect(formatDeliverabilityTraceOutput(null)).toBe(
+      formatDeliverabilityTraceOutput(DEFAULT_DELIVERABILITY_SELECTION)
+    );
+
+    const nullProtoValid = Object.assign(Object.create(null), {
+      scenarioId: "uncertain-expired",
+      domainState: "resend-failed",
+      planId: "pro",
+      deliveryMode: "direct",
+    });
+    expect(normalizeDeliverabilitySelection(nullProtoValid)).toEqual({
+      scenarioId: "uncertain-expired",
+      domainState: "resend-failed",
+      planId: "pro",
+      deliveryMode: "direct",
+    });
+    expect(
+      Object.isFrozen(normalizeDeliverabilitySelection(nullProtoValid))
+    ).toBe(true);
+    expect(formatDeliverabilityMarkdown(nullProtoValid)).toContain(
+      "dlv_scenario=uncertain-expired&dlv_domain=resend-failed&dlv_mode=direct#outbound-deliverability-simulator"
+    );
+
+    const inheritedPoison = Object.create({
+      scenarioId: "hard-bounce-suppressed",
+      domainState: "dns-unverified",
+      planId: "free",
+      deliveryMode: "direct",
+    });
+    expect(normalizeDeliverabilitySelection(inheritedPoison)).toEqual(
+      DEFAULT_DELIVERABILITY_SELECTION
+    );
+    expect(formatDeliverabilityMarkdown(inheritedPoison)).toBe(defaultMd);
+    expect(evaluateDeliverabilityTrace(inheritedPoison).selection).toEqual(
+      DEFAULT_DELIVERABILITY_SELECTION
+    );
+    expect(formatDeliverabilityTraceOutput(inheritedPoison)).toBe(
+      formatDeliverabilityTraceOutput(DEFAULT_DELIVERABILITY_SELECTION)
+    );
+    expect(buildDeliverabilityShareUrl(inheritedPoison)).toBe(
+      buildDeliverabilityShareUrl(DEFAULT_DELIVERABILITY_SELECTION)
+    );
+    expect(
+      formatDeliverabilityMarkdown({
+        scenarioId: "__proto__",
+        domainState: "constructor",
+        planId: "toString",
+        deliveryMode: "hasOwnProperty",
+      })
+    ).toBe(defaultMd);
   });
 
   test("/docs/deliverability modules enforce zero network, zero storage, read-only location.search, zero editable PII, zero private imports, and clean cross-links", () => {
@@ -6467,8 +7141,11 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
       expect(codeOnly).not.toMatch(/\bwindow\.history\b/);
       expect(codeOnly).not.toMatch(/\b(?:pushState|replaceState)\b/);
       expect(codeOnly).not.toMatch(/<form\b/i);
-      expect(codeOnly).not.toMatch(/<textarea\b/i);
+      expect(codeOnly).not.toMatch(/<select\b/i);
       expect(codeOnly).not.toMatch(/\bcontentEditable\b/i);
+      expect(codeOnly).not.toMatch(
+        /type\s*=\s*["'](?:email|url|search|tel|password)["']/
+      );
       expect(codeOnly).not.toMatch(/from\s*["']next\/link["']/);
       expect(codeOnly).not.toMatch(/from\s*["']next\/navigation["']/);
       expect(codeOnly).not.toMatch(
@@ -6486,7 +7163,7 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
 
       if (rel === "lib/deliverability-engine.ts") {
         expect(codeOnly).not.toMatch(/window\.location|\blocation\.search\b/);
-        expect(codeOnly).not.toMatch(/<input\b/i);
+        expect(codeOnly).not.toMatch(/<input\b|<textarea\b/i);
       } else if (
         rel === "components/marketing/outbound-deliverability-simulator.tsx"
       ) {
@@ -6497,11 +7174,22 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
         expect(codeOnly).not.toMatch(/window\.location(?:\.search)?\s*=/);
         expect(codeOnly).toContain("onBlur={handleLinkFallbackBlur}");
         expect(codeOnly).toContain("onMouseDown={handleLinkFallbackMouseDown}");
+        expect(codeOnly).toContain("onBlur={handleMarkdownFallbackBlur}");
+        expect(codeOnly).toContain(
+          "onMouseDown={handleMarkdownFallbackMouseDown}"
+        );
+        expect(codeOnly).toContain("onKeyDown={handleMarkdownFallbackKeyDown}");
         expect(codeOnly).toContain("e.currentTarget.contains(nextFocused)");
         expect(codeOnly).toContain("document.hasFocus()");
         expect(codeOnly).toContain('aria-live="polite"');
+        expect(codeOnly).toContain('aria-atomic="true"');
         expect(codeOnly).toContain("deliv-copy-link");
+        expect(codeOnly).toContain("deliv-copy-markdown");
         expect(codeOnly).toContain("deliv-link-fallback-input");
+        expect(codeOnly).toContain("deliv-markdown-fallback-textarea");
+        expect(codeOnly).toContain("copyTimerRef");
+        expect(codeOnly).toContain("linkCopyTimerRef");
+        expect(codeOnly).toContain("markdownCopyTimerRef");
 
         const inputTags = extractJsxSelfClosingTags(codeOnly, "input");
         expect(inputTags).toHaveLength(1);
@@ -6509,10 +7197,20 @@ describe("pure-client OutboundDeliverabilitySimulator & /docs/deliverability pla
         expect(inputTags[0]).toMatch(/\breadOnly\b/);
         expect(inputTags[0]).toMatch(/\bspellCheck=\{false\}/);
         expect(inputTags[0]).not.toMatch(/\b(?:onChange|onInput|defaultValue)\s*=/);
+
+        const textareaTags = extractJsxSelfClosingTags(codeOnly, "textarea");
+        expect(textareaTags).toHaveLength(1);
+        expect(codeOnly).not.toMatch(/<\/textarea>/i);
+        expect(textareaTags[0]).toMatch(/\bvalue=\{/);
+        expect(textareaTags[0]).toMatch(/\breadOnly\b/);
+        expect(textareaTags[0]).toMatch(/\bspellCheck=\{false\}/);
+        expect(textareaTags[0]).not.toMatch(
+          /\b(?:onChange|onInput|defaultValue)\s*=/
+        );
       } else {
         expect(codeOnly).not.toMatch(/\bURLSearchParams\b/);
         expect(codeOnly).not.toMatch(/window\.location|\blocation\.search\b/);
-        expect(codeOnly).not.toMatch(/<input\b/i);
+        expect(codeOnly).not.toMatch(/<input\b|<textarea\b/i);
       }
     }
 
@@ -9491,7 +10189,7 @@ describe("pure-client MailConfigPlayground (@hustlemail/config parity, zero-PII 
 });
 
 describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy", () => {
-  test("llms.txt covers all 41 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
+  test("llms.txt covers all 43 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
     const llmsPath = join(WEB_ROOT, "public/llms.txt");
     expect(existsSync(llmsPath)).toBe(true);
     const content = readFileSync(llmsPath, "utf8");
@@ -9535,12 +10233,14 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       : [rules.disallow];
 
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
-    expect(urlMatches.length).toBeGreaterThanOrEqual(43);
-    expect(content).toContain("all 41 public HTML URLs");
+    expect(urlMatches.length).toBeGreaterThanOrEqual(45);
+    expect(content).toContain("all 43 public HTML URLs");
     expect(content).toContain("Copy Markdown spec");
     expect(content).toContain("Copy Markdown checklist");
     expect(content).toContain("Copy Markdown trace");
-    // Per-line verification for /docs/dns (#formatter) and /docs/spam-and-routing (#simulator) Markdown exporters
+    expect(content).toContain("Copy Markdown brief");
+    expect(content).toContain("10/10 interactive Markdown exporters");
+    // Per-line verification for /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security & /docs/cli Markdown exporters
     const dnsLlmsLine = content
       .split("\n")
       .find((line) => line.includes(`(${SITE_URL}/docs/dns)`));
@@ -9553,6 +10253,30 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
     expect(srLlmsLine).toBeDefined();
     expect(srLlmsLine).toContain("Copy Markdown trace");
     expect(srLlmsLine).toContain("#simulator");
+    const dlvLlmsLine = content
+      .split("\n")
+      .find((line) => line.includes(`(${SITE_URL}/docs/deliverability)`));
+    expect(dlvLlmsLine).toBeDefined();
+    expect(dlvLlmsLine).toContain("Copy Markdown trace");
+    expect(dlvLlmsLine).toContain("#outbound-deliverability-simulator");
+    const secLlmsLine = content
+      .split("\n")
+      .find((line) => line.includes(`(${SITE_URL}/docs/security)`));
+    expect(secLlmsLine).toBeDefined();
+    expect(secLlmsLine).toContain("Copy Markdown brief");
+    expect(secLlmsLine).toContain("#security-architecture-inspector");
+    const cliLlmsLine = content
+      .split("\n")
+      .find((line) => line.includes(`(${SITE_URL}/docs/cli)`));
+    expect(cliLlmsLine).toBeDefined();
+    expect(cliLlmsLine).toContain("Copy Markdown");
+    expect(cliLlmsLine).toContain("#cli-command-builder");
+    expect(content).toContain(
+      `(${SITE_URL}/compare/hustlemail-vs-mxroute-for-domains)`
+    );
+    expect(content).toContain(
+      `(${SITE_URL}/use-cases/security-and-compliance-domain-email)`
+    );
     expect(content).toContain(
       `(${SITE_URL}/compare/self-hosted-oss-vs-managed-pro-email)`
     );
@@ -9924,7 +10648,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
     const FORBIDDEN_CLIENTS_RE =
       /\b(?:jennings|mack['’]?s?\s+shack|king['’]?s?\s+roofing|monarch)\b/i;
     const FORBIDDEN_COMPETITORS_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|zoho\s+mail|proton\s*mail)\b/i;
 
     const filesToScan = [
       "lib/pricing-tiers.ts",
@@ -10015,21 +10739,25 @@ describe("public isolation, link hygiene, and content compliance", () => {
     const FORBIDDEN_UNSCOPED_COMPETITORS_RE =
       /\b(?:google\s+workspace|microsoft\s+365|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_FASTMAIL_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|migadu|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|migadu|mxroute|zoho\s+mail|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_ZOHO_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_MIGADU_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|mxroute|zoho\s+mail|proton\s*mail)\b/i;
+    const FORBIDDEN_EXCEPT_MXROUTE_RE =
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|zoho\s+mail|proton\s*mail)\b/i;
     const COMPETITOR_SCOPED_FILES = new Set([
       "lib/acquisition-slugs.ts",
       "lib/acquisition-pages.ts",
       "public/llms.txt",
     ]);
     const FORBIDDEN_NON_MIGRATION_COMPETITORS_RE =
-      /\b(?:migadu|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:migadu|mxroute|zoho\s+mail|proton\s*mail)\b/i;
     const ALLOWED_DOLLAR_LITERALS = new Set(["$0", "$8", "$80"]);
     const FORBIDDEN_MIGRATION_PRICING_RE =
       /\b(?:USD|price|pricing|cost|cheaper|per[- ]seat|per[- ]user|\/mo(?:nth)?|billing)\b|\$/i;
+    const FORBIDDEN_EXTENDED_COMPLIANCE_RE =
+      /\b(?:SOC\s*[123]|ISO(?:\/IEC)?\s*270(?:01|17|18)|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|HITRUST|FIPS\s*140|BAA|E2EE|end-to-end\s+encrypt\w*|zero[- ]knowledge|(?:audit-)?certified)\b/i;
 
     for (const rel of filesToScan) {
       const src = readFileSync(join(WEB_ROOT, rel), "utf8");
@@ -10042,7 +10770,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       }
     }
 
-    // Strict 3-way per-page mutual exclusion across Fastmail, Zoho Mail & Migadu; all other pages/hubs forbid all competitors
+    // Strict 4-way per-page mutual exclusion across Fastmail, Zoho Mail, Migadu & MXroute; all other pages/hubs forbid all competitors
     for (const nonScopedPayload of [
       JSON.stringify(COMPARE_HUB_FAQS),
       JSON.stringify(USE_CASES_HUB_META),
@@ -10051,7 +10779,8 @@ describe("public isolation, link hygiene, and content compliance", () => {
         (p) =>
           p.slug !== "hustlemail-vs-fastmail-for-teams" &&
           p.slug !== "hustlemail-vs-zoho-mail-for-teams" &&
-          p.slug !== "hustlemail-vs-migadu-for-domains"
+          p.slug !== "hustlemail-vs-migadu-for-domains" &&
+          p.slug !== "hustlemail-vs-mxroute-for-domains"
       ).map((p) => JSON.stringify(p)),
       ...USE_CASE_PAGES.map((p) => JSON.stringify(p)),
     ]) {
@@ -10063,7 +10792,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
     );
     expect(FORBIDDEN_EXCEPT_FASTMAIL_RE.test(fastmailPageJson)).toBe(false);
     expect(fastmailPageJson).not.toMatch(
-      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com/i
+      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net/i
     );
 
     const zohoPageJson = JSON.stringify(
@@ -10071,7 +10800,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
     );
     expect(FORBIDDEN_EXCEPT_ZOHO_RE.test(zohoPageJson)).toBe(false);
     expect(zohoPageJson).not.toMatch(
-      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|gmail\.com|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i
+      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|gmail\.com|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i
     );
 
     const migaduPage = getComparePage("hustlemail-vs-migadu-for-domains");
@@ -10085,7 +10814,21 @@ describe("public isolation, link hygiene, and content compliance", () => {
     const migaduPageJson = JSON.stringify(migaduPage);
     expect(FORBIDDEN_EXCEPT_MIGADU_RE.test(migaduPageJson)).toBe(false);
     expect(migaduPageJson).not.toMatch(
-      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|gmail\.com|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i
+      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|gmail\.com|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i
+    );
+
+    const mxroutePage = getComparePage("hustlemail-vs-mxroute-for-domains");
+    expect(mxroutePage).toBeDefined();
+    expect(mxroutePage.defaultEstimatorPreset).toBe("growing-team");
+    expect(mxroutePage.title.length).toBeLessThanOrEqual(48);
+    expect(mxroutePage.metaTitle.length).toBeLessThanOrEqual(47);
+    expect(mxroutePage.metaDescription.length).toBeGreaterThanOrEqual(120);
+    expect(mxroutePage.metaDescription.length).toBeLessThanOrEqual(160);
+    expect(mxroutePage.ogBadges).toHaveLength(3);
+    const mxroutePageJson = JSON.stringify(mxroutePage);
+    expect(FORBIDDEN_EXCEPT_MXROUTE_RE.test(mxroutePageJson)).toBe(false);
+    expect(mxroutePageJson).not.toMatch(
+      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|gmail\.com|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i
     );
 
     const startupMigrationPage = getUseCasePage(
@@ -10105,25 +10848,54 @@ describe("public isolation, link hygiene, and content compliance", () => {
     const startupMigrationJson = JSON.stringify(startupMigrationPage);
     expect(FORBIDDEN_COMPETITORS_RE.test(startupMigrationJson)).toBe(false);
     expect(startupMigrationJson).not.toMatch(
-      /fastmail\.com|zoho\.com|migadu\.com|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i
+      /fastmail\.com|zoho\.com|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i
+    );
+
+    const securityCompliancePage = getUseCasePage(
+      "security-and-compliance-domain-email"
+    );
+    expect(securityCompliancePage).toBeDefined();
+    expect(securityCompliancePage.defaultEstimatorPreset).toBe("growing-team");
+    expect(securityCompliancePage.title.length).toBeLessThanOrEqual(48);
+    expect(securityCompliancePage.metaTitle.length).toBeLessThanOrEqual(47);
+    expect(
+      securityCompliancePage.metaDescription.length
+    ).toBeGreaterThanOrEqual(120);
+    expect(securityCompliancePage.metaDescription.length).toBeLessThanOrEqual(
+      160
+    );
+    expect(securityCompliancePage.ogBadges).toHaveLength(3);
+    const securityComplianceJson = JSON.stringify(securityCompliancePage);
+    expect(FORBIDDEN_COMPETITORS_RE.test(securityComplianceJson)).toBe(false);
+    expect(FORBIDDEN_EXTENDED_COMPLIANCE_RE.test(securityComplianceJson)).toBe(
+      false
+    );
+    expect(securityComplianceJson).not.toMatch(
+      /fastmail\.com|zoho\.com|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i
     );
 
     const llmsLines = readFileSync(join(WEB_ROOT, "public/llms.txt"), "utf8").split("\n");
     for (const line of llmsLines) {
+      expect(FORBIDDEN_EXTENDED_COMPLIANCE_RE.test(line)).toBe(false);
       if (line.includes("/compare/hustlemail-vs-fastmail-for-teams")) {
         expect(FORBIDDEN_EXCEPT_FASTMAIL_RE.test(line)).toBe(false);
         expect(line).not.toMatch(
-          /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b|fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com/i
+          /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b|fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net/i
         );
       } else if (line.includes("/compare/hustlemail-vs-zoho-mail-for-teams")) {
         expect(FORBIDDEN_EXCEPT_ZOHO_RE.test(line)).toBe(false);
         expect(line).not.toMatch(
-          /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b|fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|gmail\.com/i
+          /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b|fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|gmail\.com/i
         );
       } else if (line.includes("/compare/hustlemail-vs-migadu-for-domains")) {
         expect(FORBIDDEN_EXCEPT_MIGADU_RE.test(line)).toBe(false);
         expect(line).not.toMatch(
-          /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b|fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|gmail\.com/i
+          /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b|fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|gmail\.com/i
+        );
+      } else if (line.includes("/compare/hustlemail-vs-mxroute-for-domains")) {
+        expect(FORBIDDEN_EXCEPT_MXROUTE_RE.test(line)).toBe(false);
+        expect(line).not.toMatch(
+          /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b|fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|gmail\.com/i
         );
       } else {
         expect(FORBIDDEN_COMPETITORS_RE.test(line)).toBe(false);
@@ -10439,6 +11211,12 @@ describe("public isolation, link hygiene, and content compliance", () => {
         )
       ) {
         expect(FORBIDDEN_EXCEPT_MIGADU_RE.test(payload)).toBe(false);
+      } else if (
+        payload.includes(
+          `"url":"${SITE_URL}/compare/hustlemail-vs-mxroute-for-domains"`
+        )
+      ) {
+        expect(FORBIDDEN_EXCEPT_MXROUTE_RE.test(payload)).toBe(false);
       } else {
         expect(FORBIDDEN_COMPETITORS_RE.test(payload)).toBe(false);
       }
