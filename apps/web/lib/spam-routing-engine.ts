@@ -27,6 +27,17 @@ export const MAX_SPAM_ROUTING_TOKEN_LENGTH = 48 as const;
 
 export const SIMULATOR_DOMAIN = "example.com" as const;
 
+/* -------------------------------------------------------------------------- */
+/*  Canonical Mirrored Pricing Constants (1:1 Tested Against pricing-tiers)   */
+/* -------------------------------------------------------------------------- */
+
+export const SPAM_ROUTING_FREE_MONTHLY_USD = 0 as const;
+export const SPAM_ROUTING_PRO_MONTHLY_USD = 8 as const;
+export const SPAM_ROUTING_PRO_INCLUDED_DOMAINS = 1 as const;
+export const SPAM_ROUTING_MANAGED_PER_DOMAIN_MONTHLY_USD = 80 as const;
+export const SPAM_ROUTING_OUTBOUND_DELIVERY_NOTE_SHORT =
+  "Pro tier outbound is routed through Resend's shared IP infrastructure. Need additional managed domains or dedicated IP warming (roadmap)? Email support@hustlelaunch.com." as const;
+
 export const DEFAULT_SPAM_MODEL =
   "meta-llama/llama-3.2-3b-instruct:free" as const;
 export const DEFAULT_SPAM_THRESHOLD = 0.7 as const;
@@ -417,18 +428,46 @@ export const DEFAULT_SIMULATOR_SELECTION: SimulatorSelection = Object.freeze({
   storageProvider: "convex" as const,
 });
 
+function hasOwnSimProp(
+  obj: Record<string, unknown>,
+  key: string
+): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/**
+ * Prototype-safe, fail-closed selection normalizer shared across all simulator
+ * helpers (`buildSimulatorMailConfigObject`, `formatSimulatorMailConfigTs`,
+ * `evaluateSimulatorTrace`, `buildSpamRoutingShareUrl`, and
+ * `formatSpamRoutingMarkdown`).
+ */
 export function normalizeSimulatorSelection(
-  input: Partial<Record<keyof SimulatorSelection, unknown>>
+  rawInput?: Partial<Record<keyof SimulatorSelection, unknown>> | null
 ): SimulatorSelection {
-  return {
-    scenarioId: normalizeSimulatorScenarioId(input.scenarioId),
-    spamMode: normalizeSimulatorSpamMode(input.spamMode),
-    listOverride: normalizeSimulatorListOverride(input.listOverride),
-    largeFileStrategy: normalizeSimulatorLargeFileStrategy(
-      input.largeFileStrategy
-    ),
-    storageProvider: normalizeSimulatorStorageProvider(input.storageProvider),
-  };
+  const safe: Record<string, unknown> =
+    rawInput !== null &&
+    typeof rawInput === "object" &&
+    !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+
+  return Object.freeze({
+    scenarioId: hasOwnSimProp(safe, "scenarioId")
+      ? normalizeSimulatorScenarioId(safe.scenarioId)
+      : DEFAULT_SIMULATOR_SELECTION.scenarioId,
+    spamMode: hasOwnSimProp(safe, "spamMode")
+      ? normalizeSimulatorSpamMode(safe.spamMode)
+      : DEFAULT_SIMULATOR_SELECTION.spamMode,
+    listOverride: hasOwnSimProp(safe, "listOverride")
+      ? normalizeSimulatorListOverride(safe.listOverride)
+      : DEFAULT_SIMULATOR_SELECTION.listOverride,
+    largeFileStrategy: hasOwnSimProp(safe, "largeFileStrategy")
+      ? normalizeSimulatorLargeFileStrategy(safe.largeFileStrategy)
+      : DEFAULT_SIMULATOR_SELECTION.largeFileStrategy,
+    storageProvider: hasOwnSimProp(safe, "storageProvider")
+      ? normalizeSimulatorStorageProvider(safe.storageProvider)
+      : DEFAULT_SIMULATOR_SELECTION.storageProvider,
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -776,7 +815,7 @@ const SIMULATOR_BASE_ROUTES: Readonly<Record<string, readonly string[]>> =
  * 1:1 against `@hustlemail/config` `MailConfigSchema` across all 540 states.
  */
 export function buildSimulatorMailConfigObject(
-  input: Partial<Record<keyof SimulatorSelection, unknown>>
+  input?: Partial<Record<keyof SimulatorSelection, unknown>> | null
 ): SimulatorMailConfigObject {
   const sel = normalizeSimulatorSelection(input);
   const scenario = getSimulatorScenario(sel.scenarioId) ?? SIMULATOR_SCENARIOS[0];
@@ -823,7 +862,7 @@ export const SIMULATOR_SNIPPET_LINE_COUNT = 31 as const;
  * keys (`apiKey`, `auth`, `rules`) appear anywhere.
  */
 export function formatSimulatorMailConfigTs(
-  input: Partial<Record<keyof SimulatorSelection, unknown>>
+  input?: Partial<Record<keyof SimulatorSelection, unknown>> | null
 ): string {
   const cfg = buildSimulatorMailConfigObject(input);
   const bounceLine = cfg.attachments.bounceMessage
@@ -892,7 +931,7 @@ export interface SimulatorEvaluationTrace {
 }
 
 export function evaluateSimulatorTrace(
-  input: Partial<Record<keyof SimulatorSelection, unknown>>
+  input?: Partial<Record<keyof SimulatorSelection, unknown>> | null
 ): SimulatorEvaluationTrace {
   const selection = normalizeSimulatorSelection(input);
   const scenario =
@@ -1309,9 +1348,7 @@ export function parseSpamRoutingSearchParams(
 export function buildSpamRoutingShareUrl(
   rawInput?: Partial<Record<keyof SimulatorSelection, unknown>> | null
 ): string {
-  const safe =
-    rawInput !== null && typeof rawInput === "object" ? rawInput : {};
-  const normalized = normalizeSimulatorSelection(safe);
+  const normalized = normalizeSimulatorSelection(rawInput);
 
   const queryParts: string[] = [];
   if (normalized.scenarioId !== DEFAULT_SIMULATOR_SELECTION.scenarioId) {
@@ -1337,4 +1374,133 @@ export function buildSpamRoutingShareUrl(
 
   const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   return `${SPAM_ROUTING_SHARE_ORIGIN}${SPAM_ROUTING_CANONICAL_PATH}${queryString}#${SPAM_ROUTING_SIMULATOR_ANCHOR_ID}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Zero-PII Markdown Simulation Trace Exporter                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Generates a deterministic, zero-PII, RFC-2606 Markdown trace & config spec
+ * for the active `/docs/spam-and-routing#simulator` state:
+ * - Always normalizes inputs via `normalizeSimulatorSelection` (fail-closed on
+ *   `null`, primitives, arrays, inherited prototype properties, and unknown keys).
+ * - Always ignores untrusted `_shareUrl` and reconstructs the bare canonical
+ *   reopen URL deterministically via `buildSpamRoutingShareUrl(normalized)`.
+ * - Reuses `evaluateSimulatorTrace(normalized)` and `formatSimulatorMailConfigTs(normalized)`
+ *   verbatim inside a single fenced `ts` block (exact 2 triple-backtick delimiters).
+ * - Uses mirrored pricing constants 1:1 parity-tested against `lib/pricing-tiers.ts`
+ *   while preserving this engine's zero-import invariant.
+ */
+export function formatSpamRoutingMarkdown(
+  selection?: Partial<Record<keyof SimulatorSelection, unknown>> | null,
+  _shareUrl?: string
+): string {
+  void _shareUrl;
+  const normalized = normalizeSimulatorSelection(selection);
+  const trace = evaluateSimulatorTrace(normalized);
+  const tsSnippet = formatSimulatorMailConfigTs(normalized);
+  const safeShareUrl = buildSpamRoutingShareUrl(normalized);
+
+  const spamOpt =
+    getSimulatorSpamMode(normalized.spamMode) ?? SIMULATOR_SPAM_MODE_OPTIONS[1];
+  const listOpt =
+    SIMULATOR_LIST_OVERRIDE_OPTIONS.find(
+      (opt) => opt.id === normalized.listOverride
+    ) ?? SIMULATOR_LIST_OVERRIDE_OPTIONS[0];
+  const strategyOpt =
+    SIMULATOR_LARGE_FILE_STRATEGY_OPTIONS.find(
+      (opt) => opt.id === normalized.largeFileStrategy
+    ) ?? SIMULATOR_LARGE_FILE_STRATEGY_OPTIONS[0];
+  const storageOpt =
+    SIMULATOR_STORAGE_PROVIDER_OPTIONS.find(
+      (opt) => opt.id === normalized.storageProvider
+    ) ?? SIMULATOR_STORAGE_PROVIDER_OPTIONS[0];
+
+  const attachmentSummary = trace.scenario.attachment
+    ? `\`${trace.scenario.attachment.filename}\` (${trace.scenario.attachment.sizeLabel}, \`${trace.scenario.attachment.contentType}\`)`
+    : "None (0 KB)";
+
+  const resolvedRecipientsSummary = trace.resolvedRecipients
+    .map((recipient) => `\`${recipient}\``)
+    .join(", ");
+
+  const spamModeSummary =
+    spamOpt.provider === "none"
+      ? `${spamOpt.label} (\`${normalized.spamMode}\` · \`provider: "none"\`, threshold \`${spamOpt.threshold.toFixed(2)}\` kept schema-valid)`
+      : `${spamOpt.label} (\`${normalized.spamMode}\` · \`provider: "${spamOpt.provider}"\`, model \`${DEFAULT_SPAM_MODEL}\`, threshold \`${spamOpt.threshold.toFixed(2)}\`)`;
+
+  const listOverrideSummary =
+    normalized.listOverride === "default"
+      ? `${listOpt.label} (\`default\`)`
+      : `${listOpt.label} (\`${normalized.listOverride}\` targeting \`${trace.scenario.fromAddress}\`)`;
+
+  const stepTableLines = trace.steps.map(
+    (step) => `| ${step.stepTitle} | \`${step.badge}\` | ${step.summary} |`
+  );
+
+  const matchedRuleNames = trace.ruleEvaluation.matchedRuleIds
+    .map((id) => SIMULATOR_RULE_BY_ID.get(id)?.name ?? id)
+    .join(", ");
+
+  const ruleSummaryLine = trace.isSpam
+    ? "- **Pro Inbox Rules Outcome:** Skipped (message quarantined as spam; Convex Pro rules run strictly on `!isSpam` messages)."
+    : trace.isDeclarativeBounceRoute
+      ? "- **Pro Inbox Rules Outcome:** Skipped (declarative `noreply` bounce / no writable mailbox delivered)."
+      : trace.ruleEvaluation.matchedRuleIds.length === 0
+        ? "- **Pro Inbox Rules Outcome:** No enabled Pro rule matched; delivered unread to Inbox."
+        : `- **Pro Inbox Rules Outcome:** Matched ${matchedRuleNames} (labels: ${
+            trace.ruleEvaluation.appliedLabelIds.length > 0
+              ? trace.ruleEvaluation.appliedLabelIds
+                  .map((label) => `\`${label}\``)
+                  .join(", ")
+              : "none"
+          }; archived: \`${trace.ruleEvaluation.isArchived}\`; read: \`${trace.ruleEvaluation.isRead}\`; starred: \`${trace.ruleEvaluation.isStarred}\`).`;
+
+  return [
+    `# HustleMail Spam, Routing & Pro Inbox Rules Trace (\`${SIMULATOR_DOMAIN}\`)`,
+    "",
+    `> Generated locally in browser on synthetic RFC-2606 addresses (\`${SIMULATOR_DOMAIN}\`, \`example.org\`, \`example.net\`; zero PII, zero secret tokens). Provide \`RESEND_API_KEY\` and \`OPENROUTER_API_KEY\` via environment variables—never commit secrets to git.`,
+    "",
+    "## Simulation Configuration",
+    `- **Scenario:** ${trace.scenario.shortLabel} (\`${trace.scenario.id}\` · ${trace.scenario.tabSublabel})`,
+    `- **Envelope:** From \`${trace.scenario.fromAddress}\` -> To \`${trace.scenario.toAddress}\` · Subject: ${trace.scenario.subject}`,
+    `- **Attachment:** ${attachmentSummary}`,
+    `- **Synthetic AI Spam Score:** \`${trace.scenario.syntheticSpamScore.toFixed(2)}\` / \`1.00\``,
+    `- **Spam Mode:** ${spamModeSummary}`,
+    `- **Sender List Override:** ${listOverrideSummary}`,
+    `- **Large-File Strategy:** ${strategyOpt.label} (\`${normalized.largeFileStrategy}\`, \`maxSize: "${DEFAULT_CONFIG_MAX_ATTACHMENT_SIZE}"\`)`,
+    `- **Attachment Storage Provider:** ${storageOpt.label} (\`${normalized.storageProvider}\`)`,
+    `- **Resolved Route Recipients (\`getRouteRecipients\`):** ${resolvedRecipientsSummary}${trace.isDeclarativeBounceRoute ? " (declarative bounce convention)" : ""}`,
+    `- **Spam Verdict:** ${trace.isSpam ? "Quarantined as Spam (`isSpam: true`)" : "Clean (`isSpam: false`)"}`,
+    `- **Reopen in Simulator:** ${safeShareUrl}`,
+    "",
+    "## 4-Step Pipeline Evaluation Trace",
+    "| Stage | Verdict | Detail |",
+    "| --- | --- | --- |",
+    ...stepTableLines,
+    "",
+    ruleSummaryLine,
+    "",
+    `## Generated \`mail.config.ts\` (\`${SIMULATOR_DOMAIN}\`)`,
+    "```ts",
+    tsSnippet,
+    "```",
+    "",
+    "## Published HustleMail Pricing Tiers",
+    "| Tier | Published Price | Scope |",
+    "| --- | --- | --- |",
+    `| Free Forever | $${SPAM_ROUTING_FREE_MONTHLY_USD}/mo — forever | Bring your own API keys — unlimited domains, mailboxes, routes & rules |`,
+    `| Pro | $${SPAM_ROUTING_PRO_MONTHLY_USD}/month | Managed infrastructure (${SPAM_ROUTING_PRO_INCLUDED_DOMAINS} managed domain) — unlimited mailboxes, routes & rules |`,
+    `| Managed | $${SPAM_ROUTING_MANAGED_PER_DOMAIN_MONTHLY_USD}/domain/month | White glove service — migration & DNS assistance, 1TB bandwidth/mo |`,
+    `| Self-Hosted | Free (OSS) | Run it yourself — full MIT repository |`,
+    "",
+    `> ${SPAM_ROUTING_OUTBOUND_DELIVERY_NOTE_SHORT}`,
+    "",
+    "## Local Validation & Runtime Notes",
+    "- Validate `mail.config.ts` locally with `bun run config:validate`.",
+    `- Live Convex attachment runtime clamps stored blobs to \`5 MB\`/file and \`10 MB\` total (up to ${RUNTIME_MAX_INBOUND_STORED_ATTACHMENTS} stored of ${RUNTIME_MAX_INBOUND_ATTACHMENTS_SCANNED} scanned); oversized files remain metadata-only (\`exceeds_size_limit\`).`,
+    `- Hosted Pro inbox rules (up to ${RUNTIME_MAX_RULES_PER_MAILBOX} rules and ${RUNTIME_MAX_LABELS_PER_MAILBOX} custom labels per writable mailbox) use zero-ReDoS substring checks behind a ${RUNTIME_PRO_GATE_TTL_MINUTES}-minute HMAC gate with ${RUNTIME_DOWNGRADE_SAFE_CLEANUP_MUTATIONS.length} downgrade-safe cleanup mutations.`,
+    "- Shipped today: Resend Inbound webhooks (`POST /webhooks/resend`) + real-time Convex Web Mail. Phase 2 roadmap: standalone port-25 SMTP (`packages/smtp`), desktop IMAP proxy, and Managed dedicated IP warming.",
+  ].join("\n");
 }

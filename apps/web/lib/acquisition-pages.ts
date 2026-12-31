@@ -1857,6 +1857,175 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-migadu-for-domains",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Git Config-as-Code vs Volume-Tiered Hosted Mail",
+    title: "HustleMail vs Migadu for Custom Domains",
+    metaTitle: "HustleMail vs Migadu for Domains",
+    metaDescription:
+      "Compare HustleMail flat-rate domain email ($0 BYO, $8/mo Pro, $80 Managed) vs Migadu multi-domain tiers: Git mail.config.ts, CLI & webhooks.",
+    summary:
+      "Migadu offers volume-tiered multi-domain hosted email with traditional IMAP, SMTP, and webmail managed through an admin panel. HustleMail takes a developer-native, config-as-code approach: unlimited custom-domain mailboxes declared in Git-versioned mail.config.ts, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, Svix-verified inbound webhooks, and Resend (AWS SES-backed) outbound on Free Forever ($0 BYO unlimited domains), Pro ($8/month for 1 managed domain), Managed ($80/domain/month), or Free MIT Self-Hosted OSS.",
+    cardTag: "vs Migadu",
+    ogSubtitle:
+      "Flat-rate unlimited domain mailboxes, Git mail.config.ts, CLI & webhooks vs Migadu volume-tiered hosted email.",
+    ogBadges: [
+      "Git mail.config.ts",
+      "Unlimited Mailboxes",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail Git-versioned custom-domain email vs Migadu volume-tiered hosted email",
+    leftColumnTitle: "HustleMail (Config-as-Code + MIT Stack)",
+    rightColumnTitle: "Migadu (Volume-Tiered Multi-Domain Mail)",
+    comparisonRows: [
+      {
+        dimension: "Domain & mailbox pricing architecture",
+        leftLabel:
+          "Unlimited personal, shared, and alias mailboxes per domain across every tier: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month strictly for 1 managed domain), Managed ($80/domain/month white-glove for multi-domain ops), or Free MIT Self-Hosted OSS.",
+        rightLabel:
+          "Volume-tiered multi-domain hosted plans priced by daily inbound/outbound message volume and storage quotas across multiple domains inside a closed-source hosted platform.",
+      },
+      {
+        dimension: "Configuration workflow & developer tooling",
+        leftLabel:
+          "Version-controlled typed mail.config.ts validated by @hustlemail/config Zod schemas and bun run config:validate, paired with @hustlemail/cli (scoped Cloudflare API token DNS deploys and canonical SPF/DMARC defaults), 10 Next.js API routes + 3 Convex HTTP actions, and Svix-verified inbound webhooks.",
+        rightLabel:
+          "Administered primarily through a web control panel and account-scoped management tools rather than a pull-request-reviewed TypeScript schema or self-hostable Next.js + Convex open-source repository.",
+      },
+      {
+        dimension: "Inbox experience, shared boxes & protocol boundaries",
+        leftLabel:
+          "Real-time Convex Web Mail engineered for shared team boxes (support@, billing@, ops@, security@), keyboard triage, BCC-free offline draft recovery, up to 50 Pro WCAG-AA labels, up to 25 Pro inbox automation rules per box, and Clerk consent RBAC. Desktop IMAP proxy is on the Phase 2 roadmap.",
+        rightLabel:
+          "Ships traditional IMAP/POP/SMTP protocol access for desktop mail clients alongside hosted webmail out of the box, without a real-time Convex shared-box collaboration workspace or MIT codebase.",
+      },
+      {
+        dimension: "Outbound deliverability, DNS gates & portability",
+        leftLabel:
+          "Resend (AWS SES-backed) outbound with fail-closed MX/SPF/2048-bit RSA DKIM checks, RFC 1035 255-char split DKIM formatting, self-only test emails, domain-scoped bounce suppressions, 23-hour HMAC idempotent retries, and full MIT self-hosting portability.",
+        rightLabel:
+          "Operates integrated vendor-managed relays with daily sending limits per plan tier, without a BYO Resend/Convex/OpenRouter mode or MIT source code to audit and self-host.",
+      },
+    ],
+    capabilitiesHeading:
+      "Why engineering teams pick HustleMail for custom-domain email",
+    capabilities: [
+      {
+        title: "Git pull-request workflow for boxes, routes & spam rules",
+        detail:
+          "Declare founder@, support@, billing@, ops@, and security@ in typed mail.config.ts validated deterministically by @hustlemail/config and bun run config:validate before touching DNS.",
+      },
+      {
+        title: "Clear tier path for single-domain Pro or multi-domain BYO/OSS",
+        detail:
+          "Run 1 flagship managed domain on Pro ($8/month flat, unlimited mailboxes), run unlimited domains at $0/mo on Free Forever (BYO Resend/Convex/OpenRouter/Uploadthing keys) or Free MIT Self-Hosted OSS, or choose Managed ($80/domain/month) for white-glove multi-domain ops.",
+      },
+      {
+        title: "CLI DNS automation, Svix webhooks & Convex HTTP boundaries",
+        detail:
+          "Preview RFC 1035 255-char DKIM splits, automate Cloudflare DNS with scoped tokens via @hustlemail/cli, and inspect fail-closed Svix HMAC-SHA256 inbound webhooks (POST /webhooks/resend) plus HKDF + AES-256-GCM RSA-2048 DKIM encryption.",
+      },
+      {
+        title: "Real-time shared inbox triage with Pro labels & automation rules",
+        detail:
+          "Work shared role desks in real-time Convex Web Mail with OpenRouter spam thresholds, up to 50 Pro WCAG-AA custom labels, up to 25 zero-ReDoS Pro inbox rules per writable box, and revocable Clerk RBAC.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Custom-Domain Developer Stack",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) combining personal, shared, and alias boxes with explicit fan-out routes and catch-all triage.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "support", displayName: "Support Desk", type: "shared" },
+    { name: "billing", displayName: "Billing Desk", type: "shared" },
+    { name: "ops", displayName: "Operations", type: "shared" },
+    { name: "security", displayName: "Security", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    support: ["support", "ops"],
+    billing: ["billing", "founder"],
+    security: ["security", "ops"],
+    "*": ["ops"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pricing reflects HustleMail's published tiers in lib/pricing-tiers.ts: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month strictly for 1 managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), Managed ($80/domain/month white-glove), and Self-Hosted (Free MIT OSS). Multi-domain deployments use Free Forever ($0 BYO), MIT Self-Hosted OSS, or Managed ($80/domain/month)—Pro covers 1 managed domain. Architectural scope note: Migadu ships traditional desktop IMAP/POP/SMTP access across volume-tiered multi-domain plans today; HustleMail ships real-time Convex Web Mail, Resend Inbound webhooks (POST /webhooks/resend), @hustlemail/cli, and Clerk session / Convex JWT API routes (no user-mintable static REST API keys today), with desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming on the Phase 2 roadmap.",
+    faqs: [
+      {
+        question:
+          "How does HustleMail differ from Migadu when hosting multiple custom domains?",
+        answer:
+          "Migadu bundles multiple domains onto volume-tiered closed-source hosted plans with traditional IMAP/SMTP and webmail. HustleMail focuses on Git-versioned mail.config.ts, @hustlemail/cli, real-time Convex Web Mail, Svix-verified inbound webhooks, and MIT self-hosting: Pro ($8/month) covers strictly 1 managed domain with unlimited mailboxes, while multi-domain operators run unlimited domains on Free Forever ($0/mo BYO keys), Free MIT Self-Hosted OSS, or Managed ($80/domain/month).",
+      },
+      {
+        question:
+          "Does HustleMail support desktop IMAP and SMTP mail clients like Migadu does?",
+        answer:
+          "Not yet—if native desktop IMAP/POP/SMTP client sync is mandatory right now, Migadu ships that out of the box. HustleMail ships real-time Convex Web Mail with shared boxes, keyboard shortcuts, custom WCAG-AA labels, and Pro inbox rules today, while desktop IMAP proxy and standalone port-25 SMTP (packages/smtp) are Phase 2 roadmap items.",
+      },
+      {
+        question:
+          "Can we test DNS records, routing rules, and mail.config.ts before migrating a domain?",
+        answer:
+          "Yes. Use the pure-client DNS & 255-Char DKIM Formatter (/docs/dns#formatter), the Spam, Routing & Pro Rules Simulator (/docs/spam-and-routing#simulator), the mail.config.ts Playground (/docs#playground), and the DNS Pre-Flight Checklist (/demo#dns-checklist)—all export shareable zero-PII Markdown specs and deep-links without creating an account.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Preview Cloudflare, Route 53, Namecheap, and Vercel DNS records with RFC 1035 255-char DKIM splits and export Markdown specs.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Simulate OpenRouter spam thresholds, shared-box routing, attachment limits, and Pro rules and export Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Build and validate typed mail.config.ts schemas live with @hustlemail/config parity and Markdown export.",
+        href: "/docs#playground",
+      },
+      {
+        title: "DNS Readiness Pre-Flight Checklist",
+        description:
+          "Walk through Pro, Free BYO, or Self-Hosted DNS cutover checks and export a GFM Markdown checklist.",
+        href: "/demo#dns-checklist",
+      },
+      {
+        title: "CLI & mail.config.ts Reference Builder",
+        description:
+          "Generate @hustlemail/cli DNS automation commands, scoped Cloudflare token deploys, and local config validation runbooks.",
+        href: "/docs/cli#cli-command-builder",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -3609,6 +3778,175 @@ export default defineMailConfig({
         description:
           "Zero-downtime MX cutovers and RFC 1035 255-char split DKIM records for Cloudflare, Route 53, Namecheap, and Vercel DNS.",
         href: "/docs/dns#formatter",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "startup-domain-email-migration",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Use Case · Zero-Downtime Startup Cutover",
+    title: "Startup Domain Email Migration Playbook",
+    metaTitle: "Startup Domain Email Migration Guide",
+    metaDescription:
+      "Zero-downtime startup email migration to Git-tracked mail.config.ts (founders@, hello@, support@, billing@, security@) at $0 BYO or $8/mo Pro.",
+    summary:
+      "Growing startups outgrow per-seat email suites fast—paying recurring license fees for every role inbox like founders@, hello@, support@, billing@, and security@. This zero-downtime migration playbook moves your custom domain onto Git-versioned mail.config.ts using dual-stage MX, merged SPF, RFC 1035 255-char split RSA-2048 DKIM, Resend custom-domain verification, and progressive DMARC without dropping a single customer email.",
+    cardTag: "Zero-Downtime Migration",
+    ogSubtitle:
+      "Move off per-seat email suites to Git-tracked mail.config.ts with dual-stage MX, SPF, 255-char DKIM & DMARC.",
+    ogBadges: [
+      "Zero-Downtime Cutover",
+      "Git mail.config.ts",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Savings", href: "/pricing#estimator" },
+    comparisonHeading:
+      "Staged zero-downtime HustleMail cutover vs unplanned per-seat email migrations",
+    leftColumnTitle: "HustleMail Staged Git + DNS Cutover",
+    rightColumnTitle: "Ad-Hoc Per-Seat Suite Sprawl",
+    comparisonRows: [
+      {
+        dimension: "Mailbox inventory & zero-drop routing",
+        leftLabel:
+          "Mirror every active startup address (founders@, hello@, support@, billing@, security@) plus a controlled catch-all route in mail.config.ts and validate locally via bun run config:validate before touching live DNS.",
+        rightLabel:
+          "Undocumented aliases and personal forwards buried in legacy admin panels get missed during cutover, bouncing invoices or investor replies.",
+      },
+      {
+        dimension: "Dual-stage MX, SPF, DKIM & DMARC rollout",
+        leftLabel:
+          "Lower legacy MX TTL to 300s 24–48 hours ahead, merge include:_spf.resend.com into a single apex v=spf1 record (<= 10 DNS lookups per RFC 7208 §3.2/§4.6.4), publish 255-char split RSA-2048 DKIM and p=none DMARC, confirm Resend custom-domain sync + self-only test send, then switch MX and tighten DMARC to p=quarantine and p=reject.",
+        rightLabel:
+          "Publishing two apex v=spf1 records (SPF PermError), truncating >255-octet DKIM keys on Route 53, or enforcing p=reject early breaks live outbound deliverability.",
+      },
+      {
+        dimension: "Shared inbox triage & access control post-cutover",
+        leftLabel:
+          "Work founders@, support@, billing@, and security@ in real-time Convex Web Mail with OpenRouter spam thresholds, up to 50 Pro custom WCAG-AA labels, up to 25 Pro inbox automation rules per writable box, and revocable Clerk consent RBAC.",
+        rightLabel:
+          "Every new shared desk or contractor seat forces another per-user license or shared password workaround.",
+      },
+      {
+        dimension: "Flat post-migration cost without seat taxes",
+        leftLabel:
+          "Run unlimited mailboxes on 1 managed startup domain for $8/month flat on Pro, run unlimited domains at $0/mo on Free Forever (BYO keys), choose Managed ($80/domain/month) for white-glove migration assistance, or self-host Free MIT OSS.",
+        rightLabel:
+          "Monthly email spend rises linearly with every founder alias, support desk, contractor, and automated notification address.",
+      },
+    ],
+    capabilitiesHeading:
+      "6-step zero-downtime migration checklist built into HustleMail",
+    capabilities: [
+      {
+        title: "Step 1–2: Freeze mail.config.ts & drop legacy MX TTL to 300s",
+        detail:
+          "Declare founders@, hello@, support@, billing@, security@, and a catch-all triage target in mail.config.ts, run bun run config:validate, and lower existing MX TTL to 300 seconds 24–48 hours before cutover.",
+      },
+      {
+        title: "Step 3–4: Pre-stage single merged SPF, 255-char DKIM & p=none DMARC",
+        detail:
+          "Use /docs/dns#formatter to generate provider-exact Cloudflare, Route 53, Namecheap, or Vercel DNS records—merging include:_spf.resend.com into one apex v=spf1 record (<= 10 DNS lookups) and starting DMARC at p=none.",
+      },
+      {
+        title: "Step 5: Verify Layer 1 DNS + Layer 2 Resend sync before switching MX",
+        detail:
+          "Confirm core MX/SPF/DKIM checks alongside Resend custom-domain sync in Settings #dns-dkim (outbound stays safely protected on fallback sender until verified), then run a self-only test email to confirm @example.com From delivery.",
+      },
+      {
+        title: "Step 6: Switch MX, verify catch-all & step DMARC to enforcement",
+        detail:
+          "Cut over MX and retire legacy MX entries so stale relays stop capturing inbound mail, validate routing & Pro rules in /docs/spam-and-routing#simulator, and step DMARC from p=none to p=quarantine and p=reject.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Startup Zero-Downtime Cutover",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) preserving founders@, hello@, support@, billing@, and security@ with catch-all safety during cutover.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "founders", displayName: "Founders", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founders"] },
+    { name: "support", displayName: "Customer Support", type: "shared" },
+    { name: "billing", displayName: "Billing & Finance", type: "shared" },
+    { name: "security", displayName: "Security Intake", type: "shared" },
+  ],
+  routes: {
+    founders: ["founders"],
+    support: ["support", "founders"],
+    billing: ["billing", "founders"],
+    security: ["security", "founders"],
+    "*": ["founders"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pricing reflects lib/pricing-tiers.ts: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month for 1 managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), Managed ($80/domain/month with migration & DNS assistance), and Self-Hosted (Free MIT OSS). Architectural scope note: shipped inbound mail uses Resend Inbound webhooks (POST /webhooks/resend) with real-time Convex Web Mail and Clerk session / Convex JWT API routes (no user-mintable static REST API keys today); standalone port-25 SMTP (packages/smtp), desktop IMAP proxy, and Managed dedicated IP warming are Phase 2 roadmap items. Always keep exactly one apex v=spf1 TXT record within RFC 7208's 10-DNS-lookup limit during dual-stage cutover.",
+    faqs: [
+      {
+        question:
+          "How do startups avoid dropping inbound emails during a custom-domain MX cutover?",
+        answer:
+          "Mirror every active address (founders@, hello@, support@, billing@, security@) plus a catch-all fallback in mail.config.ts, validate with bun run config:validate, lower existing MX TTL to 300 seconds 24–48 hours early, pre-stage merged SPF, 255-char split RSA-2048 DKIM, and p=none DMARC, and retire legacy MX records only after inbound traffic lands cleanly in HustleMail.",
+      },
+      {
+        question:
+          "What prevents outbound emails from failing SPF or DMARC right after migration?",
+        answer:
+          "Merge include:_spf.resend.com into your single existing apex v=spf1 record (never publish two v=spf1 records, and stay within RFC 7208 §4.6.4's 10-DNS-lookup cap), start _dmarc at p=none, verify both core DNS and Resend custom-domain sync in Settings #dns-dkim, confirm direct @example.com sending with a self-only test email, and then step DMARC to p=quarantine and p=reject.",
+      },
+      {
+        question:
+          "Which HustleMail tier should a startup choose when migrating off per-seat email suites?",
+        answer:
+          "Startups running 1 flagship custom domain typically pick Pro ($8/month flat for unlimited mailboxes, managed Convex, Web Mail, spam AI, and Resend outbound), developer teams with existing Resend/Convex/OpenRouter accounts can use Free Forever ($0/mo BYO keys across unlimited domains) or Free MIT Self-Hosted OSS, and teams wanting hands-on migration and DNS assistance can choose Managed ($80/domain/month).",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Generate Cloudflare, Route 53, Namecheap, and Vercel DNS records with RFC 1035 255-char DKIM splits and export Markdown specs.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Validate catch-all triage, shared-box routing, OpenRouter spam thresholds, and Pro rules and export Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "DNS Readiness Pre-Flight Checklist",
+        description:
+          "Walk through Pro, Free BYO, or Self-Hosted cutover steps and export a GitHub-flavored Markdown checklist.",
+        href: "/demo#dns-checklist",
+      },
+      {
+        title: "Outbound Deliverability & Retry Playbook",
+        description:
+          "Audit Resend custom-domain sync, fallback-to-custom sender promotion, bounce suppressions, and 23-hour HMAC retries.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "Self-Hosting Guide & Readiness Planner",
+        description:
+          "Compare running Pro ($8/month) vs self-hosting the MIT Next.js + Convex stack with .env.example-safe Markdown checklists.",
+        href: "/docs/self-hosting#self-hosting-readiness-planner",
       },
     ],
   },

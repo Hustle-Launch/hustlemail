@@ -24,7 +24,9 @@ import type { BrandOgCardInput } from "@/lib/og-card";
 import {
   FREE_SIGNUP_HREF,
   MANAGED_CONTACT_HREF,
+  OUTBOUND_DELIVERY_NOTE_SHORT,
   PRO_SIGNUP_HREF,
+  getPricingTier,
 } from "@/lib/pricing-tiers";
 
 export const DNS_SHARE_ORIGIN = "https://mail.hustlelaunch.com" as const;
@@ -621,6 +623,46 @@ export const DEFAULT_DNS_FORMATTER_SELECTION: DnsFormatterSelection =
     dmarcPhase: "none" as const,
   });
 
+function hasOwnDnsProp(
+  obj: Record<string, unknown>,
+  key: string
+): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/**
+ * Prototype-safe, fail-closed selection normalizer shared across all formatter
+ * builders (`buildDnsRecordsForSelection`, `buildBindZoneSnippet`,
+ * `buildDnsFormatterShareUrl`, and `formatDnsFormatterMarkdown`).
+ * Safely handles `Object.create(null)` while rejecting inherited prototype
+ * properties, prototype keys, `null`, `undefined`, primitives, and arrays.
+ */
+export function normalizeDnsFormatterSelection(
+  rawInput?: Partial<Record<keyof DnsFormatterSelection, unknown>> | null
+): DnsFormatterSelection {
+  const safe: Record<string, unknown> =
+    rawInput !== null &&
+    typeof rawInput === "object" &&
+    !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+
+  return Object.freeze({
+    domain: hasOwnDnsProp(safe, "domain")
+      ? normalizeDnsDomainPreset(safe.domain)
+      : DEFAULT_DNS_FORMATTER_SELECTION.domain,
+    provider: hasOwnDnsProp(safe, "provider")
+      ? normalizeDnsProvider(safe.provider)
+      : DEFAULT_DNS_FORMATTER_SELECTION.provider,
+    dkimFormat: hasOwnDnsProp(safe, "dkimFormat")
+      ? normalizeDnsDkimFormat(safe.dkimFormat)
+      : DEFAULT_DNS_FORMATTER_SELECTION.dkimFormat,
+    dmarcPhase: hasOwnDnsProp(safe, "dmarcPhase")
+      ? normalizeDnsDmarcPhase(safe.dmarcPhase)
+      : DEFAULT_DNS_FORMATTER_SELECTION.dmarcPhase,
+  });
+}
+
 export interface FormattedDnsRecordRow {
   readonly id: "mx" | "a" | "spf" | "dkim" | "dmarc" | "cname";
   readonly purpose: string;
@@ -643,12 +685,10 @@ export function buildDmarcValue(
 }
 
 export function buildDnsRecordsForSelection(
-  input: Partial<Record<keyof DnsFormatterSelection, unknown>>
+  input?: Partial<Record<keyof DnsFormatterSelection, unknown>> | null
 ): readonly FormattedDnsRecordRow[] {
-  const domain = normalizeDnsDomainPreset(input.domain);
-  const provider = normalizeDnsProvider(input.provider);
-  const dkimFormat = normalizeDnsDkimFormat(input.dkimFormat);
-  const dmarcPhase = normalizeDnsDmarcPhase(input.dmarcPhase);
+  const { domain, provider, dkimFormat, dmarcPhase } =
+    normalizeDnsFormatterSelection(input);
 
   const isRoute53 = provider === "route53";
   const hostFor = (relative: string) =>
@@ -751,11 +791,10 @@ export function buildDnsRecordsForSelection(
  * while preserving exact 10-line constant height across all 72 states (`0.0px` CLS).
  */
 export function buildBindZoneSnippet(
-  input: Partial<Record<keyof DnsFormatterSelection, unknown>>
+  input?: Partial<Record<keyof DnsFormatterSelection, unknown>> | null
 ): string {
-  const domain = normalizeDnsDomainPreset(input.domain);
-  const provider = normalizeDnsProvider(input.provider);
-  const dmarcPhase = normalizeDnsDmarcPhase(input.dmarcPhase);
+  const { domain, provider, dmarcPhase } =
+    normalizeDnsFormatterSelection(input);
 
   const providerMeta = getDnsProviderOption(provider)!;
   const rawSpf = "v=spf1 include:_spf.resend.com ~all";
@@ -910,12 +949,8 @@ export function parseDnsFormatterSearchParams(
 export function buildDnsFormatterShareUrl(
   rawInput?: Partial<Record<keyof DnsFormatterSelection, unknown>> | null
 ): string {
-  const safe =
-    rawInput !== null && typeof rawInput === "object" ? rawInput : {};
-  const domain = normalizeDnsDomainPreset(safe.domain);
-  const provider = normalizeDnsProvider(safe.provider);
-  const dkimFormat = normalizeDnsDkimFormat(safe.dkimFormat);
-  const dmarcPhase = normalizeDnsDmarcPhase(safe.dmarcPhase);
+  const { domain, provider, dkimFormat, dmarcPhase } =
+    normalizeDnsFormatterSelection(rawInput);
 
   const queryParts: string[] = [];
   if (domain !== DEFAULT_DNS_FORMATTER_SELECTION.domain) {
@@ -933,6 +968,95 @@ export function buildDnsFormatterShareUrl(
 
   const queryString = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   return `${DNS_SHARE_ORIGIN}${DNS_DOCS_CANONICAL_PATH}${queryString}#${DNS_FORMATTER_ANCHOR_ID}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pure-Client Zero-PII Markdown DNS Spec Exporter                           */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Generates a deterministic, zero-PII, RFC-2606 Markdown DNS specification for
+ * the active `/docs/dns#formatter` selection:
+ * - Always normalizes inputs via `normalizeDnsFormatterSelection` (fail-closed
+ *   on `null`, primitives, arrays, inherited prototype properties, and unknown keys).
+ * - Always ignores untrusted `_shareUrl` and reconstructs the bare canonical
+ *   reopen URL deterministically via `buildDnsFormatterShareUrl(normalized)`.
+ * - Reuses `buildDnsRecordsForSelection`, `buildBindZoneSnippet`, and
+ *   `getProviderAdvisory` verbatim, emitting a single fenced `dns` block
+ *   (exact 2 triple-backtick delimiters).
+ * - Derives all published HustleMail pricing strictly from `lib/pricing-tiers.ts`
+ *   and stays strictly provider-neutral (zero third-party mail suite names).
+ */
+export function formatDnsFormatterMarkdown(
+  selection?: Partial<Record<keyof DnsFormatterSelection, unknown>> | null,
+  _shareUrl?: string
+): string {
+  void _shareUrl;
+  const normalized = normalizeDnsFormatterSelection(selection);
+  const providerMeta =
+    getDnsProviderOption(normalized.provider) ?? DNS_PROVIDER_OPTIONS[0];
+  const dkimMeta =
+    DNS_DKIM_FORMAT_OPTIONS.find((opt) => opt.id === normalized.dkimFormat) ??
+    DNS_DKIM_FORMAT_OPTIONS[0];
+  const dmarcMeta =
+    DNS_DMARC_PHASE_OPTIONS.find((opt) => opt.id === normalized.dmarcPhase) ??
+    DNS_DMARC_PHASE_OPTIONS[0];
+  const advisory = getProviderAdvisory(
+    normalized.provider,
+    normalized.dkimFormat
+  );
+  const records = buildDnsRecordsForSelection(normalized);
+  const bindZone = buildBindZoneSnippet(normalized);
+  const safeShareUrl = buildDnsFormatterShareUrl(normalized);
+
+  const freeTier = getPricingTier("free");
+  const proTier = getPricingTier("pro");
+  const managedTier = getPricingTier("managed");
+  const selfHostedTier = getPricingTier("self-hosted");
+
+  const recordTableLines = records.map(
+    (rec) =>
+      `| \`${rec.type}\` | ${rec.purpose} | \`${rec.host}\` | \`${rec.value}\` | ${rec.metaBadge} |`
+  );
+
+  return [
+    `# HustleMail Custom-Domain DNS & 255-Char DKIM Spec (\`${normalized.domain}\`)`,
+    "",
+    `> Generated locally in browser using RFC-2606 \`${normalized.domain}\`, RFC 5737 TEST-NET-3 IP \`${DNS_ILLUSTRATIVE_SMTP_IP}\`, and a synthetic non-secret 410-octet DKIM placeholder (zero PII, zero secret tokens). Copy your live per-domain CSPRNG selector (\`hm<YYYYMM><hex>._domainkey\`) from Dashboard Settings \`#dns-dkim\`.`,
+    "",
+    "## Formatter Configuration",
+    `- **Illustrative RFC-2606 Domain:** \`${normalized.domain}\``,
+    `- **DNS Provider:** ${providerMeta.label} (\`${providerMeta.id}\` · ${providerMeta.hostFormatLabel})`,
+    `- **2048-Bit DKIM Format:** ${dkimMeta.label} (\`${dkimMeta.id}\` · ${dkimMeta.caption})`,
+    `- **DMARC Rollout Phase:** \`${dmarcMeta.policyTag}\` (${dmarcMeta.stageLabel})`,
+    `- **Provider Advisory (${advisory.badge}):** ${advisory.message}`,
+    `- **Reopen in DNS Formatter:** ${safeShareUrl}`,
+    "",
+    `## Formatted DNS Records (${providerMeta.label})`,
+    "| Type | Purpose | Host | Value | Setting |",
+    "| --- | --- | --- | --- | --- |",
+    ...recordTableLines,
+    "",
+    `## RFC 1035 BIND Zone File (\`${normalized.domain}\`)`,
+    "```dns",
+    bindZone,
+    "```",
+    "",
+    "## Published HustleMail Pricing Tiers",
+    "| Tier | Published Price | Scope |",
+    "| --- | --- | --- |",
+    `| ${freeTier.name} | ${freeTier.price}${freeTier.period} | ${freeTier.description} — unlimited domains, mailboxes, routes & rules |`,
+    `| ${proTier.name} | ${proTier.price}${proTier.period} | ${proTier.description} — unlimited mailboxes, routes & rules |`,
+    `| ${managedTier.name} | ${managedTier.price}${managedTier.period} | ${managedTier.description} — migration & DNS assistance, 1TB bandwidth/mo |`,
+    `| ${selfHostedTier.name} | ${selfHostedTier.price} (${selfHostedTier.period}) | ${selfHostedTier.description} — full MIT repository |`,
+    "",
+    `> ${OUTBOUND_DELIVERY_NOTE_SHORT}`,
+    "",
+    "## Migration & Verification Notes",
+    "- Validate your repository config locally with `bun run config:validate` before modifying MX records.",
+    `- Layer 1 verifies MX, SPF (single merged apex \`v=spf1\` record <= 10 DNS lookups per RFC 7208), and 2048-bit RSA DKIM (up to ${DNS_MAX_SCHEDULED_DNS_RETRIES} scheduled retries). Layer 2 syncs Resend custom-domain records (up to ${DNS_MAX_SCHEDULED_RESEND_RETRIES} scheduled retries); until Resend verifies, outbound sends safely use fallback \`${DNS_FALLBACK_SENDER_EMAIL}\` with your custom Reply-To.`,
+    "- Shipped today: Resend Inbound webhooks (`POST /webhooks/resend`) + real-time Convex Web Mail. Phase 2 roadmap: standalone port-25 SMTP (`packages/smtp`), desktop IMAP proxy, and Managed dedicated IP warming.",
+  ].join("\n");
 }
 
 /* -------------------------------------------------------------------------- */
