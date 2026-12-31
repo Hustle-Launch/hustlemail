@@ -2195,6 +2195,175 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-purelymail-for-domains",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Git Config-as-Code vs Minimalist Hosted Mail",
+    title: "HustleMail vs Purelymail for Custom Domains",
+    metaTitle: "HustleMail vs Purelymail for Domains",
+    metaDescription:
+      "Compare HustleMail flat-rate domain email ($0 BYO, $8/mo Pro, $80 Managed) vs Purelymail hosted SMTP/IMAP: Git mail.config.ts, CLI & webhooks.",
+    summary:
+      "Purelymail provides minimalist multi-domain hosted SMTP and IMAP email managed through a web control panel and traditional desktop mail clients. HustleMail takes a developer-native, config-as-code approach: unlimited custom-domain mailboxes declared in Git-versioned mail.config.ts, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, Svix HMAC-SHA256 webhooks, and Resend (AWS SES-backed) outbound on Free Forever ($0 BYO unlimited domains), Pro ($8/month for 1 managed domain), Managed ($80/domain/month), or Free MIT Self-Hosted OSS.",
+    cardTag: "vs Purelymail",
+    ogSubtitle:
+      "Flat-rate unlimited domain mailboxes, Git mail.config.ts, Web Mail, CLI & webhooks vs Purelymail SMTP/IMAP.",
+    ogBadges: [
+      "Git mail.config.ts",
+      "Unlimited Mailboxes",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail Git-versioned custom-domain email vs Purelymail minimalist hosted SMTP/IMAP",
+    leftColumnTitle: "HustleMail (Config-as-Code + MIT Stack)",
+    rightColumnTitle: "Purelymail (Minimalist Multi-Domain Hosting)",
+    comparisonRows: [
+      {
+        dimension: "Domain & mailbox pricing architecture",
+        leftLabel:
+          "Unlimited personal, shared, and alias mailboxes per domain across every tier: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month strictly for 1 managed domain), Managed ($80/domain/month white-glove), or Free MIT Self-Hosted OSS.",
+        rightLabel:
+          "Minimalist multi-domain hosted email accounts billed through a closed-source hosted service model without a BYO Resend/Convex/OpenRouter mode or MIT self-hostable stack.",
+      },
+      {
+        dimension: "Configuration workflow & developer tooling",
+        leftLabel:
+          "Version-controlled typed mail.config.ts validated by @hustlemail/config Zod schemas and bun run config:validate, paired with @hustlemail/cli (scoped Cloudflare API token DNS deploys and canonical SPF/DMARC defaults), 10 Next.js API routes + 3 Convex HTTP actions, and Svix HMAC-SHA256 inbound webhooks.",
+        rightLabel:
+          "Managed through a streamlined hosted admin panel and classic mail account settings rather than pull-request-reviewed TypeScript schemas or an open-source Next.js + Convex repository.",
+      },
+      {
+        dimension: "Inbox experience, shared boxes & protocol boundaries",
+        leftLabel:
+          "Real-time Convex Web Mail engineered for shared team role desks (support@, billing@, ops@, security@), keyboard triage, BCC-free offline draft recovery, up to 50 Pro WCAG-AA labels, up to 25 Pro inbox automation rules per writable box, and Clerk consent RBAC. Desktop IMAP proxy is on the Phase 2 roadmap.",
+        rightLabel:
+          "Ships traditional IMAP, POP3, and SMTP protocol access for desktop and mobile mail clients alongside hosted webmail out of the box, without a real-time collaborative Convex shared-inbox workspace.",
+      },
+      {
+        dimension: "Outbound deliverability, security gates & portability",
+        leftLabel:
+          "Resend (AWS SES-backed) outbound with fail-closed MX/SPF/2048-bit RSA DKIM checks, RFC 1035 255-char split DKIM formatting, self-only test emails, domain-scoped bounce suppressions, 23-hour HMAC idempotent retries, AES-256-GCM encrypted DKIM keys, and full MIT self-hosting portability.",
+        rightLabel:
+          "Routes outbound mail through proprietary hosted SMTP infrastructure managed by the provider without auditable open-source server code or BYO outbound provider portability.",
+      },
+    ],
+    capabilitiesHeading:
+      "Why developer teams choose HustleMail for custom-domain email",
+    capabilities: [
+      {
+        title: "Git pull-request workflow for boxes, routes & spam policy",
+        detail:
+          "Declare founder@, support@, billing@, ops@, and security@ in typed mail.config.ts validated deterministically by @hustlemail/config and bun run config:validate before changing DNS.",
+      },
+      {
+        title: "Clear tier path across single-domain Pro & multi-domain BYO/OSS",
+        detail:
+          "Run 1 flagship managed domain on Pro ($8/month flat, unlimited mailboxes), run unlimited domains at $0/mo on Free Forever (BYO Resend/Convex/OpenRouter/Uploadthing keys) or Free MIT Self-Hosted OSS, or choose Managed ($80/domain/month) for white-glove multi-domain operations.",
+      },
+      {
+        title: "Fail-closed deliverability, DNS splits & Svix webhook boundary",
+        detail:
+          "Preview RFC 1035 255-char DKIM splits, inspect Resend custom-domain sync, bounce suppressions, 23-hour HMAC retries, fail-closed Svix HMAC-SHA256 webhooks, and HKDF + AES-256-GCM RSA-2048 DKIM encryption locally in interactive tools.",
+      },
+      {
+        title: "Real-time shared Web Mail with Pro labels & inbox rules",
+        detail:
+          "Triage shared role inboxes in real-time Convex Web Mail with OpenRouter spam thresholds, up to 50 Pro WCAG-AA labels, up to 25 zero-ReDoS Pro inbox rules per writable box, and revocable Clerk RBAC.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Custom-Domain Developer Stack",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) declaring personal, shared, and alias boxes with explicit fan-out routes and catch-all triage.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    { name: "support", displayName: "Support Desk", type: "shared" },
+    { name: "billing", displayName: "Billing Desk", type: "shared" },
+    { name: "ops", displayName: "Operations", type: "shared" },
+    { name: "security", displayName: "Security", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder"] },
+  ],
+  routes: {
+    support: ["support", "ops"],
+    billing: ["billing", "founder"],
+    security: ["security", "ops"],
+    "*": ["ops"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pricing reflects HustleMail's published tiers in lib/pricing-tiers.ts: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month strictly for 1 managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), Managed ($80/domain/month white-glove), and Self-Hosted (Free MIT OSS). Multi-domain deployments use Free Forever ($0 BYO), MIT Self-Hosted OSS, or Managed ($80/domain/month)—Pro covers 1 managed domain. Architectural scope note: Purelymail ships traditional multi-domain desktop IMAP/POP3/SMTP hosting today; HustleMail ships real-time Convex Web Mail, Resend Inbound webhooks (POST /webhooks/resend), @hustlemail/cli, and Clerk session / Convex JWT API routes (no user-mintable static REST API keys today), with desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming on the Phase 2 roadmap.",
+    faqs: [
+      {
+        question:
+          "How does HustleMail compare to Purelymail for custom-domain email?",
+        answer:
+          "Purelymail offers minimalist multi-domain hosted IMAP and SMTP accounts managed through a closed-source web panel. HustleMail focuses on Git-versioned typed mail.config.ts, real-time Convex Web Mail for shared team desks, @hustlemail/cli, Svix HMAC-SHA256 inbound webhooks, and Resend outbound across Free Forever ($0/mo BYO unlimited domains), Pro ($8/month for 1 managed domain), Managed ($80/domain/month), or Free MIT Self-Hosted OSS.",
+      },
+      {
+        question:
+          "Should I choose Purelymail if I need native desktop IMAP and SMTP clients today?",
+        answer:
+          "Yes—if native desktop IMAP/POP3/SMTP client access is a strict requirement right now, Purelymail ships traditional IMAP/SMTP out of the box. HustleMail ships real-time Convex Web Mail with shared boxes, keyboard shortcuts, custom WCAG-AA labels, and Pro inbox rules today, while desktop IMAP proxy and standalone port-25 SMTP (packages/smtp) are Phase 2 roadmap items.",
+      },
+      {
+        question:
+          "Can we model domain costs, validate mail.config.ts, and test DNS/deliverability before switching?",
+        answer:
+          "Yes. Model domain and mailbox totals in /pricing#estimator, validate schemas in /docs#playground, format 255-char DKIM splits in /docs/dns#formatter, trace Resend sync and HMAC retries in /docs/deliverability#outbound-deliverability-simulator, and plan self-hosting vs Pro in /docs/self-hosting#self-hosting-readiness-planner—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description:
+          "Compare Free Forever ($0 BYO), Pro ($8/month), and Managed ($80/domain/month) across custom domains and mailboxes.",
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure boxes, routes, spam thresholds, and attachments with live @hustlemail/config validation and Markdown export.",
+        href: "/docs#playground",
+      },
+      {
+        title: "DNS Migration Playbook & DKIM Formatter",
+        description:
+          "Preview Cloudflare, Route 53, Namecheap, and Vercel DNS records with RFC 1035 255-char DKIM splits and Markdown specs.",
+        href: "/docs/dns#formatter",
+      },
+      {
+        title: "Outbound Deliverability & Retry Simulator",
+        description:
+          "Simulate Resend custom-domain sync, fallback-to-custom sender promotion, bounce suppressions, and 23-hour HMAC retries.",
+        href: "/docs/deliverability#outbound-deliverability-simulator",
+      },
+      {
+        title: "Self-Hosting Guide & Readiness Planner",
+        description:
+          "Compare running MIT Self-Hosted OSS against Pro ($8/month) with .env.example-safe Markdown readiness checklists.",
+        href: "/docs/self-hosting#self-hosting-readiness-planner",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -4288,6 +4457,178 @@ export default defineMailConfig({
         description:
           "Inspect all 10 Next.js API routes and 3 Convex HTTP actions with fail-closed Svix webhook and HMAC auth headers.",
         href: "/docs/api#api-webhook-reference-builder",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "incident-response-and-oncall-alert-inboxes",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Use Case · SRE, DevOps & Platform Teams",
+    title: "Incident Response & On-Call Alert Inboxes",
+    metaTitle: "Incident Response & On-Call Inboxes",
+    metaDescription:
+      "Run incidents@, oncall@, alerts@, status@, postmortem@ & ops@ in Git mail.config.ts with Web Mail, Pro rules, Svix webhooks & CLI ($0 BYO or $8/mo).",
+    summary:
+      "SRE, DevOps, and platform engineering teams rely on dedicated operational addresses—incidents@, oncall@, alerts@, status@, postmortem@, and ops@—to separate noisy automated alerts from active incident coordination and post-incident review. HustleMail manages every role mailbox as Git-reviewed mail.config.ts with real-time Convex Web Mail shared triage, Pro custom labels & inbox rules, fail-closed Svix HMAC-SHA256 inbound webhooks, and @hustlemail/cli checks at flat-rate pricing ($0 BYO, $8/month Pro, $80/domain/month Managed, or MIT Self-Hosted OSS).",
+    cardTag: "SRE & On-Call Ops",
+    ogSubtitle:
+      "Operate incidents@, oncall@, alerts@, status@, postmortem@ & ops@ via Git mail.config.ts, Web Mail, Pro rules & CLI.",
+    ogBadges: [
+      "Git mail.config.ts",
+      "Svix HMAC · Pro Rules",
+      "$0 BYO · $8/mo Pro",
+    ],
+    primaryCta: { label: "Start Pro ($8/mo)", href: PRO_SIGNUP_HREF },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail Git-reviewed incident & alert desks vs unversioned forwarding aliases",
+    leftColumnTitle: "HustleMail Operational Incident Desks",
+    rightColumnTitle: "Ad-Hoc Forwarding Lists & Per-Seat Shared Logins",
+    comparisonRows: [
+      {
+        dimension: "Dedicated alert & response role mailboxes",
+        leftLabel:
+          "Declare incidents@, oncall@, alerts@, status@, postmortem@, and ops@ in Git-tracked mail.config.ts validated by @hustlemail/config and bun run config:validate—giving every routing change pull-request review and git rollback.",
+        rightLabel:
+          "Operational alerts get dumped into one noisy distribution list or shared password account with no pull-request diff when on-call rotations or triage paths change.",
+      },
+      {
+        dimension: "Real-time shared triage, labels & Pro inbox rules",
+        leftLabel:
+          "Convex live subscriptions power instant shared-box triage in Web Mail with keyboard shortcuts, BCC-free draft recovery, up to 50 Pro WCAG-AA labels (severity/service tags), and up to 25 zero-ReDoS Pro inbox automation rules per writable box.",
+        rightLabel:
+          "Forwarding aliases scatter replies across personal inboxes with no shared triage state, inconsistent labeling, and no centralized automated routing rules.",
+      },
+      {
+        dimension: "Webhook boundary, CLI checks & MIT extensibility",
+        leftLabel:
+          "Fail-closed Svix HMAC-SHA256 verification (±300s replay tolerance, 512 KiB streaming cap) guards inbound Resend webhooks into Convex (POST /webhooks/resend), @hustlemail/cli runs status/dns/test checks, and MIT convex/ source lets teams extend downstream incident workflows directly.",
+        rightLabel:
+          "Closed-source mail panels hide webhook failure handling behind opaque settings and force brittle mailbox polling scripts for operational automation.",
+      },
+      {
+        dimension: "Flat-rate economics & bounded access control",
+        leftLabel:
+          "Unlimited operational mailboxes on 1 managed domain for $8/month Pro, unlimited domains at $0/mo on Free Forever (BYO keys), Managed ($80/domain/month), or MIT Self-Hosted OSS—with Clerk RBAC (owner > member > readonly) for safe rotation onboarding.",
+        rightLabel:
+          "Per-seat billing taxes every operational role box and shared responder inbox, pressuring platform teams to overload a single catch-all address.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified engineering capabilities for SRE & on-call email operations",
+    capabilities: [
+      {
+        title: "Git-reviewed routing across six operational role boxes",
+        detail:
+          "Separate high-signal incidents@ and oncall@ queues from automated alerts@, external status@ notices, postmortem@ writeups, and ops@ traffic in mail.config.ts validated deterministically with bun run config:validate.",
+      },
+      {
+        title: "Real-time Convex Web Mail with Pro labels & zero-ReDoS rules",
+        detail:
+          "Triage live threads without refresh polling using keyboard shortcuts, up to 50 custom WCAG-AA labels per box, up to 25 deterministic Pro inbox rules per writable box, and revocable Clerk RBAC roles.",
+      },
+      {
+        title: "Fail-closed Svix HMAC-SHA256 webhooks & MIT Convex extensibility",
+        detail:
+          "Inbound Resend webhooks enter Convex through constant-time Svix HMAC-SHA256 checks (503 unset secret, 413 >512 KiB, 401 bad signature/timestamp), and engineering teams can extend the MIT convex/ handlers to trigger custom internal automation.",
+      },
+      {
+        title: "CLI operational checks & interactive pre-flight simulators",
+        detail:
+          "Run @hustlemail/cli status, dns, and test checks alongside pure-client simulators for security boundaries (/docs/security), routing & Pro rules (/docs/spam-and-routing), API/webhooks (/docs/api), and CLI runbooks (/docs/cli).",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Incident & On-Call Operations",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) separating incidents@, oncall@, alerts@, status@, postmortem@, and ops@ with explicit fan-out routing and OpenRouter spam filtering.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "incidents", displayName: "Incident Response", type: "shared" },
+    { name: "oncall", displayName: "On-Call Rotation", type: "shared" },
+    { name: "alerts", displayName: "Automated Alerts", type: "shared" },
+    { name: "status", displayName: "Status Updates", type: "shared" },
+    { name: "postmortem", displayName: "Postmortems", type: "shared" },
+    { name: "ops", displayName: "Platform Ops", type: "shared" },
+  ],
+  routes: {
+    incidents: ["incidents", "oncall"],
+    oncall: ["oncall"],
+    alerts: ["alerts", "ops"],
+    status: ["status", "incidents"],
+    postmortem: ["postmortem", "ops"],
+    ops: ["ops"],
+    "*": ["ops"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.75,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote:
+      "Pricing reflects lib/pricing-tiers.ts: Free Forever ($0/mo BYO keys across unlimited domains), Pro ($8/month strictly for 1 managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), Managed ($80/domain/month white-glove), and Self-Hosted (Free MIT OSS). Operational & architecture disclosure: HustleMail makes no formal uptime SLA or paging delivery guarantee and does not claim third-party regulatory attestations. Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend, POST /api/webhooks/clerk) are inbound provider webhooks into Convex, and the 10 Next.js API routes authenticate via Clerk sessions or Convex JWTs (no user-mintable static REST API keys or built-in user-configured outbound webhook pushes today); teams needing custom downstream alert forwarding can extend the MIT convex/ codebase directly. Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items.",
+    faqs: [
+      {
+        question:
+          "How do SRE and platform teams separate noisy alerts from active incident threads in HustleMail?",
+        answer:
+          "Declare dedicated shared boxes (incidents@, oncall@, alerts@, status@, postmortem@, and ops@) in Git-tracked mail.config.ts, validate changes with bun run config:validate, and pair real-time Convex Web Mail with up to 50 Pro WCAG-AA labels and up to 25 zero-ReDoS Pro inbox automation rules per writable box—at flat-rate $0 BYO or $8/month Pro without per-mailbox fees.",
+      },
+      {
+        question:
+          "How do Svix HMAC-SHA256 webhooks and API routes work for incident automation today?",
+        answer:
+          "Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend) verify inbound Resend email payloads fail-closed into Convex (±300s replay window, 512 KiB streaming cap), and the 10 Next.js API routes use Clerk session or Convex JWT auth (no user-mintable static API keys or built-in outbound webhook fan-out today). Because HustleMail is MIT open source, platform teams can extend the convex/ handlers directly for custom downstream automation.",
+      },
+      {
+        question:
+          "Can engineers test routing rules, webhook security, and CLI checks before rolling out on-call inboxes?",
+        answer:
+          "Yes. Simulate routing fan-out and Pro rules in /docs/spam-and-routing#simulator, audit Svix HMAC-SHA256 and RBAC boundaries in /docs/security#security-architecture-inspector, inspect all 10 Next.js API routes and 3 Convex HTTP actions in /docs/api#api-webhook-reference-builder, and generate @hustlemail/cli status/dns runbooks in /docs/cli#cli-command-builder—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Security Architecture & Webhook Inspector",
+        description:
+          "Audit fail-closed Svix HMAC-SHA256 webhooks, AES-256-GCM RSA-2048 DKIM custody, Clerk RBAC, and zero-PII Markdown briefs.",
+        href: "/docs/security#security-architecture-inspector",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Trace shared-box fan-out, OpenRouter spam thresholds, attachment policies, and Pro inbox automation rules with Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "API & Webhook Reference & cURL Builder",
+        description:
+          "Inspect all 10 Next.js API routes and 3 Convex HTTP actions with verified cURL, JSON, and Markdown specs.",
+        href: "/docs/api#api-webhook-reference-builder",
+      },
+      {
+        title: "CLI & mail.config.ts Runbook Builder",
+        description:
+          "Generate @hustlemail/cli status, dns, and test commands plus bun run config:validate checks as Markdown runbooks.",
+        href: "/docs/cli#cli-command-builder",
+      },
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description:
+          "Model Free Forever ($0 BYO), Pro ($8/month), and Managed ($80/domain/month) across operational mailboxes and domains.",
+        href: "/pricing#estimator",
       },
     ],
   },

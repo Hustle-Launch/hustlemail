@@ -70,6 +70,7 @@ export const DOCS_ANCHOR_LINKS: readonly {
   readonly href: string;
 }[] = Object.freeze([
   Object.freeze({ label: "Interactive Playground", href: "#playground" }),
+  Object.freeze({ label: "10 Interactive Tools", href: "#interactive-tools" }),
   Object.freeze({ label: "Schema Reference", href: "#schema" }),
   Object.freeze({ label: "Quickstart & DNS", href: "#quickstart" }),
   Object.freeze({ label: "Developer FAQ", href: "#faq" }),

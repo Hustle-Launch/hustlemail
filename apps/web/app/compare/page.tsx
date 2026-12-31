@@ -6,6 +6,7 @@
 
 import { ArrowRight, ChevronRight } from "lucide-react";
 import { EstimatorScenarioStrip } from "@/components/marketing/estimator-scenario-strip";
+import { InteractiveToolsHub } from "@/components/marketing/interactive-tools-hub";
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
 import { JsonLd } from "@/components/seo/json-ld";
 import {
@@ -101,7 +102,7 @@ export default function CompareHubPage() {
             </a>
             <a
               href="/use-cases"
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors"
+              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors"
             >
               Explore Use Cases
             </a>
@@ -143,6 +144,12 @@ export default function CompareHubPage() {
             ))}
           </div>
         </section>
+
+        <InteractiveToolsHub
+          id="interactive-tools"
+          headingId="compare-interactive-tools-heading"
+          currentPath="/compare"
+        />
 
         {/* Always-visible FAQ cards (1:1 parity with FAQPage JSON-LD) */}
         <section aria-labelledby="compare-faq-heading" className="space-y-5">
@@ -189,7 +196,7 @@ export default function CompareHubPage() {
             </a>
             <a
               href={FREE_SIGNUP_HREF}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap"
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap"
             >
               Start Free Forever
             </a>

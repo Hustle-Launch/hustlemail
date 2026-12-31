@@ -23,6 +23,7 @@ import {
   Server,
   Terminal,
 } from "lucide-react";
+import { InteractiveToolsHub } from "@/components/marketing/interactive-tools-hub";
 import { MailConfigPlayground } from "@/components/marketing/mail-config-playground";
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
 import { JsonLd } from "@/components/seo/json-ld";
@@ -162,7 +163,7 @@ export default function DocsPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-full border border-white/15 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-medium text-zinc-200 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-medium text-zinc-200 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -173,6 +174,13 @@ export default function DocsPage() {
 
         {/* Interactive Playground */}
         <MailConfigPlayground id="playground" headingLevel="h2" />
+
+        {/* 10/10 Interactive Markdown Tools Discovery Hub */}
+        <InteractiveToolsHub
+          id="interactive-tools"
+          headingId="docs-interactive-tools-heading"
+          currentPath="/docs"
+        />
 
         {/* Config-as-Code Schema Reference */}
         <section
