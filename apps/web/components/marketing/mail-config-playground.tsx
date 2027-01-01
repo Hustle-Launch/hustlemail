@@ -581,7 +581,7 @@ export function MailConfigPlayground({
       aria-labelledby={`${baseId}-heading`}
       className="min-w-0 scroll-mt-32 md:scroll-mt-24"
     >
-      <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0 space-y-6">
+      <div className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0 space-y-6">
         {/* Header */}
         <div className="flex flex-col gap-2 min-w-0">
           <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -617,8 +617,8 @@ export function MailConfigPlayground({
               onClick={handleReset}
               className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg border text-xs font-medium shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                 isAtDefault
-                  ? "border-zinc-700 bg-white/[0.02] text-zinc-400 cursor-not-allowed"
-                  : "border-zinc-500 bg-white/5 text-zinc-100 hover:bg-white/10 hover:text-white"
+                  ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
+                  : "border-zinc-500 bg-white/5 text-zinc-100 hover:bg-white/10 hover:border-accent-400/70 hover:text-white"
               }`}
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -643,7 +643,7 @@ export function MailConfigPlayground({
                   className={`min-h-[52px] px-4 py-2.5 rounded-xl border text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     active
                       ? "border-accent-400 bg-accent-600 text-white"
-                      : "border-zinc-500 bg-zinc-950/70 text-zinc-100 hover:bg-white/[0.07] hover:border-zinc-400"
+                      : "border-zinc-500 bg-zinc-950/70 text-zinc-100 hover:bg-white/[0.07] hover:border-accent-400/70"
                   }`}
                 >
                   <div className="text-sm font-semibold leading-snug">
@@ -674,7 +674,7 @@ export function MailConfigPlayground({
           {/* Left column: interactive controls */}
           <div className="space-y-5 min-w-0">
             {/* Boxes */}
-            <fieldset className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+            <fieldset className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
               <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                 Boxes ({state.enabledBoxes.length} enabled)
               </legend>
@@ -691,7 +691,7 @@ export function MailConfigPlayground({
                       className={`min-h-[44px] px-3 py-2 rounded-lg border text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                         active
                           ? "border-accent-400 bg-accent-600 text-white"
-                          : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08]"
+                          : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08] hover:border-accent-400/70"
                       }`}
                     >
                       <span className="block font-mono text-xs font-semibold leading-tight">
@@ -719,7 +719,7 @@ export function MailConfigPlayground({
             </fieldset>
 
             {/* Routes & Catch-All */}
-            <fieldset className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+            <fieldset className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
               <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                 Routes &amp; Catch-All
               </legend>
@@ -736,7 +736,7 @@ export function MailConfigPlayground({
                       className={`min-h-[44px] px-3 py-2 rounded-lg border text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                         active
                           ? "border-accent-400 bg-accent-600 text-white"
-                          : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08]"
+                          : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08] hover:border-accent-400/70"
                       }`}
                     >
                       <span className="block font-mono text-xs font-semibold">
@@ -760,7 +760,7 @@ export function MailConfigPlayground({
                   className={`min-h-[44px] px-3 py-2 rounded-lg border text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     state.catchAllEnabled
                       ? "border-accent-400 bg-accent-600 text-white"
-                      : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08]"
+                      : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08] hover:border-accent-400/70"
                   }`}
                 >
                   <span className="block font-mono text-xs font-semibold">
@@ -782,7 +782,7 @@ export function MailConfigPlayground({
             </fieldset>
 
             {/* Spam detection */}
-            <fieldset className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+            <fieldset className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
               <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                 Spam Detection
               </legend>
@@ -804,7 +804,7 @@ export function MailConfigPlayground({
                         className={`min-h-[44px] px-3 py-2 rounded-lg border font-mono text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                           active
                             ? "border-accent-400 bg-accent-600 text-white"
-                            : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08]"
+                            : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08] hover:border-accent-400/70"
                         }`}
                       >
                         {provider}
@@ -830,10 +830,10 @@ export function MailConfigPlayground({
                         onClick={() => handleSpamThreshold(threshold)}
                         className={`min-h-[44px] px-3 py-2 rounded-lg border text-xs font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                           spamDisabled
-                            ? "border-zinc-600 bg-white/[0.02] text-zinc-400 cursor-not-allowed"
+                            ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
                             : active
                               ? "border-accent-400 bg-accent-600 text-white"
-                              : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08]"
+                              : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08] hover:border-accent-400/70"
                         }`}
                       >
                         {THRESHOLD_LABELS[threshold]}
@@ -855,7 +855,7 @@ export function MailConfigPlayground({
             </fieldset>
 
             {/* Attachments */}
-            <fieldset className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+            <fieldset className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
               <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                 Attachments (maxSize: &quot;10mb&quot;)
               </legend>
@@ -881,7 +881,7 @@ export function MailConfigPlayground({
                           className={`min-h-[44px] px-3 py-2 rounded-lg border font-mono text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                             active
                               ? "border-accent-400 bg-accent-600 text-white"
-                              : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08]"
+                              : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08] hover:border-accent-400/70"
                           }`}
                         >
                           {STRATEGY_LABELS[strategy]}
@@ -912,7 +912,7 @@ export function MailConfigPlayground({
                           className={`min-h-[44px] px-3 py-2 rounded-lg border font-mono text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                             active
                               ? "border-accent-400 bg-accent-600 text-white"
-                              : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08]"
+                              : "border-zinc-500 bg-zinc-900/80 text-zinc-200 hover:bg-white/[0.08] hover:border-accent-400/70"
                           }`}
                         >
                           {STORAGE_LABELS[provider]}
@@ -932,8 +932,8 @@ export function MailConfigPlayground({
               data-testid="playground-validation-status"
               className={`rounded-xl border p-3.5 min-h-[6.5rem] sm:min-h-[5rem] flex items-center gap-3 min-w-0 ${
                 validation.success
-                  ? "border-emerald-400/40 bg-emerald-950/35 text-emerald-100"
-                  : "border-amber-400/50 bg-amber-950/40 text-amber-100"
+                  ? "border-emerald-400/70 bg-emerald-950/35 text-emerald-100"
+                  : "border-amber-400/70 bg-amber-950/40 text-amber-100"
               }`}
             >
               {validation.success ? (
@@ -953,8 +953,8 @@ export function MailConfigPlayground({
                     data-testid="playground-validation-badge"
                     className={`inline-flex items-center justify-center min-w-[72px] px-2 py-0.5 rounded-md text-xs font-bold uppercase tracking-wider ${
                       validation.success
-                        ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
-                        : "bg-amber-500/20 text-amber-200 border border-amber-400/40"
+                        ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/70"
+                        : "bg-amber-500/20 text-amber-200 border border-amber-400/70"
                     }`}
                   >
                     {validation.success ? "Valid" : "Invalid"}
@@ -973,7 +973,7 @@ export function MailConfigPlayground({
             </div>
 
             {/* Generated TypeScript mail.config.ts (outer non-scrolling relative h-[37.5rem], <=27 lines, 0.0000 CLS) */}
-            <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
+            <div className="rounded-2xl border border-accent-400/70 bg-zinc-950/90 p-4 space-y-3 min-w-0">
               <div className="flex flex-col gap-2.5 min-w-0">
                 <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center lg:items-stretch xl:items-center sm:justify-between gap-2 min-w-0">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0 flex-1">
@@ -986,7 +986,7 @@ export function MailConfigPlayground({
                     type="button"
                     data-testid="playground-copy-code"
                     onClick={handleCopyCode}
-                    className="inline-flex items-center justify-center gap-1.5 w-full sm:w-[144px] lg:w-full xl:w-[144px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="inline-flex items-center justify-center gap-1.5 w-full sm:w-[144px] lg:w-full xl:w-[144px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   >
                     {copyState === "copied" ? (
                       <Check
@@ -1017,7 +1017,7 @@ export function MailConfigPlayground({
                     type="button"
                     data-testid="playground-copy-link"
                     onClick={handleCopyLink}
-                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 hover:border-accent-400/70 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   >
                     {linkCopyStatus === "copied" ? (
                       <Check
@@ -1046,7 +1046,7 @@ export function MailConfigPlayground({
                     type="button"
                     data-testid="playground-copy-markdown"
                     onClick={handleCopyMarkdown}
-                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="inline-flex items-center justify-center gap-1.5 w-full min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 hover:border-accent-400/70 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   >
                     {markdownCopyStatus === "copied" ? (
                       <Check
@@ -1078,7 +1078,7 @@ export function MailConfigPlayground({
                   linkCopyStatus === "fallback" ||
                   markdownCopyStatus === "fallback"
                     ? "border-accent-400"
-                    : "border-white/10"
+                    : "border-zinc-500"
                 }`}
               >
                 <div
@@ -1104,7 +1104,7 @@ export function MailConfigPlayground({
                     onKeyDown={handleLinkFallbackKeyDown}
                     onBlur={handleLinkFallbackBlur}
                     onMouseDown={handleLinkFallbackMouseDown}
-                    className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                    className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
                   >
                     <div className="flex items-center justify-between gap-2 min-w-0">
                       <label
@@ -1118,7 +1118,7 @@ export function MailConfigPlayground({
                         data-testid="playground-link-fallback-close"
                         aria-label="Close manual scenario link box"
                         onClick={closeLinkFallbackAndRestoreFocus}
-                        className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                        className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                       >
                         <X className="w-4 h-4" aria-hidden="true" />
                         <span>Close</span>
@@ -1149,7 +1149,7 @@ export function MailConfigPlayground({
                     onKeyDown={handleMarkdownFallbackKeyDown}
                     onBlur={handleMarkdownFallbackBlur}
                     onMouseDown={handleMarkdownFallbackMouseDown}
-                    className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                    className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
                   >
                     <div className="flex items-center justify-between gap-2 min-w-0">
                       <label
@@ -1163,7 +1163,7 @@ export function MailConfigPlayground({
                         data-testid="playground-markdown-fallback-close"
                         aria-label="Close manual Markdown spec box"
                         onClick={closeMarkdownFallbackAndRestoreFocus}
-                        className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                        className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                       >
                         <X className="w-4 h-4" aria-hidden="true" />
                         <span>Close</span>
@@ -1206,7 +1206,7 @@ export function MailConfigPlayground({
             </div>
 
             {/* Live Resolved Route Recipients Table (fixed 5 rows, min-h-[17.5rem] for 0.0px CLS) */}
-            <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+            <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
               <div className="flex items-center justify-between gap-2 min-w-0">
                 <h3 className="text-sm font-semibold text-white">
                   Live Route Resolution (
@@ -1221,14 +1221,14 @@ export function MailConfigPlayground({
                 role="region"
                 aria-label="Resolved route recipients for example.com"
                 tabIndex={0}
-                className="overflow-x-auto min-h-[17.5rem] rounded-lg border border-white/10 bg-black/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+                className="overflow-x-auto min-h-[17.5rem] rounded-lg border border-zinc-500 bg-black/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
               >
                 <table
                   data-testid="playground-route-table"
                   className="w-full text-left text-xs border-collapse"
                 >
                   <thead>
-                    <tr className="border-b border-white/10 bg-white/[0.03] text-zinc-300">
+                    <tr className="border-b border-zinc-500 bg-white/[0.03] text-zinc-300">
                       <th scope="col" className="px-3 py-2 font-semibold whitespace-nowrap">
                         Inbound Address
                       </th>
@@ -1240,7 +1240,7 @@ export function MailConfigPlayground({
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/10">
+                  <tbody className="divide-y divide-zinc-500">
                     {routeRows.map((row) => (
                       <tr key={row.probe} className="h-11">
                         <th
@@ -1268,7 +1268,7 @@ export function MailConfigPlayground({
         </div>
 
         {/* Bottom conversion CTA strip */}
-        <div className="pt-2 border-t border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="pt-2 border-t border-zinc-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <p className="text-xs sm:text-sm text-zinc-300">
             Ready to deploy your real{" "}
             <code className="font-mono text-zinc-100">mail.config.ts</code>?
@@ -1281,10 +1281,10 @@ export function MailConfigPlayground({
                 {...(cta.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                   index === 0
                     ? "bg-accent-600 hover:bg-accent-700 text-white"
-                    : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                    : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                 }`}
               >
                 {cta.label}

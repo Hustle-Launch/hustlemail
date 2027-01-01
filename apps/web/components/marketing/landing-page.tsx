@@ -36,9 +36,16 @@ import {
 import { useRef, useEffect, useState } from "react";
 import { MailboxEstimator } from "@/components/marketing/mailbox-estimator";
 import {
+  FREE_SIGNUP_HREF,
+  GITHUB_REPO_URL,
   OUTBOUND_DELIVERY_NOTE_FULL,
   PRICING_TIERS,
+  PRO_SIGNUP_HREF,
+  getPricingTier,
 } from "@/lib/pricing-tiers";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
 
 /**
  * Terminal animation steps for the hero section demo.
@@ -66,8 +73,26 @@ const HERO_TERMINAL_STEPS = [
   { output: "✓ DKIM keys generated", delay: 400 },
   { command: "git push", delay: 120 },
   { output: "✓ Deployed to mail.t3.chat", delay: 500 },
-  { final: "🚀 theo@t3.chat works. Cost: $0", delay: 15000 },
+  { final: `🚀 theo@t3.chat works. Cost: ${FREE_TIER.price}`, delay: 15000 },
 ];
+
+/**
+ * Hydration-safe wrapper around `useReducedMotion()`.
+ * Returns `false` during SSR and the initial client hydration render so server
+ * and client HTML match byte-for-byte (preventing React hydration error #418
+ * under `prefers-reduced-motion: reduce`), then reflects the user's preference
+ * immediately after mount.
+ */
+function useHydratedReducedMotion(): boolean {
+  const prefersReducedMotion = useReducedMotion();
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
+
+  return hydrated && Boolean(prefersReducedMotion);
+}
 
 /**
  * Animated terminal component for the hero section.
@@ -76,6 +101,7 @@ const HERO_TERMINAL_STEPS = [
  */
 function AnimatedTerminal() {
   const prefersReducedMotion = useReducedMotion();
+  const reduceMotion = useHydratedReducedMotion();
   const [currentStep, setCurrentStep] = useState(0);
   const [showCursor, setShowCursor] = useState(true);
 
@@ -102,14 +128,14 @@ function AnimatedTerminal() {
     }
   }, [currentStep, prefersReducedMotion]);
 
-  const activeStep = prefersReducedMotion
+  const activeStep = reduceMotion
     ? HERO_TERMINAL_STEPS.length - 1
     : currentStep;
 
   return (
     <div className="w-full max-w-lg">
-      <div className="rounded-xl overflow-hidden border border-white/10 bg-black/60 backdrop-blur-xl shadow-2xl">
-        <div className="flex items-center gap-2 px-3 py-2 bg-white/5 border-b border-white/5">
+      <div className="rounded-xl overflow-hidden border border-zinc-500 bg-black/60 backdrop-blur-xl shadow-2xl">
+        <div className="flex items-center gap-2 px-3 py-2 bg-white/5 border-b border-zinc-500">
           <div className="flex gap-1.5" aria-hidden="true">
             <div className="w-2.5 h-2.5 rounded-full bg-red-500/80" />
             <div className="w-2.5 h-2.5 rounded-full bg-yellow-500/80" />
@@ -123,16 +149,16 @@ function AnimatedTerminal() {
           {HERO_TERMINAL_STEPS.slice(0, activeStep + 1).map((step, index) => (
             <motion.div
               key={index}
-              initial={prefersReducedMotion ? false : { opacity: 0, y: 5 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 5 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+              transition={{ duration: reduceMotion ? 0 : 0.2 }}
               className="mb-1"
             >
               {step.command && (
                 <div className="flex items-center gap-2">
                   <span className="text-green-400" aria-hidden="true">❯</span>
                   <span className="text-zinc-100">{step.command}</span>
-                  {!prefersReducedMotion && index === activeStep && showCursor && (
+                  {!reduceMotion && index === activeStep && showCursor && (
                     <span className="w-2 h-4 bg-white/80 animate-pulse" aria-hidden="true" />
                   )}
                 </div>
@@ -141,7 +167,7 @@ function AnimatedTerminal() {
                 <div className="text-zinc-400 pl-4">{step.output}</div>
               )}
               {step.config && (
-                <div className="mt-1 mb-1 rounded-lg border border-accent-500/30 bg-accent-950/20 p-2">
+                <div className="mt-1 mb-1 rounded-lg border border-accent-400/70 bg-accent-950/20 p-2">
                   <div className="text-[10px] text-accent-400 mb-1">
                     mail.config.ts
                   </div>
@@ -184,7 +210,7 @@ const DAY1_STEPS = [
   },
   { command: "git push", delay: 1500 },
   { output: "✓ Deployed to mail.t3.chat", delay: 500 },
-  { final: "🚀 theo@t3.chat works. Cost: $0", delay: 10000 },
+  { final: `🚀 theo@t3.chat works. Cost: ${FREE_TIER.price}`, delay: 10000 },
 ];
 
 /** Seed round terminal animation steps showing SSO integration. */
@@ -241,6 +267,7 @@ const SCALE_STEPS = [
  */
 function AnimatedGrowthTerminal({ steps }: { steps: typeof DAY1_STEPS }) {
   const prefersReducedMotion = useReducedMotion();
+  const reduceMotion = useHydratedReducedMotion();
   const [currentStep, setCurrentStep] = useState(0);
   const [showCursor, setShowCursor] = useState(true);
 
@@ -267,12 +294,12 @@ function AnimatedGrowthTerminal({ steps }: { steps: typeof DAY1_STEPS }) {
     }
   }, [currentStep, steps, prefersReducedMotion]);
 
-  const activeStep = prefersReducedMotion ? steps.length - 1 : currentStep;
+  const activeStep = reduceMotion ? steps.length - 1 : currentStep;
 
   return (
-    <div className="w-full max-w-2xl mx-auto">
-      <div className="rounded-xl overflow-hidden border border-white/10 bg-black/60 backdrop-blur-xl shadow-2xl">
-        <div className="flex items-center gap-2 px-4 py-3 bg-white/5 border-b border-white/5">
+    <div className="w-full max-w-2xl mx-auto min-w-0">
+      <div className="rounded-xl overflow-hidden border border-zinc-500 bg-black/60 backdrop-blur-xl shadow-2xl">
+        <div className="flex items-center gap-2 px-4 py-3 bg-white/5 border-b border-zinc-500">
           <div className="flex gap-1.5" aria-hidden="true">
             <div className="w-3 h-3 rounded-full bg-red-500/80" />
             <div className="w-3 h-3 rounded-full bg-yellow-500/80" />
@@ -282,20 +309,25 @@ function AnimatedGrowthTerminal({ steps }: { steps: typeof DAY1_STEPS }) {
             ~/t3-chat-web
           </span>
         </div>
-        <div className="p-4 font-mono text-sm min-h-[480px] overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Growth stage mail.config.ts terminal"
+          tabIndex={0}
+          className="p-4 font-mono text-sm min-h-[480px] overflow-x-auto min-w-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+        >
           {steps.slice(0, activeStep + 1).map((step, index) => (
             <motion.div
               key={index}
-              initial={prefersReducedMotion ? false : { opacity: 0, y: 5 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 5 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+              transition={{ duration: reduceMotion ? 0 : 0.2 }}
               className="mb-2"
             >
               {step.command && (
                 <div className="flex items-center gap-2">
                   <span className="text-green-400" aria-hidden="true">❯</span>
                   <span className="text-zinc-100">{step.command}</span>
-                  {!prefersReducedMotion && index === activeStep && showCursor && (
+                  {!reduceMotion && index === activeStep && showCursor && (
                     <span className="w-2 h-4 bg-white/80 animate-pulse" aria-hidden="true" />
                   )}
                 </div>
@@ -304,7 +336,7 @@ function AnimatedGrowthTerminal({ steps }: { steps: typeof DAY1_STEPS }) {
                 <div className="text-zinc-400 pl-4">{step.output}</div>
               )}
               {step.config && (
-                <div className="mt-2 mb-2 rounded-lg border border-accent-500/30 bg-accent-950/20 p-3">
+                <div className="mt-2 mb-2 rounded-lg border border-accent-400/70 bg-accent-950/20 p-3">
                   <div className="text-xs text-accent-400 mb-2">
                     mail.config.ts
                   </div>
@@ -362,7 +394,7 @@ function FeatureCard({
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true }}
       transition={{ duration: 0.5, delay }}
-      className="p-6 rounded-2xl border border-white/5 bg-white/[0.02]"
+      className="p-6 rounded-2xl border border-zinc-500 bg-white/[0.02]"
     >
       <div className="w-12 h-12 rounded-xl bg-accent-500/10 flex items-center justify-center mb-4">
         <Icon className="w-6 h-6 text-accent-400" aria-hidden="true" />
@@ -394,7 +426,7 @@ function PricingCard({
   highlighted = false,
   delay = 0,
   cta = "Get Started",
-  href = "/sign-up",
+  href = FREE_SIGNUP_HREF,
   external = false,
 }: {
   name: string;
@@ -418,8 +450,8 @@ function PricingCard({
       transition={{ duration: 0.5, delay }}
       className={`relative p-8 rounded-2xl flex flex-col ${
         highlighted
-          ? "border-2 border-accent-500/60 bg-accent-950/20"
-          : "border border-white/10 bg-white/[0.02]"
+          ? "border-2 border-accent-400/70 bg-accent-950/20"
+          : "border border-zinc-500 bg-white/[0.02]"
       }`}
     >
       {highlighted && (
@@ -452,10 +484,10 @@ function PricingCard({
         {...(isHttpExternal
           ? { target: "_blank", rel: "noopener noreferrer" }
           : {})}
-        className={`inline-flex items-center justify-center w-full min-h-[48px] py-3 px-4 rounded-xl font-medium transition-all text-center ${
+        className={`inline-flex items-center justify-center w-full min-h-[48px] py-3 px-4 rounded-xl font-medium transition-all text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
           highlighted
             ? "bg-accent-600 text-white hover:bg-accent-700"
-            : "bg-white/5 text-white hover:bg-white/10 border border-white/10"
+            : "bg-white/5 text-white hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70"
         }`}
       >
         {cta}
@@ -489,10 +521,10 @@ function GrowthStage({
       data-stage={stage}
       aria-pressed={active}
       onClick={onClick}
-      className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+      className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-4 py-2 rounded-lg border text-sm font-medium transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
         active
-          ? "bg-accent-600 text-white"
-          : "bg-white/5 text-zinc-300 hover:bg-white/10 hover:text-white"
+          ? "border-accent-400 bg-accent-600 text-white"
+          : "border-zinc-500 bg-white/5 text-zinc-200 hover:bg-white/10 hover:border-accent-400/70 hover:text-white"
       }`}
     >
       {label}
@@ -508,6 +540,7 @@ function GrowthStage({
 export default function LandingPage() {
   const heroRef = useRef<HTMLDivElement>(null);
   const prefersReducedMotion = useReducedMotion();
+  const reduceMotion = useHydratedReducedMotion();
   const { scrollYProgress } = useScroll({
     target: heroRef,
     offset: ["start start", "end start"],
@@ -534,18 +567,18 @@ export default function LandingPage() {
     <div className="relative overflow-x-hidden">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[60] focus:rounded-lg focus:bg-accent-600 focus:px-4 focus:py-2 focus:text-white"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[60] focus:inline-flex focus:items-center focus:min-h-[44px] focus:rounded-lg focus:bg-accent-600 focus:px-4 focus:py-2 focus:text-white focus:outline-2 focus:outline-offset-2 focus:outline-accent-400"
       >
         Skip to main content
       </a>
 
       {/* NAVIGATION */}
-      <header className="fixed top-0 left-0 right-0 z-50 border-b border-white/5 bg-black/75 backdrop-blur-xl">
+      <header className="fixed top-0 left-0 right-0 z-50 border-b border-zinc-500 bg-black/75 backdrop-blur-xl">
         <nav aria-label="Primary" className="max-w-7xl mx-auto px-4 sm:px-6">
           <div className="py-2.5 flex items-center justify-between gap-2">
             <a
               href="/"
-              className="inline-flex items-center gap-2 min-h-[44px] shrink-0"
+              className="inline-flex items-center gap-2 min-h-[44px] min-w-[44px] rounded-lg shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center shrink-0">
                 <Mail className="w-4 h-4 text-white" aria-hidden="true" />
@@ -557,37 +590,37 @@ export default function LandingPage() {
             <div className="hidden md:flex items-center md:gap-3 lg:gap-6">
               <a
                 href="#how-it-works"
-                className="hidden lg:inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="hidden lg:inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 How It Works
               </a>
               <a
                 href="/docs"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Docs
               </a>
               <a
                 href="/pricing"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Pricing
               </a>
               <a
                 href="/compare"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Compare
               </a>
               <a
                 href="/use-cases"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Use Cases
               </a>
               <a
                 href="/demo"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Demo
               </a>
@@ -595,47 +628,47 @@ export default function LandingPage() {
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               <a
                 href="/sign-in"
-                className="inline-flex items-center justify-center min-h-[44px] px-2.5 text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2.5 rounded-lg text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Sign In
               </a>
               <a
-                href="/sign-up"
-                className="inline-flex items-center justify-center min-h-[44px] px-3 sm:px-4 bg-accent-600 hover:bg-accent-700 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+                href={FREE_SIGNUP_HREF}
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3 sm:px-4 bg-accent-600 hover:bg-accent-700 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Start Free
               </a>
             </div>
           </div>
 
-          <div className="md:hidden border-t border-white/10 flex flex-wrap items-center justify-between gap-1 py-1">
+          <div className="md:hidden border-t border-zinc-500 flex flex-wrap items-center justify-between gap-1 py-1">
             <a
               href="/docs"
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Docs
             </a>
             <a
               href="/pricing"
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Pricing
             </a>
             <a
               href="/compare"
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Compare
             </a>
             <a
               href="/use-cases"
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Use Cases
             </a>
             <a
               href="/demo"
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1.5 rounded-lg text-xs sm:text-sm text-zinc-300 hover:text-white transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Demo
             </a>
@@ -679,7 +712,7 @@ export const mail = {
           </code>
         </motion.div>
         <motion.div
-          style={prefersReducedMotion ? undefined : { opacity: heroOpacity, y: heroY }}
+          style={reduceMotion ? undefined : { opacity: heroOpacity, y: heroY }}
           className="w-full max-w-7xl mx-auto px-6"
         >
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-8 lg:gap-12">
@@ -689,7 +722,7 @@ export const mail = {
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.5 }}
-                className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent-500/10 border border-accent-500/20 text-accent-400 text-sm mb-4"
+                className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent-500/10 border border-accent-400/70 text-accent-400 text-sm mb-4"
               >
                 <Sparkles className="w-4 h-4" aria-hidden="true" />
                 Infrastructure for founders
@@ -749,24 +782,24 @@ export const mail = {
                 className="flex flex-col sm:flex-row gap-3 justify-center lg:justify-end mt-4"
               >
                 <a
-                  href="https://github.com/Hustle-Launch/hustlemail"
+                  href={GITHUB_REPO_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-white/5 hover:bg-white/10 text-white font-semibold rounded-xl border border-white/10 transition-all"
+                  className="inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 bg-white/5 hover:bg-white/10 text-white font-semibold rounded-xl border border-zinc-500 hover:border-accent-400/70 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   <Github className="w-5 h-5" aria-hidden="true" />
                   View Source
                   <span className="sr-only"> (opens in a new tab)</span>
                 </a>
                 <a
-                  href="/sign-up?plan=pro"
-                  className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-white/5 hover:bg-white/10 text-white font-semibold rounded-xl border border-accent-500/50 transition-all"
+                  href={PRO_SIGNUP_HREF}
+                  className="inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 bg-white/5 hover:bg-white/10 text-white font-semibold rounded-xl border border-accent-400/70 hover:border-accent-400 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
-                  Pro ($8/mo)
+                  {PRO_TIER.name} ({PRO_TIER.price}/mo)
                 </a>
                 <a
-                  href="/sign-up"
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-accent-600 hover:bg-accent-700 text-white font-semibold rounded-xl transition-all group"
+                  href={FREE_SIGNUP_HREF}
+                  className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 bg-accent-600 hover:bg-accent-700 text-white font-semibold rounded-xl transition-all group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Start Free Forever
                   <ArrowRight
@@ -815,7 +848,7 @@ export const mail = {
             <FeatureCard
               icon={DollarSign}
               title="Free forever (BYO keys)"
-              description="Bring your own Resend, Convex, and OpenRouter keys at $0/mo — or upgrade to $8/mo Pro when you want managed infrastructure."
+              description={`Bring your own Resend, Convex, and OpenRouter keys at ${FREE_TIER.price}/mo — or upgrade to ${PRO_TIER.price}/mo ${PRO_TIER.name} when you want managed infrastructure.`}
               delay={0.1}
             />
             <FeatureCard
@@ -869,7 +902,7 @@ export const mail = {
             </pre>
           </code>
         </motion.div>
-        <div className="max-w-5xl mx-auto px-6">
+        <div className="max-w-5xl mx-auto px-6 w-full min-w-0">
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             whileInView={{ opacity: 1, y: 0 }}
@@ -892,7 +925,7 @@ export const mail = {
             initial={{ opacity: 0, y: 20 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true }}
-            className="flex justify-center gap-2 mb-8"
+            className="flex flex-wrap justify-center gap-2 mb-8"
           >
             <GrowthStage
               stage="mvp"
@@ -994,7 +1027,7 @@ export const mail = {
             viewport={{ once: true }}
             className="mt-10 max-w-3xl mx-auto"
           >
-            <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-8">
+            <div className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-8">
               <div className="flex items-center gap-3 mb-4">
                 <Key className="w-6 h-6 text-accent-400" aria-hidden="true" />
                 <h3 className="text-lg font-semibold text-white">
@@ -1002,9 +1035,9 @@ export const mail = {
                 </h3>
               </div>
               <p className="text-zinc-400 mb-6">
-                The Free Forever tier lets you own every dependency. You bring
-                API keys from these providers (all have generous free tiers) and
-                pay them directly. We charge nothing.
+                The {FREE_TIER.name} tier lets you own every dependency. You
+                bring API keys from these providers (all have generous free
+                tiers) and pay them directly. We charge nothing.
               </p>
               <div className="grid sm:grid-cols-2 gap-4 text-sm">
                 <div className="flex items-center gap-3">
@@ -1058,10 +1091,22 @@ export const mail = {
             viewport={{ once: true }}
             className="relative p-12 md:p-16 rounded-3xl overflow-hidden text-center"
           >
-            <div className="absolute inset-0 bg-gradient-to-br from-accent-600/20 via-purple-600/10 to-accent-800/20" />
-            <div className="absolute inset-0 border border-accent-500/20 rounded-3xl" />
-            <div className="absolute -top-40 -right-40 w-80 h-80 bg-accent-500/30 rounded-full blur-[100px]" />
-            <div className="absolute -bottom-40 -left-40 w-80 h-80 bg-purple-500/20 rounded-full blur-[100px]" />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-accent-600/20 via-purple-600/10 to-accent-800/20"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 border border-accent-400/70 rounded-3xl"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-40 -right-40 w-80 h-80 bg-accent-500/30 rounded-full blur-[100px]"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -bottom-40 -left-40 w-80 h-80 bg-purple-500/20 rounded-full blur-[100px]"
+            />
 
             <div className="relative">
               <h2 className="text-4xl md:text-5xl font-bold text-white mb-4">
@@ -1072,8 +1117,8 @@ export const mail = {
                 you add a database. Code first, config second, done.
               </p>
               <a
-                href="/sign-up"
-                className="inline-flex items-center justify-center gap-2 px-8 py-4 bg-white text-black font-semibold rounded-xl hover:bg-zinc-100 transition-all group"
+                href={FREE_SIGNUP_HREF}
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-8 py-4 bg-white text-black font-semibold rounded-xl hover:bg-zinc-100 transition-all group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Start Free Forever
                 <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" aria-hidden="true" />
@@ -1090,14 +1135,14 @@ export const mail = {
             initial={{ opacity: 0, y: 20 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true }}
-            className="flex flex-col md:flex-row items-center gap-8 p-8 rounded-2xl border border-white/10 bg-white/[0.02]"
+            className="flex flex-col md:flex-row items-center gap-8 p-8 rounded-2xl border border-zinc-500 bg-white/[0.02]"
           >
             {/* Photo */}
             <div className="shrink-0">
               <img
                 src="/michael.jpg"
                 alt="Michael Hurley"
-                className="w-32 h-32 rounded-2xl object-cover border border-white/10"
+                className="w-32 h-32 rounded-2xl object-cover border border-zinc-500"
               />
             </div>
 
@@ -1110,13 +1155,13 @@ export const mail = {
                 Founder of HurleyUS, SWE and serial entrepreneur based in WNC.
                 Principal at Hustle Launch.
               </p>
-              <div className="flex items-center gap-4 justify-center md:justify-start">
+              <div className="flex flex-wrap items-center gap-3 justify-center md:justify-start">
                 <a
                   href="https://x.com/michaelh_rley"
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="Michael Hurley on X (opens in a new tab)"
-                  className="text-zinc-400 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border border-zinc-500 bg-white/5 text-zinc-300 hover:text-white hover:bg-white/10 hover:border-accent-400/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   title="@michaelh_rley"
                 >
                   <Twitter className="w-5 h-5" aria-hidden="true" />
@@ -1126,17 +1171,17 @@ export const mail = {
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="Hustle Launch on X (opens in a new tab)"
-                  className="text-zinc-400 hover:text-accent-400 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border border-zinc-500 bg-white/5 text-zinc-300 hover:text-accent-400 hover:bg-white/10 hover:border-accent-400/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   title="@hustlelaunch"
                 >
                   <Rocket className="w-5 h-5" aria-hidden="true" />
                 </a>
                 <a
-                  href="https://github.com/Hustle-Launch/hustlemail"
+                  href={GITHUB_REPO_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="HustleMail on GitHub (opens in a new tab)"
-                  className="text-zinc-400 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border border-zinc-500 bg-white/5 text-zinc-300 hover:text-white hover:bg-white/10 hover:border-accent-400/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   title="Hustle-Launch/hustlemail"
                 >
                   <Github className="w-5 h-5" aria-hidden="true" />
@@ -1149,7 +1194,7 @@ export const mail = {
       </main>
 
       {/* FOOTER */}
-      <footer className="border-t border-white/5 py-12">
+      <footer className="border-t border-zinc-500 py-12">
         <div className="max-w-7xl mx-auto px-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2 shrink-0">
@@ -1167,94 +1212,94 @@ export const mail = {
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
               <a
                 href="/docs"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Docs
               </a>
               <a
                 href="/docs/dns"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 DNS Guide
               </a>
               <a
                 href="/docs/spam-and-routing"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Spam &amp; Routing
               </a>
               <a
                 href="/docs/deliverability"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Deliverability
               </a>
               <a
                 href="/docs/security"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Security
               </a>
               <a
                 href="/docs/self-hosting"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Self-Hosting
               </a>
               <a
                 href="/docs/api"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 API Docs
               </a>
               <a
                 href="/docs/cli"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 CLI Docs
               </a>
               <a
                 href="/pricing"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Pricing
               </a>
               <a
                 href="/compare"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Compare
               </a>
               <a
                 href="/use-cases"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Use Cases
               </a>
               <a
                 href="/demo"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Demo
               </a>
               <a
                 href="/privacy"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Privacy
               </a>
               <a
                 href="/terms"
-                className="inline-flex items-center min-h-[44px] px-1 text-sm text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-lg text-sm text-zinc-400 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Terms
               </a>
               <a
-                href="https://github.com/Hustle-Launch/hustlemail"
+                href={GITHUB_REPO_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="HustleMail source on GitHub (opens in a new tab)"
-                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] text-zinc-400 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-lg text-zinc-400 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 <Github className="w-5 h-5" aria-hidden="true" />
               </a>

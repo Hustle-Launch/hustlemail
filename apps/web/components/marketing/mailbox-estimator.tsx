@@ -53,6 +53,11 @@ import {
   type EstimatorPresetId,
   type HostingMode,
 } from "@/lib/mailbox-estimator";
+import { getPricingTier } from "@/lib/pricing-tiers";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
 
 export interface MailboxEstimatorProps {
   readonly id?: string;
@@ -166,8 +171,8 @@ function RangeStepperControl({
           }}
           className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
             atMin
-              ? "border-white/10 bg-white/[0.02] text-zinc-400 opacity-50 cursor-not-allowed"
-              : "border-white/15 bg-white/5 text-white hover:bg-white/10 hover:border-accent-400/60"
+              ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
+              : "border-zinc-500 bg-white/5 text-white hover:bg-white/10 hover:border-accent-400/70"
           }`}
         >
           <Minus className="w-4 h-4" aria-hidden="true" />
@@ -190,7 +195,7 @@ function RangeStepperControl({
             commit(step === 1 ? Math.round(parsed) : parsed);
           }}
           onKeyDown={handleSliderKeyDown}
-          className="estimator-range h-11 w-full min-w-0 cursor-pointer bg-transparent"
+          className="estimator-range h-11 w-full min-w-0 cursor-pointer rounded-lg bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
         />
 
         <button
@@ -202,8 +207,8 @@ function RangeStepperControl({
           }}
           className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
             atMax
-              ? "border-white/10 bg-white/[0.02] text-zinc-400 opacity-50 cursor-not-allowed"
-              : "border-white/15 bg-white/5 text-white hover:bg-white/10 hover:border-accent-400/60"
+              ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
+              : "border-zinc-500 bg-white/5 text-white hover:bg-white/10 hover:border-accent-400/70"
           }`}
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
@@ -515,7 +520,7 @@ export function MailboxEstimator({
       return `Matches your entered rate (${formatUsd(estimate.userPerSeatMonthly)}/mo) with unlimited mailboxes and routes included.`;
     }
     const overage = Math.abs(estimate.monthlyDeltaVsUserRate ?? 0);
-    return `${formatUsd(overage)}/mo above your entered rate—or use Free Forever (BYO keys) at $0/mo to HustleMail across all ${estimate.domains} ${estimate.domains === 1 ? "domain" : "domains"}.`;
+    return `${formatUsd(overage)}/mo above your entered rate—or use ${FREE_TIER.name} (BYO keys) at ${FREE_TIER.price}/mo to HustleMail across all ${estimate.domains} ${estimate.domains === 1 ? "domain" : "domains"}.`;
   })();
 
   const shareStatusText =
@@ -533,7 +538,7 @@ export function MailboxEstimator({
       aria-labelledby={`${baseId}-heading`}
       className="max-w-6xl mx-auto w-full min-w-0 mt-14 scroll-mt-32 md:scroll-mt-24"
     >
-      <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0">
+      <div className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0">
         {/* Header */}
         <div className="flex flex-col gap-2 mb-6">
           <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -548,8 +553,9 @@ export function MailboxEstimator({
           </HeadingTag>
           <p className="text-sm sm:text-base text-zinc-300 max-w-2xl">
             Adjust custom domains, total mailboxes or role aliases, and your own
-            per-mailbox reference rate to see whether Free Forever ($0 BYO), Pro
-            ($8/mo), or Managed ($80/domain/mo) fits best.
+            per-mailbox reference rate to see whether {FREE_TIER.name} (
+            {FREE_TIER.price} BYO), {PRO_TIER.name} ({PRO_TIER.price}/mo), or{" "}
+            {MANAGED_TIER.name} ({MANAGED_TIER.price}/domain/mo) fits best.
           </p>
         </div>
 
@@ -575,7 +581,7 @@ export function MailboxEstimator({
                   className={`min-h-[52px] px-4 py-2.5 rounded-xl border text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     active
                       ? "border-accent-400 bg-accent-500/15 text-white"
-                      : "border-white/10 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.07] hover:border-white/20"
+                      : "border-zinc-500 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.07] hover:border-accent-400/70"
                   }`}
                 >
                   <div className="text-sm font-semibold leading-snug">
@@ -612,7 +618,7 @@ export function MailboxEstimator({
                   className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     mode === "managed"
                       ? "border-accent-400 bg-accent-500/15 text-white"
-                      : "border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07] hover:text-white"
+                      : "border-zinc-500 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07] hover:border-accent-400/70 hover:text-white"
                   }`}
                 >
                   Managed by HustleMail
@@ -625,10 +631,10 @@ export function MailboxEstimator({
                   className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     mode === "byo"
                       ? "border-accent-400 bg-accent-500/15 text-white"
-                      : "border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07] hover:text-white"
+                      : "border-zinc-500 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07] hover:border-accent-400/70 hover:text-white"
                   }`}
                 >
-                  Free Forever (BYO Keys)
+                  {FREE_TIER.name} (BYO Keys)
                 </button>
               </div>
             </div>
@@ -636,7 +642,7 @@ export function MailboxEstimator({
             <RangeStepperControl
               inputId={`${baseId}-domains`}
               label="Custom domains"
-              helperText="Pro includes 1 managed domain ($8/mo). Multiple managed domains use Managed ($80/domain/mo), or run unlimited domains at $0 with BYO keys."
+              helperText={`${PRO_TIER.name} includes ${PRO_TIER.includedManagedDomains ?? 1} managed domain (${PRO_TIER.price}/mo). Multiple managed domains use ${MANAGED_TIER.name} (${MANAGED_TIER.price}/domain/mo), or run unlimited domains at ${FREE_TIER.price} with BYO keys.`}
               value={estimate.domains}
               min={MIN_DOMAINS}
               max={MAX_DOMAINS}
@@ -666,7 +672,7 @@ export function MailboxEstimator({
             <RangeStepperControl
               inputId={`${baseId}-rate`}
               label="Your current per-mailbox rate ($/mailbox/mo)"
-              helperText="Your own comparison rate—adjust to match what you pay per mailbox today, or set to $0 to hide per-seat comparison."
+              helperText={`Your own comparison rate—adjust to match what you pay per mailbox today, or set to ${formatUsd(0)} to hide per-seat comparison.`}
               value={estimate.perMailboxRate}
               min={MIN_PER_MAILBOX_RATE}
               max={MAX_PER_MAILBOX_RATE}
@@ -674,7 +680,7 @@ export function MailboxEstimator({
               displayValue={
                 estimate.perMailboxRate > 0
                   ? `${formatUsd(estimate.perMailboxRate)}/mailbox/mo`
-                  : "$0 (hidden)"
+                  : `${formatUsd(0)} (hidden)`
               }
               valueText={
                 estimate.perMailboxRate > 0
@@ -688,7 +694,7 @@ export function MailboxEstimator({
           </div>
 
           {/* Zero-CLS summary column */}
-          <div className="relative rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-5 sm:p-6 flex flex-col justify-between min-w-0">
+          <div className="relative rounded-2xl border border-accent-400/70 bg-zinc-950/90 p-5 sm:p-6 flex flex-col justify-between min-w-0">
             <div>
               <div className="flex items-center justify-between gap-2 mb-3">
                 <span className="text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -696,7 +702,7 @@ export function MailboxEstimator({
                 </span>
                 <span
                   data-testid="estimator-tier-badge"
-                  className="px-2.5 py-1 rounded-full text-xs font-semibold bg-accent-500/20 text-accent-200 border border-accent-400/30"
+                  className="px-2.5 py-1 rounded-full text-xs font-semibold bg-accent-500/20 text-accent-200 border border-accent-400/70"
                 >
                   {estimate.recommendedTierName}
                 </span>
@@ -719,7 +725,7 @@ export function MailboxEstimator({
                 {estimate.pricingFormula}
               </p>
 
-              <dl className="divide-y divide-white/10 border-t border-b border-white/10 text-sm">
+              <dl className="divide-y divide-zinc-500 border-t border-b border-zinc-500 text-sm">
                 <div className="py-2.5 flex items-center justify-between gap-3">
                   <dt className="text-zinc-400">HustleMail annual total</dt>
                   <dd className="font-semibold text-white tabular-nums">
@@ -733,7 +739,7 @@ export function MailboxEstimator({
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between gap-3">
-                  <dt className="text-zinc-400">Free Forever (BYO keys)</dt>
+                  <dt className="text-zinc-400">{FREE_TIER.name} (BYO keys)</dt>
                   <dd className="font-semibold text-zinc-200 tabular-nums">
                     {formatUsd(estimate.freeByoMonthly)}/mo
                   </dd>
@@ -753,8 +759,8 @@ export function MailboxEstimator({
                 data-testid="estimator-comparison-box"
                 className={`mt-4 rounded-xl border p-3.5 min-h-[7.25rem] sm:min-h-[5.5rem] flex items-center ${
                   estimate.comparisonState === "saves"
-                    ? "border-emerald-400/35 bg-emerald-500/10 text-emerald-200"
-                    : "border-white/10 bg-white/[0.03] text-zinc-200"
+                    ? "border-emerald-400/70 bg-emerald-500/10 text-emerald-200"
+                    : "border-zinc-500 bg-white/[0.03] text-zinc-200"
                 }`}
               >
                 <p className="text-xs sm:text-sm leading-relaxed tabular-nums">
@@ -768,7 +774,7 @@ export function MailboxEstimator({
               <a
                 data-testid="estimator-primary-cta"
                 href={estimate.primaryCta.href}
-                className="min-h-[48px] px-4 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                className="min-h-[48px] px-4 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {estimate.primaryCta.label}
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -776,21 +782,21 @@ export function MailboxEstimator({
               <a
                 data-testid="estimator-secondary-cta"
                 href={estimate.secondaryCta.href}
-                className="min-h-[48px] px-4 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap"
+                className="min-h-[48px] px-4 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {estimate.secondaryCta.label}
               </a>
             </div>
 
             {/* Share scenario link & Markdown export controls (>= 44px, stacked to prevent narrow-column overflow) */}
-            <div className="mt-4 pt-4 border-t border-white/10 space-y-2.5 min-w-0">
+            <div className="mt-4 pt-4 border-t border-zinc-500 space-y-2.5 min-w-0">
               <div className="grid grid-cols-1 gap-2 min-w-0">
                 <button
                   ref={copyLinkButtonRef}
                   type="button"
                   data-testid="estimator-copy-link"
                   onClick={() => handleCopy("link")}
-                  className="min-h-[44px] w-full px-3.5 py-2.5 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/10 hover:border-accent-400/50 text-zinc-100 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="min-h-[44px] w-full px-3.5 py-2.5 rounded-xl border border-zinc-500 bg-white/[0.04] hover:bg-white/10 hover:border-accent-400/70 text-zinc-100 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {copyStatus === "copied" && copiedKind === "link" ? (
                     <Check
@@ -815,7 +821,7 @@ export function MailboxEstimator({
                   type="button"
                   data-testid="estimator-copy-markdown"
                   onClick={() => handleCopy("markdown")}
-                  className="min-h-[44px] w-full px-3.5 py-2.5 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/10 hover:border-accent-400/50 text-zinc-100 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="min-h-[44px] w-full px-3.5 py-2.5 rounded-xl border border-zinc-500 bg-white/[0.04] hover:bg-white/10 hover:border-accent-400/70 text-zinc-100 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {copyStatus === "copied" && copiedKind === "markdown" ? (
                     <Check
@@ -857,7 +863,7 @@ export function MailboxEstimator({
                 onKeyDown={handleFallbackContainerKeyDown}
                 onBlur={handleFallbackContainerBlur}
                 onMouseDown={handleFallbackContainerMouseDown}
-                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <label
@@ -873,7 +879,7 @@ export function MailboxEstimator({
                     data-testid="estimator-copy-fallback-close"
                     aria-label="Close manual copy box"
                     onClick={closeFallbackAndRestoreFocus}
-                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-zinc-200 text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   >
                     <X className="w-4 h-4" aria-hidden="true" />
                     <span>Close</span>
@@ -891,7 +897,7 @@ export function MailboxEstimator({
                     value={shareUrl}
                     aria-label="Canonical estimator scenario URL"
                     onFocus={(e) => e.currentTarget.select()}
-                    className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   />
                 ) : (
                   <textarea
@@ -904,7 +910,7 @@ export function MailboxEstimator({
                     value={markdownSummary}
                     aria-label="Estimator Markdown cost summary"
                     onFocus={(e) => e.currentTarget.select()}
-                    className="w-full min-w-0 h-36 resize-none px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="w-full min-w-0 h-36 resize-none px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   />
                 )}
               </div>
