@@ -75,7 +75,7 @@ const nextConfig: NextConfig = {
         ],
       },
       // Strictly apply explicit image/png Content-Type and public Cache-Control ONLY to the
-      // 92 concrete allowlisted OG/Twitter PNG paths so unknown-slug 404 responses never
+      // 96 concrete allowlisted OG/Twitter PNG paths so unknown-slug 404 responses never
       // inherit image/png or CDN caching.
       ...CONCRETE_OG_IMAGE_PATHS.map((source) => ({
         source,

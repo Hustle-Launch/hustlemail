@@ -15,8 +15,15 @@ import {
   COMPARE_PAGES,
 } from "@/lib/acquisition-pages";
 import { buildCollectionPageJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
-import { FREE_SIGNUP_HREF, PRO_SIGNUP_HREF } from "@/lib/pricing-tiers";
+import {
+  FREE_SIGNUP_HREF,
+  PRO_SIGNUP_HREF,
+  getPricingTier,
+} from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
 
 export const dynamic = "force-static";
 
@@ -63,7 +70,7 @@ export default function CompareHubPage() {
             <li>
               <a
                 href="/"
-                className="inline-flex items-center min-h-[44px] px-1 hover:text-white transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Home
               </a>
@@ -95,14 +102,14 @@ export default function CompareHubPage() {
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <a
               href="/pricing#estimator"
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              className="min-h-[48px] px-6 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Open Cost &amp; Plan Estimator
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href="/use-cases"
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors"
+              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Explore Use Cases
             </a>
@@ -111,34 +118,37 @@ export default function CompareHubPage() {
 
         <EstimatorScenarioStrip headingId="compare-scenarios-heading" />
 
-        <section aria-labelledby="compare-guides-heading" className="space-y-5">
+        <section
+          aria-labelledby="compare-guides-heading"
+          className="space-y-5 min-w-0"
+        >
           <h2
             id="compare-guides-heading"
             className="text-2xl font-bold text-white tracking-tight"
           >
             Comparison guides
           </h2>
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6 min-w-0">
             {COMPARE_PAGES.map((page) => (
               <a
                 key={page.slug}
                 href={`/compare/${page.slug}`}
-                className="group rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/40 p-6 flex flex-col justify-between gap-5 transition-colors"
+                className="group min-h-[44px] min-w-0 rounded-2xl border border-zinc-500 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/70 p-6 flex flex-col justify-between gap-5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
-                <div className="space-y-3">
+                <div className="space-y-3 min-w-0">
                   <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-accent-500/15 text-accent-300 border border-accent-400/25">
                     {page.cardTag}
                   </span>
-                  <h3 className="text-xl font-semibold text-white group-hover:text-accent-300 transition-colors leading-snug">
+                  <h3 className="text-xl font-semibold text-white group-hover:text-accent-300 transition-colors leading-snug break-words">
                     {page.title}
                   </h3>
-                  <p className="text-sm text-zinc-300 leading-relaxed">
+                  <p className="text-sm text-zinc-300 leading-relaxed break-words">
                     {page.summary}
                   </p>
                 </div>
                 <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-accent-300">
                   Read comparison
-                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </span>
               </a>
             ))}
@@ -179,7 +189,8 @@ export default function CompareHubPage() {
         <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
           <div className="space-y-2 max-w-xl">
             <h2 className="text-2xl font-bold text-white">
-              Start with $0 BYO keys or $8/month Pro
+              Start with {FREE_TIER.price} BYO keys or {PRO_TIER.price}
+              {PRO_TIER.period} {PRO_TIER.name}
             </h2>
             <p className="text-sm sm:text-base text-zinc-300">
               Every tier includes unlimited mailboxes, routes, and rules with no
@@ -189,16 +200,16 @@ export default function CompareHubPage() {
           <div className="flex flex-col sm:flex-row gap-3 shrink-0">
             <a
               href={PRO_SIGNUP_HREF}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
-              Start Pro ($8/mo)
+              Start {PRO_TIER.name} ({PRO_TIER.price}/mo)
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href={FREE_SIGNUP_HREF}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap"
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
-              Start Free Forever
+              Start {FREE_TIER.name}
             </a>
           </div>
         </section>
