@@ -9,7 +9,12 @@ import { DomainReadinessChecklist } from "@/components/marketing/domain-readines
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
 import { JsonLd } from "@/components/seo/json-ld";
 import { buildWebPageJsonLd } from "@/lib/json-ld";
+import { getPricingTier } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
 
 export const dynamic = "force-static";
 
@@ -122,7 +127,7 @@ export default function DemoPage() {
           </div>
           <a
             href="#dns-checklist"
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-full border border-accent-400/40 bg-accent-500/15 hover:bg-accent-500/25 text-xs sm:text-sm font-medium text-accent-200 transition-colors shrink-0 self-start sm:self-auto"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-full border border-accent-400/70 bg-accent-500/15 hover:bg-accent-500/25 hover:border-accent-400 text-xs sm:text-sm font-medium text-accent-200 transition-colors shrink-0 self-start sm:self-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
           >
             <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
             DNS Pre-Flight Checklist
@@ -130,8 +135,8 @@ export default function DemoPage() {
         </div>
 
         <div className="grid gap-6 lg:grid-cols-[1.3fr_1fr] min-w-0">
-          <section className="rounded-xl border bg-card min-w-0">
-            <div className="border-b px-4 py-3">
+          <section className="rounded-xl border border-zinc-500 bg-card min-w-0">
+            <div className="border-b border-zinc-500 px-4 py-3">
               <h2 className="font-medium break-all sm:break-normal">
                 demo@demo.hustlemail.dev — Inbox (read-only)
               </h2>
@@ -139,7 +144,7 @@ export default function DemoPage() {
                 5 seeded threads • mobile responsive • no auth wall
               </p>
             </div>
-            <ul className="divide-y">
+            <ul className="divide-y divide-zinc-500">
               {demoMessages.map((m) => (
                 <li key={m.id} className="p-4 hover:bg-muted/40">
                   <div className="mb-1 flex items-center justify-between gap-2">
@@ -158,7 +163,7 @@ export default function DemoPage() {
           </section>
 
           <div className="space-y-6 min-w-0">
-            <section className="rounded-xl border bg-card p-4 min-w-0">
+            <section className="rounded-xl border border-zinc-500 bg-card p-4 min-w-0">
               <h2 className="mb-2 text-sm font-semibold">What this demo proves</h2>
               <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
                 <li>Inbox UX without login friction</li>
@@ -168,13 +173,13 @@ export default function DemoPage() {
               </ul>
             </section>
 
-            <section className="rounded-xl border bg-card p-4 min-w-0">
+            <section className="rounded-xl border border-zinc-500 bg-card p-4 min-w-0">
               <h2 className="mb-2 text-sm font-semibold">Demo DNS records</h2>
               <div
                 role="region"
                 aria-label="Demo DNS records"
                 tabIndex={0}
-                className="overflow-x-auto"
+                className="overflow-x-auto rounded-lg border border-zinc-500 bg-zinc-950/60 px-3 py-2 [color-scheme:dark] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 <table className="w-full text-left text-xs">
                   <thead className="text-muted-foreground">
@@ -195,7 +200,10 @@ export default function DemoPage() {
                   </thead>
                   <tbody>
                     {dnsRows.map((r) => (
-                      <tr key={`${r[0]}-${r[1]}`} className="border-t align-top">
+                      <tr
+                        key={`${r[0]}-${r[1]}`}
+                        className="border-t border-zinc-500 align-top"
+                      >
                         <th scope="row" className="py-2 pr-3 font-mono font-normal">
                           {r[0]}
                         </th>
@@ -209,74 +217,76 @@ export default function DemoPage() {
               </div>
             </section>
 
-            <section className="rounded-xl border border-accent-400/30 bg-accent-950/20 p-4 space-y-3 min-w-0">
+            <section className="rounded-xl border border-accent-400/70 bg-accent-950/20 p-4 space-y-3 min-w-0">
               <h2 className="text-sm font-semibold text-white">
                 Explore pricing &amp; architecture
               </h2>
               <p className="text-xs text-zinc-300 leading-relaxed">
-                Model your domains and mailbox aliases in the interactive
+                Model your domains and mailbox aliases ({FREE_TIER.price} BYO,{" "}
+                {PRO_TIER.price}/mo {PRO_TIER.name}, or {MANAGED_TIER.price}
+                {MANAGED_TIER.period} {MANAGED_TIER.name}) in the interactive
                 estimator, or compare HustleMail&apos;s flat-rate and
                 config-as-code workflows.
               </p>
               <div className="flex flex-wrap gap-2">
                 <a
                   href="/pricing#estimator"
-                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-lg bg-accent-600 hover:bg-accent-700 text-xs font-semibold text-white transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-accent-600 hover:bg-accent-700 text-xs font-semibold text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Cost Estimator
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
                 <a
                   href="/docs#playground"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Config Playground
                 </a>
                 <a
                   href="/docs/dns"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   DNS Playbook
                 </a>
                 <a
                   href="/docs/security#security-architecture-inspector"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 text-xs font-medium text-zinc-100 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Security Inspector
                 </a>
                 <a
                   href="/docs/self-hosting#self-hosting-readiness-planner"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 text-xs font-medium text-zinc-100 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Self-Hosting
                 </a>
                 <a
                   href="/docs/api#api-webhook-reference-builder"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 text-xs font-medium text-zinc-100 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   API &amp; Webhooks
                 </a>
                 <a
                   href="/docs/cli#cli-command-builder"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 text-xs font-medium text-zinc-100 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   CLI Reference
                 </a>
                 <a
                   href="/docs"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Docs
                 </a>
                 <a
                   href="/compare"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Compare
                 </a>
                 <a
                   href="/use-cases"
-                  className="inline-flex items-center min-h-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-xs font-medium text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Use Cases
                 </a>
@@ -287,7 +297,7 @@ export default function DemoPage() {
 
         <DomainReadinessChecklist id="dns-checklist" headingLevel="h2" />
 
-        <div className="mt-6 rounded-xl border border-white/10 bg-white/[0.02] p-4 flex flex-col gap-3 min-w-0">
+        <div className="mt-6 rounded-xl border border-zinc-500 bg-white/[0.02] p-4 flex flex-col gap-3 min-w-0">
           <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
             Need provider-specific Cloudflare, Route 53, Namecheap, or Vercel
             DNS formatting, RFC 1035 255-char DKIM splits, or a live{" "}
@@ -297,38 +307,38 @@ export default function DemoPage() {
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <a
               href="/docs/dns#formatter"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-700 text-xs sm:text-sm font-semibold text-white transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-700 text-xs sm:text-sm font-semibold text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Open 255-Char DKIM Formatter
               <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             </a>
             <a
               href="/docs#playground"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               mail.config.ts Playground
             </a>
             <a
               href="/docs/security#security-architecture-inspector"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Security Inspector
             </a>
             <a
               href="/docs/self-hosting#self-hosting-readiness-planner"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Self-Hosting Planner
             </a>
             <a
               href="/docs/api#api-webhook-reference-builder"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               API &amp; Webhook Docs
             </a>
             <a
               href="/docs/cli#cli-command-builder"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               CLI &amp; Config Docs
             </a>

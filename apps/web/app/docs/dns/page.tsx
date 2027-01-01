@@ -44,8 +44,12 @@ import {
   DNS_TROUBLESHOOTING_MATRIX,
 } from "@/lib/dns-playbook";
 import { buildTechArticleJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
-import { MANAGED_CONTACT_HREF } from "@/lib/pricing-tiers";
+import { MANAGED_CONTACT_HREF, getPricingTier } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
 
 export const dynamic = "force-static";
 
@@ -91,23 +95,23 @@ export default function DocsDnsPage() {
               <li>
                 <a
                   href="/"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Home
                 </a>
               </li>
-              <li aria-hidden="true" className="text-zinc-500">
+              <li aria-hidden="true" className="text-zinc-400">
                 <ChevronRight className="w-4 h-4" />
               </li>
               <li>
                 <a
                   href="/docs"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Docs
                 </a>
               </li>
-              <li aria-hidden="true" className="text-zinc-500">
+              <li aria-hidden="true" className="text-zinc-400">
                 <ChevronRight className="w-4 h-4" />
               </li>
               <li>
@@ -122,7 +126,7 @@ export default function DocsDnsPage() {
           </nav>
 
           <header className="space-y-4 min-w-0">
-            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
               <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               DNS &amp; Migration Playbook
             </p>
@@ -147,7 +151,7 @@ export default function DocsDnsPage() {
                   className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -170,7 +174,7 @@ export default function DocsDnsPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 hover:border-accent-400/70 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -210,14 +214,14 @@ export default function DocsDnsPage() {
             {DNS_PROVIDER_PLAYBOOKS.map((provider) => (
               <article
                 key={provider.id}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0"
               >
                 <div className="space-y-3 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                     <h3 className="text-lg font-bold text-white">
                       {provider.name}
                     </h3>
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                       {provider.badge}
                     </span>
                   </div>
@@ -240,7 +244,7 @@ export default function DocsDnsPage() {
                   </ul>
                 </div>
 
-                <div className="rounded-xl border border-amber-400/40 bg-amber-950/35 p-3 flex items-start gap-2.5 min-w-0">
+                <div className="rounded-xl border border-amber-400/70 bg-amber-950/35 p-3 flex items-start gap-2.5 min-w-0">
                   <AlertTriangle
                     className="w-4 h-4 text-amber-300 shrink-0 mt-0.5"
                     aria-hidden="true"
@@ -283,9 +287,9 @@ export default function DocsDnsPage() {
             {DNS_MIGRATION_STEPS.map((step) => (
               <li
                 key={step.stepNumber}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 flex flex-col sm:flex-row gap-4 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 flex flex-col sm:flex-row gap-4 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-accent-600/20 border border-accent-400/40 text-accent-200 font-mono text-sm font-bold inline-flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-accent-600/20 border border-accent-400/70 text-accent-200 font-mono text-sm font-bold inline-flex items-center justify-center shrink-0">
                   {step.stepNumber}
                 </div>
                 <div className="space-y-2.5 min-w-0 flex-1">
@@ -300,7 +304,7 @@ export default function DocsDnsPage() {
                       role="region"
                       aria-label={`Step ${step.stepNumber} command or DNS record`}
                       tabIndex={0}
-                      className="overflow-x-auto rounded-xl border border-white/10 bg-black/75 px-3.5 py-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+                      className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-black/75 px-3.5 py-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
                     >
                       <pre className="m-0 text-xs font-mono text-accent-200 whitespace-pre">
                         <code>{step.commandOrRecord}</code>
@@ -313,13 +317,13 @@ export default function DocsDnsPage() {
           </ol>
 
           {/* Two-Layer Verification & Retry State Summary */}
-          <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-5 space-y-3 min-w-0">
+          <div className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-5 space-y-3 min-w-0">
             <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
               <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
               Verification &amp; Fallback Switchover States
             </div>
             <div className="grid sm:grid-cols-3 gap-3 min-w-0 text-xs sm:text-sm">
-              <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-3.5 space-y-1 min-w-0">
+              <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-3.5 space-y-1 min-w-0">
                 <p className="font-semibold text-white">
                   Layer 1 · Core DNS &amp; DKIM
                 </p>
@@ -343,7 +347,7 @@ export default function DocsDnsPage() {
                   (up to {DNS_MAX_SCHEDULED_DNS_RETRIES} scheduled retries).
                 </p>
               </div>
-              <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-3.5 space-y-1 min-w-0">
+              <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-3.5 space-y-1 min-w-0">
                 <p className="font-semibold text-white">
                   Layer 2 · Resend Custom-Domain Sync
                 </p>
@@ -367,7 +371,7 @@ export default function DocsDnsPage() {
                   (up to {DNS_MAX_SCHEDULED_RESEND_RETRIES} scheduled retries).
                 </p>
               </div>
-              <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-3.5 space-y-1 min-w-0">
+              <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-3.5 space-y-1 min-w-0">
                 <p className="font-semibold text-white">
                   Outbound Fallback -&gt; Custom From
                 </p>
@@ -384,7 +388,7 @@ export default function DocsDnsPage() {
                 </p>
               </div>
             </div>
-            <div className="pt-1 flex flex-wrap items-center justify-between gap-3 border-t border-white/10">
+            <div className="pt-1 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-500">
               <p className="text-xs text-zinc-300 leading-relaxed">
                 Next after DNS clears: inspect Resend custom-domain sync &amp;
                 HMAC retries, or tune OpenRouter spam thresholds and Pro inbox
@@ -393,21 +397,21 @@ export default function DocsDnsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <a
                   href="/docs/deliverability#outbound-deliverability-simulator"
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Deliverability Simulator
                   <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </a>
                 <a
                   href="/docs/spam-and-routing#simulator"
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Open Spam &amp; Routing Simulator
                   <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </a>
                 <a
                   href="/docs/security#security-architecture-inspector"
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Security &amp; DKIM Vault
                   <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -417,14 +421,15 @@ export default function DocsDnsPage() {
           </div>
 
           {/* White-Glove Managed Migration Callout */}
-          <div className="rounded-2xl border border-accent-400/30 bg-accent-950/25 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
+          <div className="rounded-2xl border border-accent-400/70 bg-accent-950/25 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
             <div className="space-y-1 min-w-0">
               <p className="text-sm sm:text-base font-semibold text-white">
                 Migrating multiple production domains or client zones?
               </p>
               <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                HustleMail Managed ($80/domain/month) includes hands-on
-                migration and DNS assistance,{" "}
+                HustleMail {MANAGED_TIER.name} ({MANAGED_TIER.price}
+                {MANAGED_TIER.period}) includes hands-on migration and DNS
+                assistance,{" "}
                 <code className="font-mono text-zinc-100 bg-transparent p-0">
                   mail.config.ts
                 </code>{" "}
@@ -433,7 +438,7 @@ export default function DocsDnsPage() {
             </div>
             <a
               href={MANAGED_CONTACT_HREF}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-xs sm:text-sm font-semibold transition-colors shrink-0 self-start sm:self-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2.5 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-xs sm:text-sm font-semibold transition-colors shrink-0 self-start sm:self-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <LifeBuoy className="w-4 h-4 shrink-0" aria-hidden="true" />
               Request Managed Migration
@@ -469,7 +474,7 @@ export default function DocsDnsPage() {
             {DNS_TROUBLESHOOTING_MATRIX.map((row) => (
               <div
                 key={row.id}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-3 min-w-0"
               >
                 <div className="space-y-1 min-w-0">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
@@ -505,11 +510,11 @@ export default function DocsDnsPage() {
               role="region"
               aria-label="DNS and deliverability troubleshooting matrix"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[28%]">
                       Symptom
                     </th>
@@ -521,7 +526,7 @@ export default function DocsDnsPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {DNS_TROUBLESHOOTING_MATRIX.map((row) => (
                     <tr key={row.id}>
                       <th
@@ -560,7 +565,7 @@ export default function DocsDnsPage() {
             {DNS_DOCS_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2"
               >
                 <h3 className="text-base font-semibold text-white">
                   {faq.question}
@@ -574,16 +579,19 @@ export default function DocsDnsPage() {
         </section>
 
         {/* Bottom Conversion Banner (2 primary CTAs + secondary link row) */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
                 Launch verified custom-domain email without per-seat fees
               </h2>
               <p className="text-sm sm:text-base text-zinc-300">
-                Get 1 managed domain with unlimited mailboxes on Pro for
-                $8/month, start free forever with BYO keys ($0), or choose
-                Managed ($80/domain/month) for white-glove DNS &amp; migration.
+                Get {PRO_TIER.includedManagedDomains} managed domain with
+                unlimited mailboxes on {PRO_TIER.name} for {PRO_TIER.price}
+                {PRO_TIER.period}, start free forever with BYO keys (
+                {FREE_TIER.price}), or choose {MANAGED_TIER.name} (
+                {MANAGED_TIER.price}
+                {MANAGED_TIER.period}) for white-glove DNS &amp; migration.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3 shrink-0">
@@ -597,7 +605,7 @@ export default function DocsDnsPage() {
                   className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -612,7 +620,7 @@ export default function DocsDnsPage() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <div className="pt-4 border-t border-zinc-500 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
             {DNS_DOCS_BOTTOM_SECONDARY_LINKS.map((link) => (
               <a
                 key={link.href}
@@ -620,7 +628,7 @@ export default function DocsDnsPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] text-accent-300 hover:text-white underline underline-offset-4 transition-colors"
+                className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>

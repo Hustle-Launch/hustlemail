@@ -58,7 +58,12 @@ import {
   type CliCommandSpec,
 } from "@/lib/cli-reference-playbook";
 import { buildTechArticleJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
+import { getPricingTier } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const SELF_HOSTED_TIER = getPricingTier("self-hosted");
 
 export const dynamic = "force-static";
 
@@ -82,13 +87,13 @@ function CommandReferenceCard({
 }) {
   const statusBadgeClass =
     command.runtimeStatus === "working"
-      ? "bg-emerald-950/60 border-emerald-400/40 text-emerald-200"
-      : "bg-amber-950/60 border-amber-400/40 text-amber-200";
+      ? "bg-emerald-950/60 border-emerald-400/70 text-emerald-200"
+      : "bg-amber-950/60 border-amber-400/70 text-amber-200";
 
   return (
     <article
       id={`cmd-${command.id}`}
-      className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-5 space-y-4 min-w-0 scroll-mt-32 md:scroll-mt-24"
+      className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 sm:p-5 space-y-4 min-w-0 scroll-mt-32 md:scroll-mt-24"
     >
       {/* Top Identity Row */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 min-w-0">
@@ -101,7 +106,7 @@ function CommandReferenceCard({
           >
             {command.statusBadge}
           </span>
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200 whitespace-nowrap">
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200 whitespace-nowrap">
             {command.stageLabel}
           </span>
         </div>
@@ -112,7 +117,7 @@ function CommandReferenceCard({
       </p>
 
       {/* Metadata Strip */}
-      <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs min-w-0">
+      <div className="rounded-xl border border-zinc-500 bg-zinc-950/70 p-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs min-w-0">
         <div className="space-y-0.5 min-w-0">
           <p className="font-semibold uppercase tracking-wider text-zinc-400">
             Prerequisites
@@ -152,7 +157,7 @@ function CommandReferenceCard({
             {command.argsAndOptions.map((opt) => (
               <div
                 key={`${command.id}-opt-${opt.syntax}`}
-                className="rounded-xl border border-white/10 bg-zinc-950/60 p-3 space-y-1 min-w-0"
+                className="rounded-xl border border-zinc-500 bg-zinc-950/60 p-3 space-y-1 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                   <code className="font-mono text-xs font-bold text-accent-200 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
@@ -177,11 +182,11 @@ function CommandReferenceCard({
               role="region"
               aria-label={`Arguments and flags for ${command.shortSyntax}`}
               tabIndex={0}
-              className="overflow-x-auto [color-scheme:dark] rounded-xl border border-white/10 bg-zinc-950/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-zinc-950/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-3 font-semibold w-[26%]">
                       Argument / Flag
                     </th>
@@ -193,7 +198,7 @@ function CommandReferenceCard({
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {command.argsAndOptions.map((opt) => (
                     <tr key={`${command.id}-row-${opt.syntax}`}>
                       <th
@@ -232,7 +237,7 @@ function CommandReferenceCard({
                 key={`${command.id}-exit-${st.code}`}
                 className="flex items-start gap-2 text-xs text-zinc-300 leading-relaxed min-w-0"
               >
-                <span className="inline-flex items-center justify-center min-w-[2.5rem] px-1.5 py-0.5 rounded bg-zinc-950 border border-white/15 font-mono font-bold text-zinc-100 tabular-nums shrink-0">
+                <span className="inline-flex items-center justify-center min-w-[2.5rem] px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-500 font-mono font-bold text-zinc-100 tabular-nums shrink-0">
                   {st.code}
                 </span>
                 <span className="min-w-0 break-words">{st.meaning}</span>
@@ -269,7 +274,7 @@ function CommandGroupBlock({ group }: { readonly group: CliCommandGroupDoc }) {
   return (
     <div className="space-y-4 min-w-0">
       <div className="space-y-1.5 min-w-0">
-        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200">
+        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
           {group.badge}
         </span>
         <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
@@ -318,7 +323,7 @@ export default function DocsCliPage() {
               <li>
                 <a
                   href="/"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Home
                 </a>
@@ -329,7 +334,7 @@ export default function DocsCliPage() {
               <li>
                 <a
                   href="/docs"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Docs
                 </a>
@@ -349,7 +354,7 @@ export default function DocsCliPage() {
           </nav>
 
           <header className="space-y-4 min-w-0">
-            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
               <Terminal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               {TOTAL_DOCUMENTED_CLI_COMMANDS} Shipped Commands ·{" "}
               {TOTAL_CLI_ENV_VARS} Env Vars
@@ -379,7 +384,7 @@ export default function DocsCliPage() {
                   className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -402,7 +407,7 @@ export default function DocsCliPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 hover:border-accent-400/70 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -457,7 +462,7 @@ export default function DocsCliPage() {
           </div>
 
           {/* Workspace invocation snippet */}
-          <div className="rounded-2xl border border-accent-400/25 bg-zinc-900/70 p-4 sm:p-5 space-y-2.5 min-w-0">
+          <div className="rounded-2xl border border-accent-400/70 bg-zinc-900/70 p-4 sm:p-5 space-y-2.5 min-w-0">
             <h3 className="text-sm font-semibold text-accent-200">
               Build &amp; Run From the MIT Repository Workspace
             </h3>
@@ -465,7 +470,7 @@ export default function DocsCliPage() {
               role="region"
               aria-label="Workspace CLI build and invocation commands"
               tabIndex={0}
-              className="overflow-x-auto [color-scheme:dark] rounded-xl border border-white/10 bg-zinc-950 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+              className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-zinc-950 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
             >
               <pre className="m-0 text-xs font-mono text-zinc-200 leading-relaxed whitespace-pre">
                 <code>{CLI_WORKSPACE_INSTALL_SNIPPET}</code>
@@ -478,19 +483,19 @@ export default function DocsCliPage() {
             {CLI_LIFECYCLE_STEPS.map((step) => (
               <article
                 key={step.order}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
-                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/40 font-mono text-xs font-bold text-accent-200 shrink-0">
+                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/70 font-mono text-xs font-bold text-accent-200 shrink-0">
                     {step.order}
                   </span>
                   <span
                     className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${
                       step.status === "Working"
-                        ? "bg-emerald-950/60 border border-emerald-400/40 text-emerald-200"
+                        ? "bg-emerald-950/60 border border-emerald-400/70 text-emerald-200"
                         : step.status === "Root Script"
-                          ? "bg-accent-500/15 border border-accent-400/35 text-accent-200"
-                          : "bg-amber-950/60 border border-amber-400/40 text-amber-200"
+                          ? "bg-accent-500/15 border border-accent-400/70 text-accent-200"
+                          : "bg-amber-950/60 border border-amber-400/70 text-amber-200"
                     }`}
                   >
                     {step.status}
@@ -516,8 +521,8 @@ export default function DocsCliPage() {
                 key={row.item}
                 className={`rounded-2xl border bg-zinc-900/70 p-5 space-y-2 min-w-0 ${
                   row.badge === "Hardened"
-                    ? "border-emerald-400/30"
-                    : "border-amber-400/30"
+                    ? "border-emerald-400/70"
+                    : "border-amber-400/70"
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
@@ -527,8 +532,8 @@ export default function DocsCliPage() {
                   <span
                     className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap ${
                       row.badge === "Hardened"
-                        ? "bg-emerald-950/60 border-emerald-400/40 text-emerald-200"
-                        : "bg-amber-950/60 border-amber-400/40 text-amber-200"
+                        ? "bg-emerald-950/60 border-emerald-400/70 text-emerald-200"
+                        : "bg-amber-950/60 border-amber-400/70 text-amber-200"
                     }`}
                   >
                     {row.badge}
@@ -565,15 +570,18 @@ export default function DocsCliPage() {
               <code className="font-mono text-zinc-100 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
                 packages/cli/src/index.ts
               </code>
-              . Need HTTP webhook or Next.js route specs instead? See the{" "}
+              . Need HTTP webhook or Next.js route specs instead? Jump straight
+              to the interactive API reference.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
                 href="/docs/api#api-webhook-reference-builder"
-                className="text-accent-300 hover:text-white underline underline-offset-4"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 API &amp; Webhook Reference
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
-              .
-            </p>
+            </div>
           </div>
 
           <div className="space-y-10 min-w-0">
@@ -611,15 +619,18 @@ export default function DocsCliPage() {
                 dotenv
               </code>{" "}
               loader—export variables explicitly in your shell or CI runner. For
-              Next.js and Convex server variables, see the{" "}
+              Next.js and Convex server variables, inspect the Self-Hosting
+              guide.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
                 href="/docs/self-hosting#env-vars"
-                className="text-accent-300 hover:text-white underline underline-offset-4"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Self-Hosting Env Matrix
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
-              .
-            </p>
+            </div>
           </div>
 
           {/* Mobile Stacked Cards (< md) */}
@@ -627,13 +638,13 @@ export default function DocsCliPage() {
             {CLI_VERIFIED_ENV_VARS.map((row) => (
               <div
                 key={row.name}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <code className="font-mono text-xs font-bold text-accent-200 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
                     {row.name}
                   </code>
-                  <span className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200">
+                  <span className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {row.scopeLabel}
                   </span>
                 </div>
@@ -670,11 +681,11 @@ export default function DocsCliPage() {
               role="region"
               aria-label="Verified @hustlemail/cli environment variables"
               tabIndex={0}
-              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[26%]">
                       Variable &amp; Aliases
                     </th>
@@ -689,7 +700,7 @@ export default function DocsCliPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {CLI_VERIFIED_ENV_VARS.map((row) => (
                     <tr key={row.name}>
                       <th scope="row" className="p-4 font-mono text-xs text-left">
@@ -774,7 +785,7 @@ export default function DocsCliPage() {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-accent-400/25 bg-zinc-900/70 p-4 sm:p-5 space-y-2.5 min-w-0">
+          <div className="rounded-2xl border border-accent-400/70 bg-zinc-900/70 p-4 sm:p-5 space-y-2.5 min-w-0">
             <h3 className="text-sm font-semibold text-accent-200">
               Validate mail.config.ts &amp; Emit SHA-256 Digest
             </h3>
@@ -782,7 +793,7 @@ export default function DocsCliPage() {
               role="region"
               aria-label="mail.config.ts root validation command and output"
               tabIndex={0}
-              className="overflow-x-auto [color-scheme:dark] rounded-xl border border-white/10 bg-zinc-950 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+              className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-zinc-950 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
             >
               <pre className="m-0 text-xs font-mono text-zinc-200 leading-relaxed whitespace-pre">
                 <code>{CLI_VALIDATE_COMMAND_SNIPPET}</code>
@@ -794,13 +805,13 @@ export default function DocsCliPage() {
             {CLI_CONFIG_SCHEMA_SUMMARY.map((item) => (
               <article
                 key={item.field}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="font-mono text-sm font-bold text-accent-200 break-all [overflow-wrap:anywhere]">
                     {item.field}
                   </h3>
-                  <span className="shrink-0 px-2 py-0.5 rounded-md text-xs font-medium bg-white/5 border border-white/10 text-zinc-200">
+                  <span className="shrink-0 px-2 py-0.5 rounded-md text-xs font-medium bg-white/5 border border-zinc-500 text-zinc-200">
                     {item.requirement}
                   </span>
                 </div>
@@ -819,21 +830,21 @@ export default function DocsCliPage() {
           <div className="flex flex-wrap items-center gap-3">
             <a
               href="/docs#playground"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Interactive mail.config.ts Playground
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href="/docs/dns#formatter"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               255-Char DKIM &amp; BIND Formatter
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href="/docs/self-hosting#self-hosting-readiness-planner"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Self-Hosting Readiness Planner
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -841,7 +852,7 @@ export default function DocsCliPage() {
           </div>
         </section>
 
-        {/* Section 5: Managed Pro ($8/mo) vs Self-Managed CLI Tiers (#tiers) */}
+        {/* Section 5: Managed Pro vs Self-Managed CLI Tiers (#tiers) */}
         <section
           id="tiers"
           aria-labelledby="tiers-heading"
@@ -856,13 +867,16 @@ export default function DocsCliPage() {
               id="tiers-heading"
               className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
             >
-              Managed Pro ($8/mo) vs. Free Forever ($0 BYO) &amp; Self-Hosted
+              Managed {PRO_TIER.name} ({PRO_TIER.price}/mo) vs.{" "}
+              {FREE_TIER.name} ({FREE_TIER.price} BYO) &amp;{" "}
+              {SELF_HOSTED_TIER.name}
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
               Want custom-domain email and unlimited mailboxes without wiring
               Resend CLI, Cloudflare API tokens, or self-hosted Convex
-              deployments? Launch on Pro for $8/month—or use the MIT CLI and
-              config stack free forever.
+              deployments? Launch on {PRO_TIER.name} for {PRO_TIER.price}
+              {PRO_TIER.period}—or use the MIT CLI and config stack free
+              forever.
             </p>
           </div>
 
@@ -872,8 +886,8 @@ export default function DocsCliPage() {
                 key={tier.id}
                 className={`rounded-2xl p-5 flex flex-col justify-between gap-5 min-w-0 ${
                   tier.highlighted
-                    ? "border-2 border-accent-500/70 bg-accent-950/25"
-                    : "border border-white/10 bg-white/[0.02]"
+                    ? "border-2 border-accent-400/70 bg-accent-950/25"
+                    : "border border-zinc-500 bg-white/[0.02]"
                 }`}
               >
                 <div className="space-y-3 min-w-0">
@@ -926,7 +940,7 @@ export default function DocsCliPage() {
                   className={`inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     tier.highlighted
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {tier.cta}
@@ -935,7 +949,7 @@ export default function DocsCliPage() {
             ))}
           </div>
 
-          <aside className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+          <aside className="rounded-xl border border-zinc-500 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed">
             <strong className="text-white">† Outbound delivery note:</strong>{" "}
             {OUTBOUND_DELIVERY_NOTE_FULL}
           </aside>
@@ -957,7 +971,7 @@ export default function DocsCliPage() {
             {CLI_DOCS_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2"
               >
                 <h3 className="text-base font-semibold text-white">
                   {faq.question}
@@ -971,16 +985,18 @@ export default function DocsCliPage() {
         </section>
 
         {/* Bottom Conversion Banner */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
                 Launch custom-domain email without self-managed infra
               </h2>
               <p className="text-sm sm:text-base text-zinc-300">
-                Get 1 managed domain with unlimited mailboxes, continuous DNS
-                and Resend verification, and hosted Web Mail on Pro for
-                $8/month—or start free forever with your own keys.
+                Get {PRO_TIER.includedManagedDomains} managed domain with
+                unlimited mailboxes, continuous DNS and Resend verification, and
+                hosted Web Mail on {PRO_TIER.name} for {PRO_TIER.price}
+                {PRO_TIER.period}—or start free forever ({FREE_TIER.price} BYO)
+                with your own keys.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3 shrink-0">
@@ -998,7 +1014,7 @@ export default function DocsCliPage() {
                   className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -1013,7 +1029,7 @@ export default function DocsCliPage() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <div className="pt-4 border-t border-zinc-500 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
             {CLI_DOCS_BOTTOM_SECONDARY_LINKS.map((link) => (
               <a
                 key={link.href}
@@ -1028,7 +1044,7 @@ export default function DocsCliPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] text-accent-300 hover:text-white underline underline-offset-4 transition-colors"
+                className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>

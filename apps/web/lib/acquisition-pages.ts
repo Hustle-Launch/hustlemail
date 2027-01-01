@@ -3025,6 +3025,169 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-amazon-workmail",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Suite Comparison",
+    title: "HustleMail vs Amazon WorkMail",
+    metaTitle: "HustleMail vs Amazon WorkMail",
+    metaDescription: `Compare HustleMail's flat-rate Git mail.config.ts & Web Mail (${FREE_TIER.price} BYO or ${PRO_TIER.price}/mo ${PRO_TIER.name}) vs per-seat Amazon WorkMail corporate mailboxes.`,
+    summary: `Amazon WorkMail provides an AWS-hosted corporate mailbox suite billed per user seat with AWS console, directory, and organization administration plus separate cloud serverless wiring when teams need programmatic inbound workflows. HustleMail takes a domain-level, config-as-code approach—delivering unlimited custom-domain mailboxes in Git-versioned mail.config.ts validated by Zod, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, fail-closed Svix HMAC-SHA256 inbound webhooks, and Resend outbound on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+    cardTag: "Suite Compare",
+    ogSubtitle:
+      "Flat-rate unlimited mailboxes, Git mail.config.ts & Convex Web Mail vs per-seat Amazon WorkMail corporate mail.",
+    ogBadges: [
+      "Flat-Rate Mailboxes",
+      "Git mail.config.ts",
+      `${FREE_TIER.price} BYO · ${PRO_TIER.price}/mo ${PRO_TIER.name}`,
+    ],
+    primaryCta: {
+      label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
+      href: PRO_SIGNUP_HREF,
+    },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail flat-rate config-as-code workspace vs per-seat Amazon WorkMail",
+    leftColumnTitle: "HustleMail (Flat-Rate Mailboxes + Git Config)",
+    rightColumnTitle: "Amazon WorkMail (Per-Seat AWS Corporate Suite)",
+    comparisonRows: [
+      {
+        dimension: "Pricing model for role & team mailboxes",
+        leftLabel: `Flat-rate domain pricing with unlimited personal, shared, and alias mailboxes: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+        rightLabel:
+          "Billed per enabled user mailbox seat under an AWS organization, increasing monthly recurring costs as teams add individual staff and dedicated role inboxes.",
+      },
+      {
+        dimension: "Configuration, provisioning & change review",
+        leftLabel:
+          "Every mailbox, fan-out route, catch-all fallback, OpenRouter spam threshold, attachment policy, and Resend outbound setting lives in Git-reviewed mail.config.ts validated by @hustlemail/config, bun run config:validate, and @hustlemail/cli.",
+        rightLabel:
+          "Managed through the AWS console, directory services, and organization administration panels without a repo-native typed mail.config.ts pull-request workflow.",
+      },
+      {
+        dimension: "Shared Web Mail UX & desktop protocol trade-off",
+        leftLabel: `Real-time Convex Web Mail with threading, full-text search, keyboard triage, BCC-free offline draft recovery, up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, and revocable Clerk RBAC. Desktop IMAP proxy and standalone port-25 SMTP (packages/smtp) are Phase 2 roadmap items.`,
+        rightLabel:
+          "Targets traditional corporate desktop mail clients (IMAP/ActiveSync/EWS) and calendar workflows inside an AWS-managed directory, rather than a Git-versioned shared team Web Mail workspace.",
+      },
+      {
+        dimension: "Programmatic inbound workflows & MIT extensibility",
+        leftLabel:
+          "Ships fail-closed Svix HMAC-SHA256 inbound webhooks into Convex (POST /webhooks/resend, ±300s replay tolerance, 512 KiB streaming cap) plus 10 Next.js API routes authenticated via Clerk sessions or Convex JWTs and 3 Convex HTTP actions. Teams extend the MIT convex/ handlers directly without extra cloud glue.",
+        rightLabel:
+          "Requires wiring separate cloud serverless functions and message-flow rules outside the corporate mailbox UI whenever teams need custom programmatic inbound pipelines.",
+      },
+    ],
+    capabilitiesHeading:
+      "Why founders, ops teams & developers choose HustleMail over per-seat corporate suites",
+    capabilities: [
+      {
+        title: "Zero per-mailbox seat tax for support@, billing@, ops@ & team boxes",
+        detail: `Create unlimited personal, shared, and alias boxes on ${PRO_TIER.includedManagedDomains} managed domain for ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name} or across unlimited domains at ${FREE_TIER.price}/mo with BYO keys—never rationing role addresses to avoid per-user fees.`,
+      },
+      {
+        title: "Git-tracked mail.config.ts & @hustlemail/cli instead of console click-ops",
+        detail:
+          "Review routing changes, catch-all fallbacks, OpenRouter spam thresholds, and attachment policies in pull requests validated locally by @hustlemail/config and bun run config:validate.",
+      },
+      {
+        title: "Real-time shared Convex Web Mail with RBAC & auth-scoped attachments",
+        detail: `Triage shared desks together in Convex Web Mail with owner/member/readonly Clerk RBAC, up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, and zero-public-URL attachment downloads.`,
+      },
+      {
+        title: "Svix HMAC-SHA256 inbound webhooks & MIT-extensible backend",
+        detail:
+          "Verify Resend Inbound payloads fail-closed in Convex (POST /webhooks/resend) alongside 10 Next.js API routes and 3 Convex HTTP actions—with full MIT source code to self-host or extend directly.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Flat-Rate Team & Role Mailboxes",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) declaring unlimited founder, shared department, and alias mailboxes without per-seat directory administration.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    "founder",
+    "ops",
+    { name: "support", displayName: "Support Desk", type: "shared" },
+    { name: "billing", displayName: "Billing Desk", type: "shared" },
+    { name: "security", displayName: "Security Desk", type: "shared" },
+    { name: "hello", type: "alias", forwardTo: ["founder", "support"] },
+  ],
+  routes: {
+    support: ["support", "ops"],
+    billing: ["billing", "founder"],
+    security: ["security", "ops"],
+    "*": ["support"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.72,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote: `Pricing reflects HustleMail's published tiers in lib/pricing-tiers.ts: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), and ${SELF_HOSTED_TIER.name} (${SELF_HOSTED_TIER.price} MIT OSS). Architectural scope disclosure: Amazon WorkMail is an AWS-hosted corporate email and calendaring service billed per user seat with native desktop protocol support; check current AWS documentation for up-to-date WorkMail pricing and regional availability. HustleMail ships real-time Convex Web Mail, Resend Inbound webhooks (POST /webhooks/resend verified fail-closed via Svix HMAC-SHA256), @hustlemail/cli, and 10 Next.js API routes + 3 Convex HTTP actions authenticated via Clerk sessions or Convex JWTs (no user-mintable static REST API keys and no built-in user-configured arbitrary outbound webhook push fan-out today—engineers extend the MIT convex/ handlers directly). Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items; HustleMail makes no formal uptime SLA guarantee and does not claim third-party regulatory attestations.`,
+    faqs: [
+      {
+        question:
+          "How does HustleMail differ from Amazon WorkMail for custom-domain teams?",
+        answer: `Amazon WorkMail bills per enabled corporate user seat under AWS directory and organization management, whereas HustleMail prices by domain with unlimited mailboxes declared in Git-versioned mail.config.ts, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, fail-closed Svix HMAC-SHA256 inbound webhooks, and Resend outbound on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+      },
+      {
+        question:
+          "When should an organization choose Amazon WorkMail instead of HustleMail?",
+        answer:
+          "Choose Amazon WorkMail if your organization specifically requires AWS-directory-managed corporate calendaring and native desktop IMAP or ActiveSync clients today. Choose HustleMail when you want flat-rate unlimited role and team mailboxes, Git-reviewed mail.config.ts routing, real-time shared Convex Web Mail, and MIT-extensible inbound webhook workflows—noting desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items.",
+      },
+      {
+        question:
+          "Can teams model domain cost savings and verify DNS and API specs before migrating?",
+        answer:
+          "Yes. Compare flat-rate domain pricing against per-seat spend in /pricing#estimator, validate mail.config.ts schemas in /docs#playground, prepare MX/SPF/255-char split DKIM/DMARC records in /docs/dns, and inspect all 10 Next.js API routes and 3 Convex HTTP actions in /docs/api#api-webhook-reference-builder—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description: `Model ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), and ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) against per-seat mailbox billing.`,
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure personal, shared, and alias mailboxes with live @hustlemail/config Zod validation and Markdown specs.",
+        href: "/docs#playground",
+      },
+      {
+        title: "DNS Migration Playbook & 255-Char DKIM Formatter",
+        description:
+          "Plan zero-downtime MX, SPF, 2048-bit DKIM, and DMARC cutovers across Route 53, Cloudflare, Namecheap, or Vercel DNS.",
+        href: "/docs/dns",
+      },
+      {
+        title: "API & Webhook Reference & cURL Builder",
+        description:
+          "Inspect all 10 Next.js API routes and 3 Convex HTTP actions with verified cURL, JSON, and Markdown specifications.",
+        href: "/docs/api#api-webhook-reference-builder",
+      },
+      {
+        title: "Flat-Rate vs Per-Seat Email Pricing",
+        description:
+          "See why domain-level flat pricing avoids rationing support@, billing@, and team role addresses as teams grow.",
+        href: "/compare/flat-rate-vs-per-seat-email",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -5948,6 +6111,175 @@ export default defineMailConfig({
         description:
           "Audit Svix HMAC-SHA256 verification, AES-256-GCM RSA-2048 DKIM keys, Clerk RBAC, and zero-public-URL attachment downloads.",
         href: "/docs/security#security-architecture-inspector",
+      },
+      {
+        title: "API & Webhook Reference & cURL Builder",
+        description:
+          "Inspect all 10 Next.js API routes and 3 Convex HTTP actions with verified cURL, JSON, and Markdown specifications.",
+        href: "/docs/api#api-webhook-reference-builder",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "property-management-and-real-estate-team-inboxes",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Use Case · Property & Real Estate Ops",
+    title: "Property Management & Real Estate Inboxes",
+    metaTitle: "Property Management & Real Estate Inboxes",
+    metaDescription: `Run leasing@, maintenance@, owners@, closings@, listings@, hoa@ & bookings@ in Git mail.config.ts & Web Mail (${FREE_TIER.price} BYO or ${PRO_TIER.price}/mo ${PRO_TIER.name}).`,
+    summary: `Property management firms, real estate brokerages, and multi-property hospitality or rental operators lose response speed when tenant repairs, leasing inquiries, owner statements, and closing coordination scatter across personal agent accounts or per-seat mailbox subscriptions. HustleMail powers dedicated custom-domain role and property mailboxes—leasing@, maintenance@, owners@, closings@, listings@, hoa@, and bookings@—across one or more domains in Git-versioned mail.config.ts with real-time Convex Web Mail shared triage, ${PRO_TIER.name} custom labels & inbox rules, auth-scoped attachment downloads, and fail-closed Svix HMAC-SHA256 inbound webhooks into internal maintenance, CRM, or ticketing queues (${FREE_TIER.price} BYO, ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}, ${MANAGED_TIER.price}${MANAGED_TIER.period} ${MANAGED_TIER.name}, or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS).`,
+    cardTag: "Property & Real Estate",
+    ogSubtitle:
+      "Route leasing@, maintenance@, owners@, closings@, listings@, hoa@ & bookings@ via Git mail.config.ts & Web Mail.",
+    ogBadges: [
+      "Git mail.config.ts",
+      "Property & Team Ops",
+      `${FREE_TIER.price} BYO · ${PRO_TIER.price}/mo ${PRO_TIER.name}`,
+    ],
+    primaryCta: {
+      label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
+      href: PRO_SIGNUP_HREF,
+    },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail Git-reviewed property desks vs per-seat agent mailbox sprawl",
+    leftColumnTitle: "HustleMail Shared Property & Brokerage Desks",
+    rightColumnTitle: "Per-Seat Mailbox Taxes & Fragmented Agent Inboxes",
+    comparisonRows: [
+      {
+        dimension: "Dedicated role & property mailboxes across domains",
+        leftLabel:
+          "Declare leasing@, maintenance@, owners@, closings@, listings@, hoa@, and bookings@ as writable shared mailboxes in Git-tracked mail.config.ts validated by @hustlemail/config and bun run config:validate—keeping property and department fan-out pull-request reviewed.",
+        rightLabel:
+          "Tenant repair requests, tour inquiries, closing checklists, and owner questions get buried inside individual agent inboxes or opaque forwarding groups with no version history.",
+      },
+      {
+        dimension: "Shared Web Mail visibility, Pro rules & staff handoffs",
+        leftLabel: `Real-time Convex Web Mail gives leasing coordinators, property managers, transaction coordinators, and hospitality staff shared visibility with keyboard triage, debounced draft auto-save with BCC-free offline recovery, up to 50 ${PRO_TIER.name} WCAG-AA labels (building/priority/stage tags), up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, and revocable Clerk RBAC (owner > member > readonly).`,
+        rightLabel:
+          "Shared passwords or blind distribution lists obscure who replied to a tenant, guest, or owner, drop detailed closing drafts on disconnects, and make agent turnover risky.",
+      },
+      {
+        dimension: "Auth-scoped documents & MIT Convex maintenance/CRM queues",
+        leftLabel:
+          "Inbound inspection photos, vendor quotes, and closing packets stream through auth-scoped downloads (GET /attachments/download) with zero public storage URLs (live Convex storage enforces 5 MB per file / 10 MB per message). Fail-closed Svix HMAC-SHA256 inbound webhooks (POST /webhooks/resend) land in MIT-extensible convex/ handlers so teams can route requests into internal maintenance, CRM, or ticketing queues.",
+        rightLabel:
+          "Forwarding chains copy tenant and closing attachments across personal accounts, while closed-source suites lock custom ticketing or maintenance queue hooks behind per-seat tiers.",
+      },
+      {
+        dimension: "Flat-rate economics with zero per-agent or per-property tax",
+        leftLabel: `Unlimited role and property mailboxes on ${PRO_TIER.includedManagedDomains} managed domain for ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}, unlimited domains at ${FREE_TIER.price}/mo on ${FREE_TIER.name} (BYO keys), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) for multi-domain white-glove DNS onboarding, or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS—replying from verified custom-domain addresses via Resend checks.`,
+        rightLabel:
+          "Per-seat suite licensing charges separately for every agent, seasonal coordinator, and building address, pushing operators to collapse leasing@, maintenance@, and owners@ into one noisy alias.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified inbound operations & team routing for property managers, brokerages & rental teams",
+    capabilities: [
+      {
+        title: "Clean operational routing across leasing@, maintenance@, owners@, closings@, listings@, hoa@ & bookings@",
+        detail:
+          "Declare explicit fan-out in mail.config.ts so repair notices hit maintenance@ and owners@, leasing and tour inquiries land in leasing@ and bookings@, brokerage transactions stay organized in listings@ and closings@, and association notices route cleanly to hoa@.",
+      },
+      {
+        title: "Shared Convex Web Mail triage with Clerk RBAC & BCC-free draft backup",
+        detail: `Coordinate tenant, owner, guest, and closing replies together in real-time Convex Web Mail using up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, owner/member/readonly Clerk RBAC, and sanitized offline draft backup (strictly excluding BCC).`,
+      },
+      {
+        title: "Zero-public-URL attachment downloads & verified custom-domain replies",
+        detail:
+          "Keep inbound inspection photos, vendor invoices, and lease packets behind auth-scoped GET /attachments/download endpoints (5 MB per file / 10 MB per message in live Convex storage), and send verified custom-domain replies once MX, SPF, 255-char split DKIM, and Resend checks pass.",
+      },
+      {
+        title: "Fail-closed Svix HMAC-SHA256 webhooks & MIT Convex queue routing",
+        detail:
+          "Inbound Resend payloads enter Convex via constant-time Svix HMAC-SHA256 verification (POST /webhooks/resend, ±300s replay window, 512 KiB streaming cap), enabling operators and developers to extend the MIT convex/ handlers directly into internal maintenance, CRM, or ticketing queues.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Property Management & Real Estate Ops",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) declaring writable shared property, leasing, maintenance, brokerage, and rental-operations mailboxes.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "leasing", displayName: "Leasing Desk", type: "shared" },
+    { name: "maintenance", displayName: "Maintenance Ops", type: "shared" },
+    { name: "owners", displayName: "Owner Relations", type: "shared" },
+    { name: "closings", displayName: "Closings & Coordination", type: "shared" },
+    { name: "listings", displayName: "Listings Desk", type: "shared" },
+    { name: "hoa", displayName: "HOA & Association Ops", type: "shared" },
+    { name: "bookings", displayName: "Rental Bookings", type: "shared" },
+  ],
+  routes: {
+    leasing: ["leasing", "bookings"],
+    maintenance: ["maintenance", "owners"],
+    owners: ["owners", "maintenance"],
+    closings: ["closings", "listings"],
+    listings: ["listings", "leasing"],
+    hoa: ["hoa", "owners"],
+    bookings: ["bookings", "leasing"],
+    "*": ["leasing"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.72,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote: `Pricing reflects lib/pricing-tiers.ts: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), and ${SELF_HOSTED_TIER.name} (${SELF_HOSTED_TIER.price} MIT OSS). Scope & disclosure: HustleMail provides custom-domain inbound email routing and shared team mailbox workflows only—it does not provide real-estate legal, housing-regulation, brokerage, escrow, trust-accounting, or tax advice, and it is not a property management system (PMS), rent-collection ledger, maintenance work-order suite, lease e-signature tool, listing portal, unsolicited outreach sequencer, contact scraper, or bulk campaign broadcaster. HustleMail makes no formal uptime SLA guarantee and does not claim third-party regulatory or security-compliance attestations. Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend, POST /api/webhooks/clerk) verify inbound provider payloads into Convex, and the 10 Next.js API routes authenticate via Clerk sessions or Convex JWTs (no user-mintable static REST API keys or built-in user-configured outbound webhook push fan-out today—teams extend the MIT convex/ handlers directly to feed internal maintenance, CRM, or ticketing queues). Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items.`,
+    faqs: [
+      {
+        question:
+          "How do property management and real estate teams organize leasing@, maintenance@, owners@, closings@, listings@, hoa@, and bookings@?",
+        answer: `Declare leasing@, maintenance@, owners@, closings@, listings@, hoa@, and bookings@ as writable shared mailboxes in Git-tracked mail.config.ts, validate routes with bun run config:validate, and collaborate in real-time Convex Web Mail with up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, revocable Clerk RBAC, auth-scoped attachment downloads, and BCC-free offline draft backup—at flat-rate ${FREE_TIER.price} BYO or ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name} without per-seat taxes per agent or property.`,
+      },
+      {
+        question:
+          "Does HustleMail provide property-management software or real-estate legal guidance, and how do teams connect maintenance or CRM queues?",
+        answer:
+          "HustleMail provides custom-domain inbound email routing and shared team mailbox operations only—it does not offer real-estate legal, housing-regulation, brokerage, escrow, or tax advice, nor rent-collection ledgers, listing portals, lease e-signatures, or unsolicited outreach sequencing, and makes no formal uptime SLA or third-party regulatory attestations. Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend) verify inbound Resend payloads fail-closed into Convex, and the 10 Next.js API routes use Clerk session or Convex JWT auth (no static API keys or built-in outbound webhook push fan-out today); developers extend the MIT convex/ handlers directly to route inbound requests into internal maintenance, CRM, or ticketing queues.",
+      },
+      {
+        question:
+          "Can multi-property operators model multi-domain costs and validate DNS and routing rules before switching domains?",
+        answer:
+          "Yes. Model single-domain and multi-domain portfolio spend in /pricing#estimator, validate leasing@/maintenance@/owners@/closings@/listings@/hoa@/bookings@ configs in /docs#playground, simulate fan-out routes and Pro inbox rules in /docs/spam-and-routing#simulator, prepare zero-downtime MX/SPF/255-char split DKIM/DMARC records in /docs/dns, and inspect all 10 Next.js API routes and 3 Convex HTTP actions in /docs/api#api-webhook-reference-builder—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description: `Model ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), and ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) across property domains and role mailboxes.`,
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure leasing@, maintenance@, owners@, closings@, listings@, hoa@, and bookings@ with live Zod validation and Markdown specs.",
+        href: "/docs#playground",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Trace shared-desk fan-out, OpenRouter spam thresholds, attachment policies, and Pro inbox rules with Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "DNS Migration Playbook & 255-Char DKIM Formatter",
+        description:
+          "Migrate property and brokerage domains cleanly with provider-specific MX, SPF, 2048-bit DKIM, and DMARC checklists.",
+        href: "/docs/dns",
       },
       {
         title: "API & Webhook Reference & cURL Builder",

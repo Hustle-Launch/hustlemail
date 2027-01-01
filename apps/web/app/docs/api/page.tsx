@@ -57,7 +57,11 @@ import {
   type EndpointSectionGroupDoc,
 } from "@/lib/api-reference-playbook";
 import { buildTechArticleJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
+import { getPricingTier } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
 
 export const dynamic = "force-static";
 
@@ -77,13 +81,13 @@ const API_DOCS_BREADCRUMBS: readonly BreadcrumbItem[] = [
 function EndpointCard({ endpoint }: { readonly endpoint: ApiEndpointSpec }) {
   const methodBadgeClass =
     endpoint.method === "GET"
-      ? "bg-zinc-950 border-emerald-400/50 text-emerald-200"
-      : "bg-zinc-950 border-sky-400/50 text-sky-200";
+      ? "bg-zinc-950 border-emerald-400/70 text-emerald-200"
+      : "bg-zinc-950 border-sky-400/70 text-sky-200";
 
   return (
     <article
       id={endpoint.id}
-      className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-5 space-y-4 min-w-0 scroll-mt-32 md:scroll-mt-24"
+      className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 sm:p-5 space-y-4 min-w-0 scroll-mt-32 md:scroll-mt-24"
     >
       {/* Top Endpoint Identity Row */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 min-w-0">
@@ -98,17 +102,19 @@ function EndpointCard({ endpoint }: { readonly endpoint: ApiEndpointSpec }) {
           </h4>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200 whitespace-nowrap">
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200 whitespace-nowrap">
             {endpoint.runtimeLabel}
           </span>
           <span
             className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${
               endpoint.proRequired
-                ? "bg-amber-950/60 border border-amber-400/40 text-amber-200"
-                : "bg-emerald-950/60 border border-emerald-400/40 text-emerald-200"
+                ? "bg-amber-950/60 border border-amber-400/70 text-amber-200"
+                : "bg-emerald-950/60 border border-emerald-400/70 text-emerald-200"
             }`}
           >
-            {endpoint.proRequired ? "Pro ($8/mo)" : endpoint.authShortLabel}
+            {endpoint.proRequired
+              ? `${PRO_TIER.name} (${PRO_TIER.price}/mo)`
+              : endpoint.authShortLabel}
           </span>
         </div>
       </div>
@@ -118,7 +124,7 @@ function EndpointCard({ endpoint }: { readonly endpoint: ApiEndpointSpec }) {
       </p>
 
       {/* Metadata strip */}
-      <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs min-w-0">
+      <div className="rounded-xl border border-zinc-500 bg-zinc-950/70 p-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs min-w-0">
         <div className="space-y-0.5 min-w-0">
           <p className="font-semibold uppercase tracking-wider text-zinc-400">
             Auth &amp; Entitlement
@@ -155,7 +161,7 @@ function EndpointCard({ endpoint }: { readonly endpoint: ApiEndpointSpec }) {
           {endpoint.params.map((param) => (
             <div
               key={`${endpoint.id}-param-${param.name}`}
-              className="rounded-xl border border-white/10 bg-zinc-950/60 p-3 space-y-1 min-w-0"
+              className="rounded-xl border border-zinc-500 bg-zinc-950/60 p-3 space-y-1 min-w-0"
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                 <code className="font-mono text-xs font-bold text-accent-200 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
@@ -177,11 +183,11 @@ function EndpointCard({ endpoint }: { readonly endpoint: ApiEndpointSpec }) {
             role="region"
             aria-label={`Parameters and fields for ${endpoint.method} ${endpoint.path}`}
             tabIndex={0}
-            className="overflow-x-auto [color-scheme:dark] rounded-xl border border-white/10 bg-zinc-950/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+            className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-zinc-950/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
           >
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-white/10 bg-white/[0.03] uppercase tracking-wider text-zinc-300">
+                <tr className="border-b border-zinc-500 bg-white/[0.03] uppercase tracking-wider text-zinc-300">
                   <th scope="col" className="p-3 font-semibold w-[24%]">
                     Field / Header
                   </th>
@@ -193,7 +199,7 @@ function EndpointCard({ endpoint }: { readonly endpoint: ApiEndpointSpec }) {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/10 align-top">
+              <tbody className="divide-y divide-zinc-500 align-top">
                 {endpoint.params.map((param) => (
                   <tr key={`${endpoint.id}-row-${param.name}`}>
                     <th
@@ -228,7 +234,7 @@ function EndpointCard({ endpoint }: { readonly endpoint: ApiEndpointSpec }) {
                 key={`${endpoint.id}-status-${st.code}`}
                 className="flex items-start gap-2 text-xs text-zinc-300 leading-relaxed min-w-0"
               >
-                <span className="inline-flex items-center justify-center min-w-[2.5rem] px-1.5 py-0.5 rounded bg-zinc-950 border border-white/15 font-mono font-bold text-zinc-100 tabular-nums shrink-0">
+                <span className="inline-flex items-center justify-center min-w-[2.5rem] px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-500 font-mono font-bold text-zinc-100 tabular-nums shrink-0">
                   {st.code}
                 </span>
                 <span className="min-w-0 break-words">{st.meaning}</span>
@@ -269,7 +275,7 @@ function EndpointGroupBlock({
   return (
     <div className="space-y-4 min-w-0">
       <div className="space-y-1.5 min-w-0">
-        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200">
+        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
           {group.badge}
         </span>
         <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
@@ -318,7 +324,7 @@ export default function DocsApiPage() {
               <li>
                 <a
                   href="/"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Home
                 </a>
@@ -329,7 +335,7 @@ export default function DocsApiPage() {
               <li>
                 <a
                   href="/docs"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Docs
                 </a>
@@ -349,7 +355,7 @@ export default function DocsApiPage() {
           </nav>
 
           <header className="space-y-4 min-w-0">
-            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
               <Code2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               {TOTAL_DOCUMENTED_ENDPOINTS} Live Shipped Endpoints
             </p>
@@ -378,7 +384,7 @@ export default function DocsApiPage() {
                   className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -401,7 +407,7 @@ export default function DocsApiPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 hover:border-accent-400/70 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -451,9 +457,9 @@ export default function DocsApiPage() {
             {API_DOCS_AUTH_BOUNDARY_CARDS.map((card) => (
               <article
                 key={card.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-3 min-w-0"
               >
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                   {card.badge}
                 </span>
                 <h3 className="text-base font-bold text-white">{card.title}</h3>
@@ -474,13 +480,13 @@ export default function DocsApiPage() {
             {API_DOCS_TRUTHFULNESS_NOTES.map((row) => (
               <div
                 key={row.item}
-                className="rounded-2xl border border-amber-400/30 bg-zinc-900/70 p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-amber-400/70 bg-zinc-900/70 p-5 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="text-sm font-bold text-white break-words">
                     {row.item}
                   </h3>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-amber-950/60 border border-amber-400/40 text-amber-200 whitespace-nowrap">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-amber-950/60 border border-amber-400/70 text-amber-200 whitespace-nowrap">
                     {row.status}
                   </span>
                 </div>
@@ -511,22 +517,25 @@ export default function DocsApiPage() {
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
               Four Pro-gated Next.js routes backed by server-only 5-minute HMAC
-              tokens into Convex. Explore delivery retry states in our{" "}
+              tokens into Convex. Explore delivery retry states and inbox rule
+              matching interactively below.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
                 href="/docs/deliverability#outbound-deliverability-simulator"
-                className="text-accent-300 hover:text-white underline underline-offset-4"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Outbound Deliverability Simulator
-              </a>{" "}
-              or rule matching in the{" "}
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </a>
               <a
                 href="/docs/spam-and-routing#simulator"
-                className="text-accent-300 hover:text-white underline underline-offset-4"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Spam &amp; Routing Simulator
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
-              .
-            </p>
+            </div>
           </div>
 
           <div className="space-y-10 min-w-0">
@@ -594,15 +603,17 @@ export default function DocsApiPage() {
               <code className="font-mono text-zinc-100 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
                 convex/http.ts
               </code>
-              . Audit Svix replay limits and DKIM encryption in our{" "}
+              —and audit Svix replay limits and DKIM encryption interactively.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
                 href="/docs/security#security-architecture-inspector"
-                className="text-accent-300 hover:text-white underline underline-offset-4"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Security &amp; Webhook Inspector
+                <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
-              .
-            </p>
+            </div>
           </div>
 
           <EndpointGroupBlock group={API_DOCS_WEBHOOK_CONVEX_GROUP} />
@@ -623,13 +634,16 @@ export default function DocsApiPage() {
               id="tiers-heading"
               className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
             >
-              Free Forever ($0 BYO) vs. Managed Pro ($8/mo)
+              {FREE_TIER.name} ({FREE_TIER.price} BYO) vs. Managed{" "}
+              {PRO_TIER.name} ({PRO_TIER.price}/mo)
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
               DNS inspection, entitlement checks, attachment streaming, and MIT
               source code are available across every plan. Managed outbound
               sends, retries, custom Resend domain sync, self-only test emails,
-              and hosted Pro labels/rules unlock on Pro ($8/month for 1 managed
+              and hosted Pro labels/rules unlock on {PRO_TIER.name} (
+              {PRO_TIER.price}
+              {PRO_TIER.period} for {PRO_TIER.includedManagedDomains} managed
               domain, unlimited mailboxes).
             </p>
           </div>
@@ -640,8 +654,8 @@ export default function DocsApiPage() {
                 key={tier.id}
                 className={`rounded-2xl p-5 flex flex-col justify-between gap-5 min-w-0 ${
                   tier.highlighted
-                    ? "border-2 border-accent-500/70 bg-accent-950/25"
-                    : "border border-white/10 bg-white/[0.02]"
+                    ? "border-2 border-accent-400/70 bg-accent-950/25"
+                    : "border border-zinc-500 bg-white/[0.02]"
                 }`}
               >
                 <div className="space-y-3 min-w-0">
@@ -694,7 +708,7 @@ export default function DocsApiPage() {
                   className={`inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     tier.highlighted
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {tier.cta}
@@ -703,7 +717,7 @@ export default function DocsApiPage() {
             ))}
           </div>
 
-          <aside className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+          <aside className="rounded-xl border border-zinc-500 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed">
             <strong className="text-white">† Outbound delivery note:</strong>{" "}
             {OUTBOUND_DELIVERY_NOTE_FULL}
           </aside>
@@ -725,7 +739,7 @@ export default function DocsApiPage() {
             {API_DOCS_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2"
               >
                 <h3 className="text-base font-semibold text-white">
                   {faq.question}
@@ -739,7 +753,7 @@ export default function DocsApiPage() {
         </section>
 
         {/* Bottom Conversion Banner */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
@@ -747,8 +761,10 @@ export default function DocsApiPage() {
               </h2>
               <p className="text-sm sm:text-base text-zinc-300">
                 Unlock managed outbound email, Resend custom-domain sync,
-                self-only test emails, and Pro labels &amp; rules on Pro for
-                $8/month—or start free forever with your own keys.
+                self-only test emails, and Pro labels &amp; rules on{" "}
+                {PRO_TIER.name} for {PRO_TIER.price}
+                {PRO_TIER.period}—or start free forever ({FREE_TIER.price} BYO)
+                with your own keys.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3 shrink-0">
@@ -766,7 +782,7 @@ export default function DocsApiPage() {
                   className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -781,7 +797,7 @@ export default function DocsApiPage() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <div className="pt-4 border-t border-zinc-500 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
             {API_DOCS_BOTTOM_SECONDARY_LINKS.map((link) => (
               <a
                 key={link.href}
@@ -796,7 +812,7 @@ export default function DocsApiPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] text-accent-300 hover:text-white underline underline-offset-4 transition-colors"
+                className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>
