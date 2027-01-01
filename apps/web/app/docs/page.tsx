@@ -44,8 +44,13 @@ import { buildTechArticleJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
 import {
   OUTBOUND_DELIVERY_NOTE_SHORT,
   PRICING_TIERS,
+  getPricingTier,
 } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
 
 export const dynamic = "force-static";
 
@@ -90,7 +95,7 @@ export default function DocsPage() {
               <li>
                 <a
                   href="/"
-                  className="inline-flex items-center min-h-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Home
                 </a>
@@ -137,7 +142,7 @@ export default function DocsPage() {
                   {...(cta.external
                     ? { target: "_blank", rel: "noopener noreferrer" }
                     : {})}
-                  className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
+                  className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
                       : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
@@ -163,7 +168,7 @@ export default function DocsPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-medium text-zinc-200 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-medium text-zinc-200 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -261,7 +266,7 @@ export default function DocsPage() {
               role="region"
               aria-label="mail.config.ts schema reference table"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
@@ -345,7 +350,7 @@ export default function DocsPage() {
               role="region"
               aria-label="CLI validation command and output"
               tabIndex={0}
-              className="overflow-x-auto rounded-xl border border-white/10 bg-zinc-950 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+              className="overflow-x-auto rounded-xl border border-zinc-500 bg-zinc-950 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
             >
               <pre className="text-xs sm:text-sm font-mono text-zinc-200 leading-relaxed whitespace-pre">
                 <code>{DOCS_CLI_VALIDATE_SNIPPET}</code>
@@ -364,42 +369,42 @@ export default function DocsPage() {
             <div className="pt-1 flex flex-wrap items-center gap-3">
               <a
                 href="/docs/spam-and-routing#simulator"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Spam, Routing &amp; Pro Rules Simulator
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
               <a
                 href="/docs/deliverability#outbound-deliverability-simulator"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Outbound Deliverability Simulator
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
               <a
                 href="/docs/security#security-architecture-inspector"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Security &amp; Webhook Inspector
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
               <a
                 href="/docs/self-hosting#self-hosting-readiness-planner"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Self-Hosting Guide &amp; TCO Planner
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
               <a
                 href="/docs/api#api-webhook-reference-builder"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 API &amp; Webhook Reference
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
               <a
                 href="/docs/cli#cli-command-builder"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 CLI &amp; mail.config.ts Reference
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -480,7 +485,7 @@ export default function DocsPage() {
                   {...(tier.external
                     ? { target: "_blank", rel: "noopener noreferrer" }
                     : {})}
-                  className={`inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold text-center transition-colors ${
+                  className={`inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     tier.highlighted
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
                       : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
@@ -553,14 +558,14 @@ export default function DocsPage() {
               <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
                 <a
                   href="/docs/dns#formatter"
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-700 text-xs sm:text-sm font-semibold text-white transition-colors"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-700 text-xs sm:text-sm font-semibold text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   DNS Playbook &amp; DKIM Formatter
                   <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </a>
                 <a
                   href="/demo#dns-checklist"
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                   DNS Pre-Flight Checklist
@@ -616,7 +621,7 @@ export default function DocsPage() {
                 role="region"
                 aria-label="Required DNS records for custom domains"
                 tabIndex={0}
-                className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+                className="overflow-x-auto rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
@@ -684,12 +689,12 @@ export default function DocsPage() {
             {DOCS_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
               >
-                <h3 className="text-base font-semibold text-white">
+                <h3 className="text-base font-semibold text-white break-words">
                   {faq.question}
                 </h3>
-                <p className="text-sm text-zinc-300 leading-relaxed">
+                <p className="text-sm text-zinc-300 leading-relaxed break-words">
                   {faq.answer}
                 </p>
               </div>
@@ -698,16 +703,19 @@ export default function DocsPage() {
         </section>
 
         {/* Bottom Conversion Banner (2 primary CTAs + secondary link row) */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
+        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6 min-w-0">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
                 Ship custom-domain email from your repo today
               </h2>
               <p className="text-sm sm:text-base text-zinc-300">
-                Launch 1 managed domain with unlimited mailboxes on Pro for
-                $8/month, start free forever with BYO keys, or talk to us about
-                Managed ($80/domain/month).
+                Launch {PRO_TIER.includedManagedDomains} managed domain with
+                unlimited mailboxes on {PRO_TIER.name} for {PRO_TIER.price}
+                {PRO_TIER.period}, start {FREE_TIER.name.toLowerCase()} with BYO
+                keys, or talk to us about {MANAGED_TIER.name} (
+                {MANAGED_TIER.price}
+                {MANAGED_TIER.period}).
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3 shrink-0">
@@ -718,7 +726,7 @@ export default function DocsPage() {
                   {...(cta.external
                     ? { target: "_blank", rel: "noopener noreferrer" }
                     : {})}
-                  className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+                  className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
                       : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
@@ -744,7 +752,7 @@ export default function DocsPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] text-accent-300 hover:text-white underline underline-offset-4 transition-colors"
+                className="inline-flex items-center min-h-[44px] px-1 rounded text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>
