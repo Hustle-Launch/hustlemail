@@ -76,7 +76,7 @@ export default function PricingPage() {
             </a>
             <a
               href="/dashboard/billing"
-              className="inline-flex items-center justify-center min-h-[44px] px-3 py-2 rounded text-sm text-accent-300 underline underline-offset-4 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3 py-2 rounded text-sm text-accent-300 underline underline-offset-4 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Manage your plan &amp; billing
             </a>
@@ -91,12 +91,12 @@ export default function PricingPage() {
               aria-label={`${tier.name} plan`}
               className={`relative p-6 sm:p-8 rounded-2xl flex flex-col scroll-mt-24 min-w-0 ${
                 tier.highlighted
-                  ? "border-2 border-accent-500/60 bg-accent-950/20"
-                  : "border border-white/10 bg-white/[0.02]"
+                  ? "border-2 border-accent-400/70 bg-accent-950/20"
+                  : "border border-zinc-500 bg-white/[0.02]"
               }`}
             >
               {tier.highlighted && (
-                <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 bg-accent-600 rounded-full text-xs font-medium text-white whitespace-nowrap">
+                <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 border border-accent-400 bg-accent-600 rounded-full text-xs font-medium text-white whitespace-nowrap">
                   Most Popular
                 </div>
               )}
@@ -130,8 +130,8 @@ export default function PricingPage() {
                   : {})}
                 className={`inline-flex items-center justify-center gap-2 w-full min-h-[48px] py-3 px-4 rounded-xl font-medium transition-colors text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                   tier.highlighted
-                    ? "bg-accent-600 text-white hover:bg-accent-700"
-                    : "bg-white/5 text-white hover:bg-white/10 border border-zinc-500"
+                    ? "border border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
+                    : "bg-white/5 text-white hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70"
                 }`}
               >
                 {tier.cta}
@@ -153,7 +153,7 @@ export default function PricingPage() {
           {OUTBOUND_NOTE_PREFIX}
           <a
             href={SUPPORT_MAILTO_HREF}
-            className="text-accent-300 underline underline-offset-4 rounded hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+            className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 underline underline-offset-4 break-all hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
           >
             {SUPPORT_EMAIL}
           </a>
@@ -291,7 +291,7 @@ export default function PricingPage() {
           </div>
 
           <div className="mt-4 grid sm:grid-cols-2 lg:grid-cols-3 gap-4 min-w-0">
-            <div className="rounded-2xl border border-accent-400/30 bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0">
+            <div className="rounded-2xl border border-accent-400/70 bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0">
               <div className="space-y-1 min-w-0">
                 <h3 className="text-base font-semibold text-white break-words">
                   Evaluating Self-Hosting vs. Managed {PRO_TIER.name} (
@@ -305,14 +305,14 @@ export default function PricingPage() {
               </div>
               <a
                 href="/docs/self-hosting#self-hosting-readiness-planner"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Open Self-Hosting Planner
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
             </div>
 
-            <div className="rounded-2xl border border-accent-400/30 bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0">
+            <div className="rounded-2xl border border-accent-400/70 bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0">
               <div className="space-y-1 min-w-0">
                 <h3 className="text-base font-semibold text-white break-words">
                   Inspecting API Routes &amp; Webhook Contracts?
@@ -326,14 +326,14 @@ export default function PricingPage() {
               </div>
               <a
                 href="/docs/api#api-webhook-reference-builder"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Open API &amp; Webhook Builder
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
             </div>
 
-            <div className="rounded-2xl border border-accent-400/30 bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0">
+            <div className="rounded-2xl border border-accent-400/70 bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0">
               <div className="space-y-1 min-w-0">
                 <h3 className="text-base font-semibold text-white break-words">
                   Using the CLI or mail.config.ts Locally?
@@ -346,7 +346,7 @@ export default function PricingPage() {
               </div>
               <a
                 href="/docs/cli#cli-command-builder"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Open CLI Runbook Builder
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />

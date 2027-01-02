@@ -84,7 +84,7 @@ export function EstimatorScenarioStrip({
     <section
       aria-labelledby={headingId}
       data-testid="hub-estimator-scenario-strip"
-      className="rounded-2xl border border-white/10 bg-zinc-900/60 p-5 sm:p-6 space-y-4 min-w-0"
+      className="rounded-2xl border border-zinc-500 bg-zinc-900/60 p-5 sm:p-6 space-y-4 min-w-0"
     >
       <div className="space-y-1.5 min-w-0">
         <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -120,7 +120,7 @@ export function EstimatorScenarioStrip({
                 {item.subtitle}
               </p>
             </div>
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 min-w-0">
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-500 min-w-0">
               <span className="text-xs font-semibold text-accent-200 tabular-nums truncate">
                 {item.tierName} · {item.monthlyFormatted}/mo (
                 {item.perMailboxFormatted}/box)

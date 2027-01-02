@@ -96,7 +96,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
 
         {/* Hero */}
         <header className="space-y-5">
-          <p className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+          <p className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
             {page.eyebrow}
           </p>
           <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold text-white tracking-tight leading-[1.12]">
@@ -111,7 +111,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
               {...(page.primaryCta.external
                 ? { target: "_blank", rel: "noopener noreferrer" }
                 : {})}
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-6 py-3 rounded-xl border border-accent-400 bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               {page.primaryCta.label}
               {page.primaryCta.external && (
@@ -124,7 +124,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
               {...(page.secondaryCta.external
                 ? { target: "_blank", rel: "noopener noreferrer" }
                 : {})}
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               {page.secondaryCta.label}
               {page.secondaryCta.external && (
@@ -148,13 +148,13 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
             {page.comparisonRows.map((row) => (
               <div
                 key={row.dimension}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-3 min-w-0"
               >
                 <h3 className="text-base font-semibold text-white break-words">
                   {row.dimension}
                 </h3>
                 <div className="space-y-2 text-sm min-w-0">
-                  <div className="rounded-xl bg-accent-950/30 border border-accent-400/25 p-3 min-w-0">
+                  <div className="rounded-xl bg-accent-950/30 border border-accent-400/70 p-3 min-w-0">
                     <div className="text-xs font-semibold uppercase tracking-wider text-accent-300 mb-1">
                       {page.leftColumnTitle}
                     </div>
@@ -162,7 +162,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
                       {row.leftLabel}
                     </p>
                   </div>
-                  <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 min-w-0">
+                  <div className="rounded-xl bg-white/[0.03] border border-zinc-500 p-3 min-w-0">
                     <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1">
                       {page.rightColumnTitle}
                     </div>
@@ -181,11 +181,11 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
               role="region"
               aria-label={page.comparisonHeading}
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03]">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03]">
                     <th
                       scope="col"
                       className="p-4 text-xs font-semibold uppercase tracking-wider text-zinc-400 w-1/4"
@@ -206,7 +206,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 text-sm">
+                <tbody className="divide-y divide-zinc-500 text-sm">
                   {page.comparisonRows.map((row) => (
                     <tr key={row.dimension} className="align-top">
                       <th
@@ -241,7 +241,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
             {page.capabilities.map((cap) => (
               <div
                 key={cap.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2 min-w-0"
               >
                 <div className="flex items-start gap-2.5 min-w-0">
                   <CheckCircle2
@@ -271,7 +271,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
               role="region"
               aria-label={page.codeBlock.filename}
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-zinc-500 bg-black/70 p-4 sm:p-5 min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-black/70 p-4 sm:p-5 min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <pre className="text-xs sm:text-sm font-mono text-zinc-200 leading-relaxed">
                 <code>{page.codeBlock.code}</code>
@@ -285,7 +285,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
 
         {/* Transparent infrastructure / roadmap note */}
         {page.disclaimerNote && (
-          <aside className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed break-words">
+          <aside className="rounded-xl border border-zinc-500 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed break-words">
             {page.disclaimerNote}
           </aside>
         )}
@@ -302,7 +302,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
             {page.faqs.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2 min-w-0"
               >
                 <h3 className="text-base font-semibold text-white break-words">
                   {faq.question}
@@ -372,7 +372,7 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
         />
 
         {/* Bottom conversion CTA */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
           <div className="space-y-2 max-w-xl">
             <h2 className="text-2xl font-bold text-white">
               Ready for unlimited custom-domain mailboxes?
@@ -387,14 +387,14 @@ export function AcquisitionArticle({ page }: AcquisitionArticleProps) {
           <div className="flex flex-col sm:flex-row gap-3 shrink-0">
             <a
               href={PRO_SIGNUP_HREF}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-5 py-3 rounded-xl border border-accent-400 bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Start {PRO_TIER.name} ({PRO_TIER.price}/mo)
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href={FREE_SIGNUP_HREF}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Start {FREE_TIER.name}
             </a>

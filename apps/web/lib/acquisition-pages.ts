@@ -3676,6 +3676,169 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-ionos-mail",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Hosted Mail Comparison",
+    title: "HustleMail vs IONOS Mail",
+    metaTitle: "HustleMail vs IONOS Mail",
+    metaDescription: `Compare HustleMail's flat-rate Git mail.config.ts & Convex Web Mail (${FREE_TIER.price} BYO or ${PRO_TIER.price}/mo ${PRO_TIER.name}) vs per-mailbox IONOS Mail hosting.`,
+    summary: `IONOS Mail provides registrar-bundled per-mailbox email hosting billed per individual mailbox across Basic and Business tiers inside a web control panel, where spinning up department, role, or project mailboxes multiplies recurring per-mailbox billing and developer webhook or config-as-code workflows require external glue. HustleMail keeps your existing domain registrar and DNS host untouched while replacing per-mailbox panel click-ops with flat-rate unlimited custom-domain mailboxes in Git-versioned mail.config.ts validated by Zod, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, fail-closed Svix HMAC-SHA256 inbound webhooks, and Resend outbound on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+    cardTag: "Registrar Mail Compare",
+    ogSubtitle:
+      "Flat-rate unlimited mailboxes, Git mail.config.ts & Convex Web Mail vs per-mailbox IONOS Mail hosting.",
+    ogBadges: [
+      "Flat-Rate Mailboxes",
+      "Git mail.config.ts",
+      `${FREE_TIER.price} BYO · ${PRO_TIER.price}/mo ${PRO_TIER.name}`,
+    ],
+    primaryCta: {
+      label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
+      href: PRO_SIGNUP_HREF,
+    },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail flat-rate config-as-code workspace vs per-mailbox IONOS Mail hosting",
+    leftColumnTitle: "HustleMail (Flat-Rate Mailboxes + Git Config)",
+    rightColumnTitle: "IONOS Mail (Per-Mailbox Registrar-Bundled Email)",
+    comparisonRows: [
+      {
+        dimension: "Pricing model for team, role & project mailboxes",
+        leftLabel: `Flat-rate domain pricing with unlimited personal, shared, and alias mailboxes: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+        rightLabel:
+          "Billed per individual mailbox across Basic and Business hosting tiers, so provisioning separate founder@, support@, billing@, ops@, and project addresses scales recurring mailbox costs.",
+      },
+      {
+        dimension: "Configuration, Git review & registrar independence",
+        leftLabel:
+          "Keep your existing domain registrar and DNS host untouched while declaring every mailbox, fan-out route, catch-all fallback, OpenRouter spam threshold, and attachment policy in Git-reviewed mail.config.ts validated by @hustlemail/config, bun run config:validate, and @hustlemail/cli.",
+        rightLabel:
+          "Managed through a registrar web control panel with no repo-native typed mail.config.ts schema, pull-request diff audit trail, or local CI config validation.",
+      },
+      {
+        dimension: "Real-time shared Web Mail vs individual client suites",
+        leftLabel: `Real-time Convex Web Mail with threading, full-text search, keyboard triage, BCC-free offline draft recovery, up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, auth-scoped attachment downloads (5 MB per file / 10 MB per message in live Convex storage), and revocable Clerk RBAC. Desktop IMAP proxy and standalone port-25 SMTP (packages/smtp) are Phase 2 roadmap items.`,
+        rightLabel:
+          "Centers on traditional per-mailbox webmail, bundled calendar/contacts add-ons, and desktop IMAP/SMTP client connectivity rather than a real-time shared team Web Mail workspace.",
+      },
+      {
+        dimension: "Inbound webhooks, APIs & MIT source ownership",
+        leftLabel:
+          "Ships fail-closed Svix HMAC-SHA256 inbound webhooks (POST /webhooks/resend) directly into MIT-licensed Convex handlers alongside 10 Next.js API routes and 3 Convex HTTP actions, plus Resend outbound verification and 23-hour HMAC retry safety.",
+        rightLabel:
+          "Closed-source hosted email service without a first-class MIT Convex webhook backend or typed TypeScript config-as-code repository; programmatic inbound automation requires external polling or third-party glue.",
+      },
+    ],
+    capabilitiesHeading:
+      "When teams pick HustleMail over registrar-bundled IONOS Mail",
+    capabilities: [
+      {
+        title: "Eliminate per-mailbox expansion across role & project desks",
+        detail: `Create unlimited founder@, hello@, support@, billing@, and project mailboxes on ${PRO_TIER.includedManagedDomains} managed domain for ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name} (or unlimited domains at ${FREE_TIER.price}/mo BYO) without paying extra mailbox fees for every shared address.`,
+      },
+      {
+        title: "Git-reviewed mail.config.ts decoupled from registrar control panels",
+        detail:
+          "Keep your domain registration and DNS provider right where they are while validating every mailbox, fan-out route, OpenRouter spam threshold, and attachment policy via @hustlemail/config, bun run config:validate, and @hustlemail/cli.",
+      },
+      {
+        title: "Real-time shared Convex Web Mail with Clerk RBAC & Pro rules",
+        detail: `Coordinate shared department inboxes live in Convex Web Mail with up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, revocable owner/member/readonly Clerk RBAC, auth-scoped attachment downloads (5 MB per file / 10 MB per message), and BCC-free offline draft backup.`,
+      },
+      {
+        title: "MIT Convex webhook extensibility & verified Resend outbound",
+        detail:
+          "Inbound Resend webhooks pass fail-closed Svix HMAC-SHA256 verification (POST /webhooks/resend, ±300s replay window, 512 KiB streaming cap) inside MIT-extensible convex/ handlers, paired with fail-closed MX/SPF/DKIM/Resend sender verification.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Flat-Rate Team & Project Mailboxes",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) replacing per-mailbox registrar panel sprawl with unlimited typed mailboxes and shared routes.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "founder", displayName: "Founder Desk", type: "personal" },
+    { name: "hello", displayName: "General Inquiries", type: "shared" },
+    { name: "support", displayName: "Customer Support", type: "shared" },
+    { name: "billing", displayName: "Billing & Invoices", type: "shared" },
+    { name: "projects", displayName: "Project Operations", type: "shared" },
+  ],
+  routes: {
+    founder: ["founder"],
+    hello: ["hello", "founder"],
+    support: ["support"],
+    billing: ["billing", "founder"],
+    projects: ["projects", "support"],
+    "*": ["hello"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote: `Pricing reflects lib/pricing-tiers.ts: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), and ${SELF_HOSTED_TIER.name} (${SELF_HOSTED_TIER.price} MIT OSS). Provider comparison scope: IONOS Mail is registrar-bundled hosted email sold per individual mailbox across Basic and Business tiers with webmail, bundled calendar/contacts options, and desktop IMAP/SMTP client access; check current provider documentation for up-to-date plans and features. HustleMail focuses on custom-domain email routing and real-time Convex Web Mail (no bundled CalDAV/CardDAV calendar/contacts suite; live Convex storage enforces 5 MB per file / 10 MB per message), shipping Resend Inbound webhooks (POST /webhooks/resend verified fail-closed via Svix HMAC-SHA256), @hustlemail/cli (automated DNS publishing targets Cloudflare API tokens; other DNS hosts publish standard MX/SPF/DKIM/DMARC records directly), and 10 Next.js API routes + 3 Convex HTTP actions authenticated via Clerk sessions or Convex JWTs (no user-mintable static REST API keys and no built-in user-configured arbitrary outbound webhook push fan-out today—engineers extend the MIT convex/ handlers directly). Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items; HustleMail makes no formal uptime SLA guarantee and does not claim third-party regulatory attestations.`,
+    faqs: [
+      {
+        question:
+          "How does HustleMail compare to IONOS Mail for custom-domain teams?",
+        answer: `IONOS Mail provides registrar-bundled hosted email billed per individual mailbox across Basic and Business tiers in a web control panel, whereas HustleMail offers flat domain-level pricing with unlimited mailboxes declared in Git-versioned mail.config.ts, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, fail-closed Svix HMAC-SHA256 inbound webhooks, and Resend outbound on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+      },
+      {
+        question:
+          "When should a team keep IONOS Mail vs moving custom-domain mail to HustleMail?",
+        answer:
+          "Keep IONOS Mail if you specifically require registrar-bundled desktop IMAP/SMTP client access and an integrated calendar/contacts suite today; note HustleMail's desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items and HustleMail does not bundle CalDAV/CardDAV. Choose HustleMail when you want unlimited flat-rate department, role, and project mailboxes, Git-reviewed mail.config.ts, real-time shared Convex Web Mail, and MIT-extensible Svix inbound webhooks without leaving your current domain registrar.",
+      },
+      {
+        question:
+          "Can we model flat-rate costs, format DNS records, and evaluate self-hosting readiness before switching?",
+        answer:
+          "Yes. Compare flat-rate domain pricing against per-mailbox registrar tiers in /pricing#estimator, validate mail.config.ts schemas in /docs#playground, generate copy-ready MX, SPF, 255-char split DKIM, and DMARC records in /docs/dns, and compare self-hosting readiness vs Pro in /docs/self-hosting—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description: `Model ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), and ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) against per-mailbox registrar email plans.`,
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure team, shared department, and project mailboxes with live @hustlemail/config Zod validation and Markdown specs.",
+        href: "/docs#playground",
+      },
+      {
+        title: "DNS Migration Playbook & 255-Char DKIM Formatter",
+        description:
+          "Publish clean MX, merged SPF, 2048-bit split DKIM, and progressive DMARC records while keeping your existing registrar.",
+        href: "/docs/dns",
+      },
+      {
+        title: "Self-Hosting Operator Guide & Readiness Planner",
+        description: `Compare operating the MIT self-hosted stack against Managed ${PRO_TIER.name} (${PRO_TIER.price}/mo) with verified env checklists and Markdown export.`,
+        href: "/docs/self-hosting",
+      },
+      {
+        title: "Config-as-Code vs Admin Console Email",
+        description:
+          "Compare Git-reviewed mail.config.ts pull requests and Zod schema validation against manual web control panel email administration.",
+        href: "/compare/config-as-code-vs-admin-console-email",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -7277,6 +7440,176 @@ export default defineMailConfig({
         title: "DNS Migration Playbook & 255-Char DKIM Formatter",
         description:
           "Migrate event and venue domains cleanly with provider-specific MX, SPF, 2048-bit DKIM, and DMARC checklists.",
+        href: "/docs/dns",
+      },
+      {
+        title: "Self-Hosting Operator Guide & Readiness Planner",
+        description: `Compare operating the MIT self-hosted stack against Managed ${PRO_TIER.name} (${PRO_TIER.price}/mo) with verified env checklists and Markdown export.`,
+        href: "/docs/self-hosting",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "education-and-training-academy-domain-inboxes",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Academies & Cohort Ops",
+    title: "Education & Training Academy Domain Inboxes",
+    metaTitle: "Education & Training Academy Inboxes",
+    metaDescription: `Run unlimited admissions@, cohorts@, instructors@, mentors@, alumni@, billing@, support@ & partnerships@ in Git mail.config.ts (${FREE_TIER.price} BYO or ${PRO_TIER.price}/mo ${PRO_TIER.name}).`,
+    summary: `Cohort academies, coding bootcamps, trade schools, workshop operators, and professional training providers coordinate hundreds of learner, employer, and faculty threads across dedicated role- and cohort-based custom-domain mailboxes—admissions@, cohorts@, instructors@, mentors@, alumni@, billing@, support@, and partnerships@—even as seasonal instructors, teaching assistants, mentors, and cohorts rotate every term. HustleMail keeps every shared desk versioned in Git-tracked mail.config.ts with real-time Convex Web Mail visibility, revocable Clerk RBAC, auth-scoped document downloads, and fail-closed Svix HMAC-SHA256 inbound webhooks into MIT-extensible convex/ internal enrollment or LMS ops pipelines on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS—with zero per-seat mailbox fees as cohorts rotate.`,
+    cardTag: "Education & Training",
+    ogSubtitle:
+      "Shared admissions@, cohorts@, instructors@, mentors@, alumni@, billing@, support@ & partnerships@ inboxes.",
+    ogBadges: [
+      "8 Shared Academy Boxes",
+      "Git mail.config.ts",
+      `${FREE_TIER.price} BYO · ${PRO_TIER.price}/mo ${PRO_TIER.name}`,
+    ],
+    primaryCta: {
+      label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
+      href: PRO_SIGNUP_HREF,
+    },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail Git-reviewed academy desks vs per-seat seasonal instructor mailbox sprawl",
+    leftColumnTitle: "HustleMail Shared Academy & Cohort Desks",
+    rightColumnTitle: "Per-Seat Term Licenses & Fragmented Instructor Mail",
+    comparisonRows: [
+      {
+        dimension: "Dedicated role & cohort desks across one domain",
+        leftLabel:
+          "Declare admissions@, cohorts@, instructors@, mentors@, alumni@, billing@, support@, and partnerships@ as writable shared mailboxes in Git-tracked mail.config.ts validated by @hustlemail/config and bun run config:validate—keeping term and program routing pull-request reviewed.",
+        rightLabel:
+          "Applicant questions, syllabus updates, mentor check-ins, and employer sponsorship notes scatter across rotating part-time instructors' personal inboxes or unversioned forwarding lists.",
+      },
+      {
+        dimension: "Shared Web Mail visibility & revocable term RBAC",
+        leftLabel: `Real-time Convex Web Mail gives program directors, cohort coordinators, instructors, and TAs shared visibility with keyboard triage, debounced draft auto-save with BCC-free offline recovery, up to 50 ${PRO_TIER.name} WCAG-AA labels (cohort/track/term tags), up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, and revocable Clerk RBAC (owner > member > readonly) as seasonal instructors and mentors rotate.`,
+        rightLabel:
+          "Shared logins or blind CC chains hide who answered an enrolled learner or applicant, and departing part-time TAs or mentors leave behind stale mailbox credentials.",
+      },
+      {
+        dimension: "Auth-scoped syllabi & MIT Convex enrollment/LMS hooks",
+        leftLabel:
+          "Inbound application packets, workshop handouts, syllabi, and employer MOUs stream through auth-scoped downloads (GET /attachments/download) with zero public storage URLs (live Convex storage enforces 5 MB per file / 10 MB per message). Fail-closed Svix HMAC-SHA256 inbound webhooks (POST /webhooks/resend) enter MIT-extensible convex/ handlers so teams can route inquiries into internal enrollment or LMS ops pipelines.",
+        rightLabel:
+          "Forwarding chains copy learner documents across personal devices, while closed email suites gate programmatic inbound routing behind costly per-seat upgrades.",
+      },
+      {
+        dimension: "Flat-rate economics across cohorts, instructors & terms",
+        leftLabel: `Unlimited role and cohort mailboxes on ${PRO_TIER.includedManagedDomains} managed domain for ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}, unlimited campus or program domains at ${FREE_TIER.price}/mo on ${FREE_TIER.name} (BYO keys), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) for multi-domain white-glove DNS onboarding, or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS—replying from verified custom-domain desks via Resend checks.`,
+        rightLabel:
+          "Per-seat licensing charges separately for every seasonal instructor, mentor, TA, and cohort desk, pressuring academies to cram admissions@, support@, and billing@ into one overloaded inbox.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified inbound operations & team routing for cohort academies, bootcamps, trade schools & training providers",
+    capabilities: [
+      {
+        title: "Clean operational fan-out across 8 academy & cohort role desks",
+        detail:
+          "Declare explicit routing in mail.config.ts so prospective learner questions land in admissions@, active term logistics route to cohorts@, instructors@, and mentors@, graduate and employer threads stay organized in alumni@ and partnerships@, and tuition or technical requests route cleanly to billing@ and support@.",
+      },
+      {
+        title: "Real-time Convex Web Mail coordination with seasonal Clerk RBAC",
+        detail: `Keep program staff, rotating instructors, TAs, and mentors aligned in real-time Convex Web Mail using up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, revocable owner/member/readonly Clerk RBAC per cohort, and sanitized offline draft recovery (strictly excluding BCC).`,
+      },
+      {
+        title: "Zero-public-URL course packets & verified custom-domain replies",
+        detail:
+          "Keep inbound enrollment forms, workshop syllabi, employer sponsorship packets, and tuition receipts behind auth-scoped GET /attachments/download endpoints (5 MB per file / 10 MB per message in live Convex storage), and send verified custom-domain replies once MX, SPF, 255-char split DKIM, and Resend checks pass.",
+      },
+      {
+        title: "Fail-closed Svix HMAC-SHA256 webhooks & MIT Convex enrollment/LMS pipelines",
+        detail:
+          "Inbound Resend payloads pass constant-time Svix HMAC-SHA256 verification (POST /webhooks/resend, ±300s replay tolerance, 512 KiB streaming cap) inside Convex, letting internal developers extend the MIT convex/ handlers directly into internal enrollment or LMS ops trackers.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Education & Training Academy Desks",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) declaring 8 writable shared admissions, cohort, instructor, mentor, alumni, billing, support, and partnerships mailboxes.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "admissions", displayName: "Admissions Desk", type: "shared" },
+    { name: "cohorts", displayName: "Cohort Operations", type: "shared" },
+    { name: "instructors", displayName: "Instructors Desk", type: "shared" },
+    { name: "mentors", displayName: "Mentor Coordination", type: "shared" },
+    { name: "alumni", displayName: "Alumni Network", type: "shared" },
+    { name: "billing", displayName: "Tuition & Billing", type: "shared" },
+    { name: "support", displayName: "Learner Support", type: "shared" },
+    { name: "partnerships", displayName: "Employer Partnerships", type: "shared" },
+  ],
+  routes: {
+    admissions: ["admissions", "cohorts"],
+    cohorts: ["cohorts", "instructors"],
+    instructors: ["instructors", "cohorts"],
+    mentors: ["mentors", "cohorts"],
+    alumni: ["alumni", "partnerships"],
+    billing: ["billing", "admissions"],
+    support: ["support", "cohorts"],
+    partnerships: ["partnerships", "admissions"],
+    "*": ["admissions"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.72,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote: `Pricing reflects lib/pricing-tiers.ts: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), and ${SELF_HOSTED_TIER.name} (${SELF_HOSTED_TIER.price} MIT OSS). Scope & disclosure: HustleMail provides custom-domain inbound email operations and shared team routing only—it does not provide student-privacy regulatory attestations, child-privacy compliance certifications, institutional credentialing, financial-aid administration, academic-records custody, legal, or tax advice, and it is not a learning management system (LMS), student information system (SIS), tuition payment processor, unsolicited student or lead outreach sequencer, contact harvester, or bulk enrollment broadcaster. HustleMail makes no formal uptime SLA guarantee and does not claim third-party security or regulatory attestations. Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend, POST /api/webhooks/clerk) verify inbound provider payloads into Convex, and the 10 Next.js API routes authenticate via Clerk sessions or Convex JWTs (no user-mintable static REST API keys or built-in user-configured arbitrary outbound webhook push fan-out today—teams extend the MIT convex/ handlers directly to feed internal enrollment or LMS ops pipelines). Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items.`,
+    faqs: [
+      {
+        question:
+          "How do cohort academies, bootcamps, and training providers organize 8 shared desks without per-seat fees?",
+        answer: `Declare admissions@, cohorts@, instructors@, mentors@, alumni@, billing@, support@, and partnerships@ as writable shared mailboxes in Git-tracked mail.config.ts, validate routes with bun run config:validate, and coordinate terms in real-time Convex Web Mail with up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, revocable Clerk RBAC as seasonal instructors, TAs, mentors, and cohorts rotate, auth-scoped attachment downloads (5 MB per file / 10 MB per message in live Convex storage), and BCC-free offline draft backup—at flat-rate ${FREE_TIER.price} BYO or ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}.`,
+      },
+      {
+        question:
+          "Does HustleMail replace an LMS or provide student-privacy regulatory certifications, and how do teams wire enrollment ops?",
+        answer:
+          "HustleMail provides custom-domain inbound email operations and shared team routing only—it does not offer student-privacy regulatory attestations, institutional credentialing, financial-aid administration, legal, or tax advice, nor LMS/SIS software, unsolicited student or lead outreach, or bulk enrollment broadcasting, and makes no formal uptime SLA or third-party regulatory attestations. Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend) verify inbound Resend payloads fail-closed into Convex, and the 10 Next.js API routes authenticate via Clerk sessions or Convex JWTs (no static API keys or built-in outbound webhook push fan-out today); engineers extend the MIT convex/ handlers directly to feed internal enrollment or LMS ops pipelines.",
+      },
+      {
+        question:
+          "Can training providers model domain costs, test cohort routing, and prepare DNS before launching a new term?",
+        answer:
+          "Yes. Model single-academy and multi-program domain spend in /pricing#estimator, validate admissions@, cohorts@, instructors@, mentors@, alumni@, billing@, support@, and partnerships@ configs in /docs#playground, simulate desk fan-out and Pro inbox rules in /docs/spam-and-routing#simulator, prepare zero-downtime MX, SPF, 255-char split DKIM, and DMARC records in /docs/dns, and compare self-hosting readiness vs Pro in /docs/self-hosting—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description: `Model ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), and ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) across academy domains and seasonal cohort desks.`,
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure admissions@, cohorts@, instructors@, mentors@, alumni@, billing@, support@, and partnerships@ with live Zod validation.",
+        href: "/docs#playground",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Trace academy-desk fan-out, OpenRouter spam thresholds, attachment policies, and Pro inbox rules with Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "DNS Migration Playbook & 255-Char DKIM Formatter",
+        description:
+          "Migrate academy and training domains cleanly with provider-specific MX, SPF, 2048-bit DKIM, and DMARC checklists.",
         href: "/docs/dns",
       },
       {

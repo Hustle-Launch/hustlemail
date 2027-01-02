@@ -34,7 +34,7 @@ export function InteractiveToolsHub({
       id={id}
       aria-labelledby={headingId}
       data-testid="interactive-tools-hub"
-      className="rounded-2xl border border-white/10 bg-zinc-900/60 p-5 sm:p-6 space-y-5 min-w-0 scroll-mt-32 md:scroll-mt-24"
+      className="rounded-2xl border border-zinc-500 bg-zinc-900/60 p-5 sm:p-6 space-y-5 min-w-0 scroll-mt-32 md:scroll-mt-24"
     >
       <div className="space-y-1.5 min-w-0">
         <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -67,7 +67,7 @@ export function InteractiveToolsHub({
             >
               <div className="space-y-2 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200 max-w-full truncate">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200 max-w-full truncate">
                     <span className="font-mono tabular-nums">
                       {item.indexLabel}
                     </span>
@@ -87,7 +87,7 @@ export function InteractiveToolsHub({
                 </p>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/10 min-w-0">
+              <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-zinc-500 min-w-0">
                 <span className="font-mono text-xs font-medium text-accent-200 truncate min-w-0">
                   {item.markdownActionLabel}
                 </span>

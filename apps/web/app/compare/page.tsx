@@ -90,7 +90,7 @@ export default function CompareHubPage() {
         </nav>
 
         <header className="space-y-4 max-w-3xl">
-          <p className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+          <p className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
             {COMPARE_HUB_META.eyebrow}
           </p>
           <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold text-white tracking-tight leading-[1.12]">
@@ -102,14 +102,14 @@ export default function CompareHubPage() {
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <a
               href="/pricing#estimator"
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-6 py-3 rounded-xl border border-accent-400 bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Open Cost &amp; Plan Estimator
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href="/use-cases"
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-6 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Explore Use Cases
             </a>
@@ -136,7 +136,7 @@ export default function CompareHubPage() {
                 className="group min-h-[44px] min-w-0 rounded-2xl border border-zinc-500 bg-white/[0.02] hover:bg-white/[0.05] hover:border-accent-400/70 p-6 flex flex-col justify-between gap-5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 <div className="space-y-3 min-w-0">
-                  <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-accent-500/15 text-accent-300 border border-accent-400/25">
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-accent-500/15 text-accent-300 border border-accent-400/70">
                     {page.cardTag}
                   </span>
                   <h3 className="text-xl font-semibold text-white group-hover:text-accent-300 transition-colors leading-snug break-words">
@@ -173,7 +173,7 @@ export default function CompareHubPage() {
             {COMPARE_HUB_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2"
               >
                 <h3 className="text-base font-semibold text-white">
                   {faq.question}
@@ -186,7 +186,7 @@ export default function CompareHubPage() {
           </div>
         </section>
 
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
           <div className="space-y-2 max-w-xl">
             <h2 className="text-2xl font-bold text-white">
               Start with {FREE_TIER.price} BYO keys or {PRO_TIER.price}
@@ -200,14 +200,14 @@ export default function CompareHubPage() {
           <div className="flex flex-col sm:flex-row gap-3 shrink-0">
             <a
               href={PRO_SIGNUP_HREF}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-5 py-3 rounded-xl border border-accent-400 bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Start {PRO_TIER.name} ({PRO_TIER.price}/mo)
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href={FREE_SIGNUP_HREF}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100 text-sm font-medium inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Start {FREE_TIER.name}
             </a>

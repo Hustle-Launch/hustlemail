@@ -115,7 +115,7 @@ export default function DocsPage() {
           </nav>
 
           <header className="space-y-5 min-w-0">
-            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
               <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               Config-as-Code Reference
             </p>
@@ -144,8 +144,8 @@ export default function DocsPage() {
                     : {})}
                   className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
-                      ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      ? "border border-accent-400 bg-accent-600 hover:bg-accent-700 text-white"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -223,13 +223,13 @@ export default function DocsPage() {
             {DOCS_SCHEMA_FIELDS.map((item) => (
               <div
                 key={item.field}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <code className="font-mono text-sm font-semibold text-accent-300 break-all">
                     {item.field}
                   </code>
-                  <span className="shrink-0 px-2 py-0.5 rounded-md text-xs font-medium bg-white/5 border border-white/10 text-zinc-200">
+                  <span className="shrink-0 px-2 py-0.5 rounded-md text-xs font-medium bg-white/5 border border-zinc-500 text-zinc-200">
                     {item.requirement}
                   </span>
                 </div>
@@ -266,11 +266,11 @@ export default function DocsPage() {
               role="region"
               aria-label="mail.config.ts schema reference table"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold">
                       Field
                     </th>
@@ -285,7 +285,7 @@ export default function DocsPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {DOCS_SCHEMA_FIELDS.map((item) => (
                     <tr key={item.field}>
                       <th scope="row" className="p-4 font-mono whitespace-nowrap">
@@ -325,7 +325,7 @@ export default function DocsPage() {
               {DOCS_HELPER_APIS.map((api) => (
                 <div
                   key={api.signature}
-                  className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
+                  className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2 min-w-0"
                 >
                   <p className="min-w-0">
                     <code className="font-mono text-xs sm:text-sm text-accent-200 break-all [overflow-wrap:anywhere]">
@@ -341,7 +341,7 @@ export default function DocsPage() {
           </div>
 
           {/* CLI Validation */}
-          <div className="rounded-2xl border border-accent-400/25 bg-black/70 p-4 sm:p-5 space-y-3 min-w-0">
+          <div className="rounded-2xl border border-accent-400/70 bg-black/70 p-4 sm:p-5 space-y-3 min-w-0">
             <div className="flex items-center gap-2 text-sm font-semibold text-accent-300">
               <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
               <h3>CLI Validation (bun run config:validate)</h3>
@@ -350,7 +350,7 @@ export default function DocsPage() {
               role="region"
               aria-label="CLI validation command and output"
               tabIndex={0}
-              className="overflow-x-auto rounded-xl border border-zinc-500 bg-zinc-950 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+              className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-zinc-950 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
             >
               <pre className="text-xs sm:text-sm font-mono text-zinc-200 leading-relaxed whitespace-pre">
                 <code>{DOCS_CLI_VALIDATE_SNIPPET}</code>
@@ -444,8 +444,8 @@ export default function DocsPage() {
                 key={tier.id}
                 className={`rounded-2xl p-5 flex flex-col justify-between gap-5 min-w-0 ${
                   tier.highlighted
-                    ? "border-2 border-accent-500/70 bg-accent-950/25"
-                    : "border border-white/10 bg-white/[0.02]"
+                    ? "border-2 border-accent-400/70 bg-accent-950/25"
+                    : "border border-zinc-500 bg-white/[0.02]"
                 }`}
               >
                 <div className="space-y-3 min-w-0">
@@ -487,8 +487,8 @@ export default function DocsPage() {
                     : {})}
                   className={`inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     tier.highlighted
-                      ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      ? "border border-accent-400 bg-accent-600 hover:bg-accent-700 text-white"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {tier.cta}
@@ -497,7 +497,7 @@ export default function DocsPage() {
             ))}
           </div>
 
-          <aside className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+          <aside className="rounded-xl border border-zinc-500 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed">
             <strong className="text-white">† Outbound delivery note:</strong>{" "}
             {OUTBOUND_DELIVERY_NOTE_SHORT}
           </aside>
@@ -507,9 +507,9 @@ export default function DocsPage() {
             {DOCS_ARCHITECTURE_BLOCKS.map((block) => (
               <div
                 key={block.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-3 min-w-0"
               >
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
                   {block.badge}
                 </span>
                 <h3 className="text-base font-semibold text-white">
@@ -558,14 +558,14 @@ export default function DocsPage() {
               <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
                 <a
                   href="/docs/dns#formatter"
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-700 text-xs sm:text-sm font-semibold text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-accent-400 bg-accent-600 hover:bg-accent-700 text-xs sm:text-sm font-semibold text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   DNS Playbook &amp; DKIM Formatter
                   <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </a>
                 <a
                   href="/demo#dns-checklist"
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                   DNS Pre-Flight Checklist
@@ -578,10 +578,10 @@ export default function DocsPage() {
               {DOCS_DNS_RECORDS.map((rec) => (
                 <div
                   key={`${rec.type}-${rec.host}`}
-                  className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                  className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-xs font-bold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-xs font-bold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                       {rec.type}
                     </span>
                     <span className="text-xs text-zinc-400 font-mono">
@@ -621,11 +621,11 @@ export default function DocsPage() {
                 role="region"
                 aria-label="Required DNS records for custom domains"
                 tabIndex={0}
-                className="overflow-x-auto rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
-                    <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                    <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                       <th scope="col" className="p-4 font-semibold">
                         Type
                       </th>
@@ -643,7 +643,7 @@ export default function DocsPage() {
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/10 align-top">
+                  <tbody className="divide-y divide-zinc-500 align-top">
                     {DOCS_DNS_RECORDS.map((rec) => (
                       <tr key={`${rec.type}-${rec.host}`}>
                         <th
@@ -689,7 +689,7 @@ export default function DocsPage() {
             {DOCS_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2 min-w-0"
               >
                 <h3 className="text-base font-semibold text-white break-words">
                   {faq.question}
@@ -703,7 +703,7 @@ export default function DocsPage() {
         </section>
 
         {/* Bottom Conversion Banner (2 primary CTAs + secondary link row) */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6 min-w-0">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6 min-w-0">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
@@ -728,8 +728,8 @@ export default function DocsPage() {
                     : {})}
                   className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
-                      ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      ? "border border-accent-400 bg-accent-600 hover:bg-accent-700 text-white"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -744,7 +744,7 @@ export default function DocsPage() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <div className="pt-4 border-t border-zinc-500 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
             {DOCS_BOTTOM_SECONDARY_LINKS.map((link) => (
               <a
                 key={link.href}
@@ -752,7 +752,7 @@ export default function DocsPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] px-1 rounded text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="inline-flex items-center min-h-[44px] min-w-[44px] px-1 rounded text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>
