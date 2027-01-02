@@ -7,7 +7,15 @@ import { Mail } from "lucide-react";
 import { PublicFooter } from "@/components/marketing/public-shell";
 import { JsonLd } from "@/components/seo/json-ld";
 import { buildWebPageJsonLd } from "@/lib/json-ld";
+import {
+  SUPPORT_EMAIL,
+  SUPPORT_MAILTO_HREF,
+  getPricingTier,
+} from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
 
 export const dynamic = "force-static";
 
@@ -39,17 +47,20 @@ export default function TermsPage() {
       <JsonLd data={jsonLd} />
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-lg focus:bg-accent-600 focus:px-4 focus:py-2 focus:text-white"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[60] focus:inline-flex focus:items-center focus:min-h-[44px] focus:rounded-lg focus:bg-accent-600 focus:px-4 focus:py-2 focus:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
       >
         Skip to main content
       </a>
 
-      <header className="border-b border-white/10 bg-black/60 backdrop-blur-xl">
+      <header className="border-b border-zinc-500 bg-black/60 backdrop-blur-xl">
         <nav
           aria-label="Primary"
           className="max-w-4xl mx-auto px-6 py-2.5 flex items-center justify-between"
         >
-          <a href="/" className="inline-flex items-center gap-2 min-h-[44px]">
+          <a
+            href="/"
+            className="inline-flex items-center gap-2 min-h-[44px] min-w-[44px] rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+          >
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-accent-600 to-purple-600 flex items-center justify-center">
               <Mail className="w-4 h-4 text-white" aria-hidden="true" />
             </div>
@@ -57,14 +68,17 @@ export default function TermsPage() {
           </a>
           <a
             href="/pricing"
-            className="inline-flex items-center min-h-[44px] px-2 text-sm text-zinc-300 hover:text-white transition-colors"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 rounded-md text-sm text-zinc-300 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
           >
             Pricing
           </a>
         </nav>
       </header>
 
-      <main id="main-content" className="flex-1 max-w-4xl mx-auto w-full px-6 py-16 space-y-8">
+      <main
+        id="main-content"
+        className="flex-1 max-w-4xl mx-auto w-full px-6 py-16 space-y-8 min-w-0"
+      >
         <div>
           <h1 className="text-3xl md:text-4xl font-bold text-white mb-3">
             Terms of Service
@@ -76,9 +90,10 @@ export default function TermsPage() {
           <h2 className="text-xl font-semibold text-white">1. Service Overview</h2>
           <p>
             HustleMail provides developer email infrastructure configured via{" "}
-            <code>mail.config.ts</code>. You may use the Free Forever (BYO keys)
-            tier, subscribe to Pro ($8/month) for managed infrastructure, or
-            self-host the open-source codebase under the MIT License.
+            <code>mail.config.ts</code>. You may use the {FREE_TIER.name} (BYO
+            keys) tier, subscribe to {PRO_TIER.name} ({PRO_TIER.price}
+            {PRO_TIER.period}) for managed infrastructure, or self-host the
+            open-source codebase under the MIT License.
           </p>
         </section>
 
@@ -103,15 +118,14 @@ export default function TermsPage() {
 
         <section className="space-y-3 text-zinc-300 leading-relaxed">
           <h2 className="text-xl font-semibold text-white">4. Contact</h2>
-          <p>
-            Questions about these terms? Email{" "}
+          <p className="flex flex-wrap items-center gap-x-1.5">
+            <span>Questions about these terms? Email</span>
             <a
-              href="mailto:support@hustlelaunch.com"
-              className="text-accent-300 underline hover:text-white"
+              href={SUPPORT_MAILTO_HREF}
+              className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 underline underline-offset-4 break-all hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
-              support@hustlelaunch.com
+              {SUPPORT_EMAIL}
             </a>
-            .
           </p>
         </section>
       </main>

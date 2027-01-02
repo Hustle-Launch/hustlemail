@@ -32,6 +32,7 @@ import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell"
 import { SecurityArchitectureInspector } from "@/components/marketing/security-architecture-inspector";
 import { JsonLd } from "@/components/seo/json-ld";
 import { buildTechArticleJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
+import { getPricingTier } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
 import {
   ATTACHMENT_SECURITY_CARDS,
@@ -57,6 +58,11 @@ import {
   TENANT_ISOLATION_CARDS,
   buildSecurityTelemetryAttributes,
 } from "@/lib/security-playbook";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
+const SELF_HOSTED_TIER = getPricingTier("self-hosted");
 
 export const dynamic = "force-static";
 
@@ -102,7 +108,7 @@ export default function DocsSecurityPage() {
               <li>
                 <a
                   href="/"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Home
                 </a>
@@ -113,7 +119,7 @@ export default function DocsSecurityPage() {
               <li>
                 <a
                   href="/docs"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Docs
                 </a>
@@ -133,7 +139,7 @@ export default function DocsSecurityPage() {
           </nav>
 
           <header className="space-y-4 min-w-0">
-            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               Security &amp; Verification Playbook
             </p>
@@ -162,7 +168,7 @@ export default function DocsSecurityPage() {
                   className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -185,7 +191,7 @@ export default function DocsSecurityPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 hover:border-accent-400/70 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -253,10 +259,10 @@ export default function DocsSecurityPage() {
             {SVIX_BOUNDARY_STAGES.map((stage) => (
               <article
                 key={stage.order}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
-                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/40 font-mono text-xs font-bold text-accent-200 shrink-0">
+                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/70 font-mono text-xs font-bold text-accent-200 shrink-0">
                     {stage.order}
                   </span>
                   <span className="text-[11px] font-mono text-zinc-400 truncate">
@@ -278,13 +284,13 @@ export default function DocsSecurityPage() {
             {SVIX_FAILURE_CODE_MATRIX.map((row) => (
               <div
                 key={`${row.httpStatus}-${row.jsonResponse}`}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                     HTTP Status
                   </span>
-                  <code className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-bold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                  <code className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-bold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {row.httpStatus}
                   </code>
                 </div>
@@ -312,11 +318,11 @@ export default function DocsSecurityPage() {
               role="region"
               aria-label="Svix webhook verification HTTP status codes and guarantees"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[10%]">
                       Status
                     </th>
@@ -331,7 +337,7 @@ export default function DocsSecurityPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {SVIX_FAILURE_CODE_MATRIX.map((row) => (
                     <tr key={`${row.httpStatus}-${row.jsonResponse}`}>
                       <th
@@ -356,7 +362,7 @@ export default function DocsSecurityPage() {
             </div>
           </div>
 
-          <aside className="rounded-2xl border border-accent-400/30 bg-accent-950/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
+          <aside className="rounded-2xl border border-accent-400/70 bg-accent-950/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
             <div className="flex items-start gap-3 min-w-0">
               <Info
                 className="w-5 h-5 text-accent-300 shrink-0 mt-0.5"
@@ -373,7 +379,7 @@ export default function DocsSecurityPage() {
             </div>
             <a
               href="/docs/deliverability#outbound-deliverability-simulator"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Deliverability &amp; HMAC Retries
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -424,9 +430,9 @@ export default function DocsSecurityPage() {
             {DKIM_LIFECYCLE_CARDS.map((card) => (
               <article
                 key={card.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-3 min-w-0"
               >
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                   {card.badge}
                 </span>
                 <h3 className="text-base font-bold text-white">{card.title}</h3>
@@ -453,7 +459,7 @@ export default function DocsSecurityPage() {
             {DKIM_ENVELOPE_SPEC.map((row) => (
               <div
                 key={row.segment}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-1.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-1.5 min-w-0"
               >
                 <p className="font-mono text-xs font-bold text-accent-200">
                   {row.segment}
@@ -475,11 +481,11 @@ export default function DocsSecurityPage() {
               role="region"
               aria-label="Encrypted DKIM private key v1 envelope wire format"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[22%]">
                       Envelope Segment
                     </th>
@@ -491,7 +497,7 @@ export default function DocsSecurityPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {DKIM_ENVELOPE_SPEC.map((row) => (
                     <tr key={row.segment}>
                       <th
@@ -513,7 +519,7 @@ export default function DocsSecurityPage() {
             </div>
           </div>
 
-          <aside className="rounded-2xl border border-accent-400/30 bg-accent-950/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
+          <aside className="rounded-2xl border border-accent-400/70 bg-accent-950/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
             <div className="flex items-start gap-3 min-w-0">
               <Info
                 className="w-5 h-5 text-accent-300 shrink-0 mt-0.5"
@@ -530,7 +536,7 @@ export default function DocsSecurityPage() {
             </div>
             <a
               href="/docs/dns#formatter"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               255-Char DKIM Formatter
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -570,10 +576,10 @@ export default function DocsSecurityPage() {
             {TENANT_ISOLATION_CARDS.map((card) => (
               <article
                 key={card.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {card.badge}
                   </span>
                   <span className="text-[11px] font-mono text-zinc-400 truncate">
@@ -592,13 +598,13 @@ export default function DocsSecurityPage() {
             {TENANT_BOUNDED_LIMITS.map((row) => (
               <div
                 key={row.resource}
-                className="rounded-2xl border border-white/10 bg-zinc-900/70 p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-5 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="text-sm font-bold text-white">
                     {row.resource}
                   </h3>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {row.limitValue}
                   </span>
                 </div>
@@ -645,11 +651,11 @@ export default function DocsSecurityPage() {
             {ATTACHMENT_SECURITY_CARDS.map((card) => (
               <div
                 key={card.label}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="text-sm font-bold text-white">{card.label}</h3>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {card.value}
                   </span>
                 </div>
@@ -665,7 +671,7 @@ export default function DocsSecurityPage() {
             {ROUTE_BOUNDARY_MATRIX.map((row) => (
               <div
                 key={row.routeGroup}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
               >
                 <h3 className="text-sm font-bold text-white break-words">
                   {row.routeGroup}
@@ -692,11 +698,11 @@ export default function DocsSecurityPage() {
               role="region"
               aria-label="Public versus authenticated Next.js and Convex route boundaries"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[26%]">
                       Route Group
                     </th>
@@ -711,7 +717,7 @@ export default function DocsSecurityPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {ROUTE_BOUNDARY_MATRIX.map((row) => (
                     <tr key={row.routeGroup}>
                       <th
@@ -752,14 +758,20 @@ export default function DocsSecurityPage() {
               id="tiers-heading"
               className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
             >
-              Free Forever ($0 BYO), Pro ($8/month) &amp; Self-Hosted Security
+              {FREE_TIER.name} ({FREE_TIER.price} BYO), {PRO_TIER.name} (
+              {PRO_TIER.price}
+              {PRO_TIER.period}) &amp; {SELF_HOSTED_TIER.name} Security
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
               Svix verification, AES-256-GCM RSA-2048 DKIM encryption,
               multi-tenant RBAC, and hardened attachment streaming live directly
-              in the MIT codebase—whether you choose managed Pro ($8/month for 1
-              domain), Free Forever ($0 BYO), Managed ($80/domain/month), or
-              Self-Hosted OSS.
+              in the MIT codebase—whether you choose managed {PRO_TIER.name} (
+              {PRO_TIER.price}
+              {PRO_TIER.period} for {PRO_TIER.includedManagedDomains} domain),{" "}
+              {FREE_TIER.name} ({FREE_TIER.price} BYO), {MANAGED_TIER.name} (
+              {MANAGED_TIER.price}
+              {MANAGED_TIER.period}), or {SELF_HOSTED_TIER.name}{" "}
+              {SELF_HOSTED_TIER.period}.
             </p>
           </div>
 
@@ -769,8 +781,8 @@ export default function DocsSecurityPage() {
                 key={tier.id}
                 className={`rounded-2xl p-5 flex flex-col justify-between gap-5 min-w-0 ${
                   tier.highlighted
-                    ? "border-2 border-accent-500/70 bg-accent-950/25"
-                    : "border border-white/10 bg-white/[0.02]"
+                    ? "border-2 border-accent-400/70 bg-accent-950/25"
+                    : "border border-zinc-500 bg-white/[0.02]"
                 }`}
               >
                 <div className="space-y-3 min-w-0">
@@ -817,7 +829,7 @@ export default function DocsSecurityPage() {
                   className={`inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     tier.highlighted
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {tier.cta}
@@ -826,7 +838,7 @@ export default function DocsSecurityPage() {
             ))}
           </div>
 
-          <aside className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+          <aside className="rounded-xl border border-zinc-500 bg-white/[0.02] p-4 sm:p-5 text-xs sm:text-sm text-zinc-300 leading-relaxed">
             <strong className="text-white">
               † Outbound delivery transparency:
             </strong>{" "}
@@ -850,7 +862,7 @@ export default function DocsSecurityPage() {
             {SECURITY_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2"
               >
                 <h3 className="text-base font-semibold text-white">
                   {faq.question}
@@ -864,16 +876,18 @@ export default function DocsSecurityPage() {
         </section>
 
         {/* Bottom Conversion Banner */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
                 Deploy verifiable custom-domain email without per-seat lock-in
               </h2>
               <p className="text-sm sm:text-base text-zinc-300">
-                Start Pro ($8/month for 1 managed domain with unlimited
-                mailboxes), launch Free Forever ($0 BYO keys), or inspect the
-                full MIT repository before deploying.
+                Start {PRO_TIER.name} ({PRO_TIER.price}
+                {PRO_TIER.period} for {PRO_TIER.includedManagedDomains} managed
+                domain with unlimited mailboxes), launch {FREE_TIER.name} (
+                {FREE_TIER.price} BYO keys), or inspect the full MIT repository
+                before deploying.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3 shrink-0">
@@ -891,7 +905,7 @@ export default function DocsSecurityPage() {
                   className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -906,7 +920,7 @@ export default function DocsSecurityPage() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <div className="pt-4 border-t border-zinc-500 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
             {SECURITY_BOTTOM_SECONDARY_LINKS.map((link) => (
               <a
                 key={link.href}
@@ -921,7 +935,7 @@ export default function DocsSecurityPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] text-accent-300 hover:text-white underline underline-offset-4 transition-colors"
+                className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>

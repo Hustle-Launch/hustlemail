@@ -28,6 +28,7 @@ export const COMPARE_SLUGS = Object.freeze([
   "hustlemail-vs-sendgrid-inbound-parse",
   "hustlemail-vs-aws-ses-inbound",
   "hustlemail-vs-amazon-workmail",
+  "hustlemail-vs-rackspace-email",
 ] as const);
 
 export type CompareSlug = (typeof COMPARE_SLUGS)[number];
@@ -53,6 +54,7 @@ export const USE_CASE_SLUGS = Object.freeze([
   "recruiting-and-hiring-inbox-ops",
   "legal-and-finance-ops-inbox-routing",
   "property-management-and-real-estate-team-inboxes",
+  "logistics-and-supply-chain-ops-inboxes",
 ] as const);
 
 export type UseCaseSlug = (typeof USE_CASE_SLUGS)[number];

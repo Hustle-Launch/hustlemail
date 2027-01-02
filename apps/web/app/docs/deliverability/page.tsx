@@ -32,6 +32,7 @@ import { OutboundDeliverabilitySimulator } from "@/components/marketing/outbound
 import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell";
 import { JsonLd } from "@/components/seo/json-ld";
 import { buildTechArticleJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
+import { getPricingTier } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
 import {
   DELIVERABILITY_ANCHOR_LINKS,
@@ -54,6 +55,10 @@ import {
   RUNTIME_RESEND_SYNC_COOLDOWN_MS,
   SENDER_TRANSITION_CARDS,
 } from "@/lib/deliverability-playbook";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
 
 export const dynamic = "force-static";
 
@@ -99,7 +104,7 @@ export default function DocsDeliverabilityPage() {
               <li>
                 <a
                   href="/"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Home
                 </a>
@@ -110,7 +115,7 @@ export default function DocsDeliverabilityPage() {
               <li>
                 <a
                   href="/docs"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Docs
                 </a>
@@ -130,7 +135,7 @@ export default function DocsDeliverabilityPage() {
           </nav>
 
           <header className="space-y-4 min-w-0">
-            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
               <Send className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               Outbound Deliverability &amp; Resend Retry Playbook
             </p>
@@ -155,7 +160,7 @@ export default function DocsDeliverabilityPage() {
                   className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -178,7 +183,7 @@ export default function DocsDeliverabilityPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 hover:border-accent-400/70 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -244,10 +249,10 @@ export default function DocsDeliverabilityPage() {
             {RESEND_SYNC_STAGES.map((stage) => (
               <article
                 key={stage.order}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
-                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/40 font-mono text-xs font-bold text-accent-200 shrink-0">
+                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/70 font-mono text-xs font-bold text-accent-200 shrink-0">
                     {stage.order}
                   </span>
                   <span className="text-[11px] font-mono text-zinc-400 truncate">
@@ -269,13 +274,13 @@ export default function DocsDeliverabilityPage() {
             {RESEND_STATUS_MATRIX.map((row) => (
               <div
                 key={row.canonicalStatus}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                     Canonical Status
                   </span>
-                  <code className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-bold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                  <code className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-bold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {row.canonicalStatus}
                   </code>
                 </div>
@@ -303,11 +308,11 @@ export default function DocsDeliverabilityPage() {
               role="region"
               aria-label="Resend raw status to canonical fail-closed status matrix"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[26%]">
                       Raw Resend Status
                     </th>
@@ -322,7 +327,7 @@ export default function DocsDeliverabilityPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {RESEND_STATUS_MATRIX.map((row) => (
                     <tr key={row.canonicalStatus}>
                       <td className="p-4 font-mono text-xs text-zinc-200 break-words">
@@ -348,7 +353,7 @@ export default function DocsDeliverabilityPage() {
           </div>
 
           {/* Cross-link to DNS Playbook & Pre-Flight Checklist */}
-          <aside className="rounded-2xl border border-accent-400/30 bg-accent-950/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
+          <aside className="rounded-2xl border border-accent-400/70 bg-accent-950/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
             <div className="flex items-start gap-3 min-w-0">
               <Info
                 className="w-5 h-5 text-accent-300 shrink-0 mt-0.5"
@@ -367,14 +372,14 @@ export default function DocsDeliverabilityPage() {
             <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
               <a
                 href="/docs/dns#formatter"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 DNS &amp; DKIM Formatter
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
               <a
                 href="/docs/security#security-architecture-inspector"
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Security &amp; Svix Inspector
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -425,9 +430,9 @@ export default function DocsDeliverabilityPage() {
             {SENDER_TRANSITION_CARDS.map((card) => (
               <article
                 key={card.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-3 min-w-0"
               >
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                   {card.badge}
                 </span>
                 <h3 className="text-base font-bold text-white">{card.title}</h3>
@@ -491,7 +496,7 @@ export default function DocsDeliverabilityPage() {
             {FAILURE_AND_BOUNCE_MATRIX.map((row) => (
               <div
                 key={row.signal}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
               >
                 <h3 className="text-sm font-bold text-white break-words">
                   {row.signal}
@@ -519,11 +524,11 @@ export default function DocsDeliverabilityPage() {
               role="region"
               aria-label="Provider failure, bounce classification, and suppression matrix"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[25%]">
                       Provider / Webhook Signal
                     </th>
@@ -538,7 +543,7 @@ export default function DocsDeliverabilityPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {FAILURE_AND_BOUNCE_MATRIX.map((row) => (
                     <tr key={row.signal}>
                       <th
@@ -568,11 +573,11 @@ export default function DocsDeliverabilityPage() {
             {QUEUE_RUNTIME_LIMITS.map((card) => (
               <div
                 key={card.label}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="text-sm font-bold text-white">{card.label}</h3>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {card.value}
                   </span>
                 </div>
@@ -619,7 +624,7 @@ export default function DocsDeliverabilityPage() {
             {HMAC_TOKEN_SPECS.map((spec) => (
               <div
                 key={spec.domainLabel}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
               >
                 <p className="min-w-0">
                   <code className="font-mono text-xs font-bold text-accent-200 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
@@ -650,11 +655,11 @@ export default function DocsDeliverabilityPage() {
               role="region"
               aria-label="Domain-separated HMAC-SHA256 token specifications"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[25%]">
                       HMAC Domain Label
                     </th>
@@ -669,7 +674,7 @@ export default function DocsDeliverabilityPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {HMAC_TOKEN_SPECS.map((spec) => (
                     <tr key={spec.domainLabel}>
                       <th
@@ -699,13 +704,13 @@ export default function DocsDeliverabilityPage() {
             {RETRY_SAFETY_GUARDS.map((guard) => (
               <div
                 key={guard.title}
-                className="rounded-2xl border border-white/10 bg-zinc-900/70 p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-5 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="text-sm font-bold text-white">
                     {guard.title}
                   </h3>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {guard.badge}
                   </span>
                 </div>
@@ -717,7 +722,7 @@ export default function DocsDeliverabilityPage() {
           </div>
         </section>
 
-        {/* Section 5: Free vs Pro ($8/mo) Outbound Tiers (derived strictly from PRICING_TIERS) */}
+        {/* Section 5: Free vs Pro Outbound Tiers (derived strictly from PRICING_TIERS) */}
         <section
           id="tiers"
           aria-labelledby="tiers-heading"
@@ -732,14 +737,17 @@ export default function DocsDeliverabilityPage() {
               id="tiers-heading"
               className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
             >
-              Free Forever ($0 BYO) vs Pro ($8/month) Outbound Sending
+              {FREE_TIER.name} ({FREE_TIER.price} BYO) vs {PRO_TIER.name} (
+              {PRO_TIER.price}
+              {PRO_TIER.period}) Outbound Sending
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
               Every plan includes unlimited mailboxes, routes, and rules. Choose
-              hosted Pro ($8/month for 1 managed domain) for managed Resend
-              outbound, custom-domain sync, test-email verification, and queued
-              HMAC retries—or bring your own Resend API key on Free Forever
-              ($0).
+              hosted {PRO_TIER.name} ({PRO_TIER.price}
+              {PRO_TIER.period} for {PRO_TIER.includedManagedDomains} managed
+              domain) for managed Resend outbound, custom-domain sync,
+              test-email verification, and queued HMAC retries—or bring your own
+              Resend API key on {FREE_TIER.name} ({FREE_TIER.price}).
             </p>
           </div>
 
@@ -749,8 +757,8 @@ export default function DocsDeliverabilityPage() {
                 key={tier.id}
                 className={`rounded-2xl p-5 flex flex-col justify-between gap-5 min-w-0 ${
                   tier.highlighted
-                    ? "border-2 border-accent-500/70 bg-accent-950/25"
-                    : "border border-white/10 bg-white/[0.02]"
+                    ? "border-2 border-accent-400/70 bg-accent-950/25"
+                    : "border border-zinc-500 bg-white/[0.02]"
                 }`}
               >
                 <div className="space-y-3 min-w-0">
@@ -793,7 +801,7 @@ export default function DocsDeliverabilityPage() {
                   className={`inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     tier.highlighted
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {tier.cta}
@@ -803,7 +811,7 @@ export default function DocsDeliverabilityPage() {
           </div>
 
           {/* Honest Shared-IP Pool & Roadmap Boundary Note */}
-          <aside className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+          <aside className="rounded-xl border border-zinc-500 bg-white/[0.02] p-4 sm:p-5 text-xs sm:text-sm text-zinc-300 leading-relaxed">
             <strong className="text-white">
               † Outbound delivery transparency:
             </strong>{" "}
@@ -827,7 +835,7 @@ export default function DocsDeliverabilityPage() {
             {DELIVERABILITY_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2"
               >
                 <h3 className="text-base font-semibold text-white">
                   {faq.question}
@@ -841,17 +849,20 @@ export default function DocsDeliverabilityPage() {
         </section>
 
         {/* Bottom Conversion Banner */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
                 Send verified custom-domain mail with resilient retries today
               </h2>
               <p className="text-sm sm:text-base text-zinc-300">
-                Launch 1 managed domain with unlimited mailboxes, Resend
-                custom-domain sync, bounce suppression, and HMAC-signed retries
-                for $8/month, start free forever with BYO keys ($0), or choose
-                Managed ($80/domain/month).
+                Launch {PRO_TIER.includedManagedDomains} managed domain with
+                unlimited mailboxes, Resend custom-domain sync, bounce
+                suppression, and HMAC-signed retries for {PRO_TIER.price}
+                {PRO_TIER.period}, start free forever with BYO keys (
+                {FREE_TIER.price}), or choose {MANAGED_TIER.name} (
+                {MANAGED_TIER.price}
+                {MANAGED_TIER.period}).
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3 shrink-0">
@@ -865,7 +876,7 @@ export default function DocsDeliverabilityPage() {
                   className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -880,7 +891,7 @@ export default function DocsDeliverabilityPage() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <div className="pt-4 border-t border-zinc-500 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
             {DELIVERABILITY_BOTTOM_SECONDARY_LINKS.map((link) => (
               <a
                 key={link.href}
@@ -888,7 +899,7 @@ export default function DocsDeliverabilityPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] text-accent-300 hover:text-white underline underline-offset-4 transition-colors"
+                className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>

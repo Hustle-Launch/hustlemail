@@ -52,8 +52,8 @@ function isDisallowedByRobots(pathname, disallowRules) {
 }
 
 describe("public indexing and private authentication", () => {
-  test("public documents, docs, acquisition routes, llms.txt, and all 108 static OG/Twitter routes never enter the Clerk handshake", () => {
-    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(108);
+  test("public documents, docs, acquisition routes, llms.txt, and all 112 static OG/Twitter routes never enter the Clerk handshake", () => {
+    expect(STATIC_OG_IMAGE_ROUTES).toHaveLength(112);
 
     const publicPaths = [
       "/",
@@ -138,7 +138,7 @@ describe("public indexing and private authentication", () => {
     }
   });
 
-  test("the sitemap advertises the exact 55 crawlable public HTML pages", () => {
+  test("the sitemap advertises the exact 57 crawlable public HTML pages", () => {
     expect(sitemap().map((entry) => entry.url)).toEqual([
       "https://mail.hustlelaunch.com",
       "https://mail.hustlelaunch.com/pricing",
@@ -171,6 +171,7 @@ describe("public indexing and private authentication", () => {
       "https://mail.hustlelaunch.com/compare/hustlemail-vs-sendgrid-inbound-parse",
       "https://mail.hustlelaunch.com/compare/hustlemail-vs-aws-ses-inbound",
       "https://mail.hustlelaunch.com/compare/hustlemail-vs-amazon-workmail",
+      "https://mail.hustlelaunch.com/compare/hustlemail-vs-rackspace-email",
       "https://mail.hustlelaunch.com/use-cases",
       "https://mail.hustlelaunch.com/use-cases/founder-and-indie-team-mailboxes",
       "https://mail.hustlelaunch.com/use-cases/developer-email-infrastructure-as-code",
@@ -192,6 +193,7 @@ describe("public indexing and private authentication", () => {
       "https://mail.hustlelaunch.com/use-cases/recruiting-and-hiring-inbox-ops",
       "https://mail.hustlelaunch.com/use-cases/legal-and-finance-ops-inbox-routing",
       "https://mail.hustlelaunch.com/use-cases/property-management-and-real-estate-team-inboxes",
+      "https://mail.hustlelaunch.com/use-cases/logistics-and-supply-chain-ops-inboxes",
       "https://mail.hustlelaunch.com/demo",
       "https://mail.hustlelaunch.com/privacy",
       "https://mail.hustlelaunch.com/terms",

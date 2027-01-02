@@ -34,6 +34,7 @@ import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell"
 import { SelfHostingReadinessPlanner } from "@/components/marketing/self-hosting-readiness-planner";
 import { JsonLd } from "@/components/seo/json-ld";
 import { buildTechArticleJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
+import { getPricingTier } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
 import {
   ARCHITECTURE_TRUTH_NOTES,
@@ -58,6 +59,11 @@ import {
   buildSelfHostingTelemetryAttributes,
   type VerifiedEnvVarDoc,
 } from "@/lib/self-hosting-playbook";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
+const SELF_HOSTED_TIER = getPricingTier("self-hosted");
 
 export const dynamic = "force-static";
 
@@ -97,13 +103,13 @@ function EnvVarTableSection({
         {rows.map((row) => (
           <div
             key={`${row.plane}-${row.name}`}
-            className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+            className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
               <code className="font-mono text-xs font-bold text-accent-200 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
                 {row.name}
               </code>
-              <span className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200">
+              <span className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                 {row.requirement}
               </span>
             </div>
@@ -137,11 +143,11 @@ function EnvVarTableSection({
           role="region"
           aria-label={title}
           tabIndex={0}
-          className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+          className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
         >
           <table className="w-full text-left border-collapse text-sm">
             <thead>
-              <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+              <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                 <th scope="col" className="p-4 font-semibold w-[26%]">
                   Variable &amp; Aliases
                 </th>
@@ -156,7 +162,7 @@ function EnvVarTableSection({
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/10 align-top">
+            <tbody className="divide-y divide-zinc-500 align-top">
               {rows.map((row) => (
                 <tr key={`${row.plane}-${row.name}`}>
                   <th scope="row" className="p-4 font-mono text-xs text-left">
@@ -220,7 +226,7 @@ export default function DocsSelfHostingPage() {
               <li>
                 <a
                   href="/"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Home
                 </a>
@@ -231,7 +237,7 @@ export default function DocsSelfHostingPage() {
               <li>
                 <a
                   href="/docs"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Docs
                 </a>
@@ -251,7 +257,7 @@ export default function DocsSelfHostingPage() {
           </nav>
 
           <header className="space-y-4 min-w-0">
-            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
               <Server className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               Verified Operator Playbook
             </p>
@@ -260,7 +266,8 @@ export default function DocsSelfHostingPage() {
             </h1>
             <p className="text-base sm:text-lg text-zinc-300 leading-relaxed max-w-3xl">
               Deploy Next.js, Convex, Clerk, Resend, and RSA-2048 DKIM from the
-              real MIT repo—or compare against Managed Pro ($8/mo).
+              real MIT repo—or compare against Managed {PRO_TIER.name} (
+              {PRO_TIER.price}/mo).
             </p>
 
             {/* Primary conversion CTAs (2 focused buttons above y=600 on 375x667) */}
@@ -279,7 +286,7 @@ export default function DocsSelfHostingPage() {
                   className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -302,7 +309,7 @@ export default function DocsSelfHostingPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 hover:border-accent-400/70 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -360,10 +367,10 @@ export default function DocsSelfHostingPage() {
             {SHIPPED_STACK_COMPONENTS.map((comp) => (
               <article
                 key={comp.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-3 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {comp.badge}
                   </span>
                   <code className="font-mono text-xs text-zinc-300 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
@@ -396,7 +403,7 @@ export default function DocsSelfHostingPage() {
             {ARCHITECTURE_TRUTH_NOTES.map((note) => (
               <div
                 key={note.topic}
-                className="rounded-2xl border border-white/10 bg-zinc-900/70 p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-5 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="text-sm font-bold text-white break-words">
@@ -405,10 +412,10 @@ export default function DocsSelfHostingPage() {
                   <span
                     className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold whitespace-nowrap ${
                       note.status === "Shipped Today"
-                        ? "bg-emerald-950/60 border border-emerald-400/40 text-emerald-200"
+                        ? "bg-emerald-950/60 border border-emerald-400/70 text-emerald-200"
                         : note.status === "Phase 2 Roadmap"
-                          ? "bg-accent-950/60 border border-accent-400/40 text-accent-200"
-                          : "bg-amber-950/60 border border-amber-400/40 text-amber-200"
+                          ? "bg-accent-950/60 border border-accent-400/70 text-accent-200"
+                          : "bg-amber-950/60 border border-amber-400/70 text-amber-200"
                     }`}
                   >
                     {note.status}
@@ -507,11 +514,11 @@ export default function DocsSelfHostingPage() {
             {OPERATOR_RUNBOOK_STEPS.map((step) => (
               <article
                 key={step.order}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-4 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-4 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/40 font-mono text-xs font-bold text-accent-200 shrink-0">
+                    <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/70 font-mono text-xs font-bold text-accent-200 shrink-0">
                       {step.order}
                     </span>
                     <h3 className="text-base sm:text-lg font-bold text-white">
@@ -531,7 +538,7 @@ export default function DocsSelfHostingPage() {
                   role="region"
                   aria-label={`Step ${step.order} commands for ${step.title}`}
                   tabIndex={0}
-                  className="overflow-x-auto rounded-xl border border-white/10 bg-black/80 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+                  className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-black/80 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
                 >
                   <pre className="m-0 text-xs font-mono text-zinc-200 leading-relaxed whitespace-pre">
                     <code>{step.command}</code>
@@ -591,9 +598,9 @@ export default function DocsSelfHostingPage() {
             {DKIM_AND_CONFIG_CARDS.map((card) => (
               <article
                 key={card.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-3 min-w-0"
               >
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                   {card.badge}
                 </span>
                 <h3 className="text-base font-bold text-white">{card.title}</h3>
@@ -616,7 +623,7 @@ export default function DocsSelfHostingPage() {
           </div>
 
           <div className="grid lg:grid-cols-2 gap-4 min-w-0">
-            <div className="rounded-2xl border border-accent-400/25 bg-zinc-900/70 p-4 space-y-2.5 min-w-0">
+            <div className="rounded-2xl border border-accent-400/70 bg-zinc-900/70 p-4 space-y-2.5 min-w-0">
               <h3 className="text-sm font-semibold text-accent-200">
                 Convex-Only DKIM Master Key &amp; Rollover
               </h3>
@@ -624,7 +631,7 @@ export default function DocsSelfHostingPage() {
                 role="region"
                 aria-label="DKIM encryption key rotation commands"
                 tabIndex={0}
-                className="overflow-x-auto rounded-xl border border-white/10 bg-black/80 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+                className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-black/80 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
               >
                 <pre className="m-0 text-xs font-mono text-zinc-200 leading-relaxed whitespace-pre">
                   <code>{DKIM_ROTATION_SNIPPET}</code>
@@ -632,7 +639,7 @@ export default function DocsSelfHostingPage() {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-accent-400/25 bg-zinc-900/70 p-4 space-y-2.5 min-w-0">
+            <div className="rounded-2xl border border-accent-400/70 bg-zinc-900/70 p-4 space-y-2.5 min-w-0">
               <h3 className="text-sm font-semibold text-accent-200">
                 Validate mail.config.ts &amp; DNS Locally
               </h3>
@@ -640,7 +647,7 @@ export default function DocsSelfHostingPage() {
                 role="region"
                 aria-label="mail.config.ts validation and CLI commands"
                 tabIndex={0}
-                className="overflow-x-auto rounded-xl border border-white/10 bg-black/80 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+                className="overflow-x-auto [color-scheme:dark] rounded-xl border border-zinc-500 bg-black/80 p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0"
               >
                 <pre className="m-0 text-xs font-mono text-zinc-200 leading-relaxed whitespace-pre">
                   <code>{MAIL_CONFIG_VALIDATE_SNIPPET}</code>
@@ -652,28 +659,28 @@ export default function DocsSelfHostingPage() {
           <div className="flex flex-wrap items-center gap-3">
             <a
               href="/docs/security#security-architecture-inspector"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Audit Svix &amp; DKIM Vault
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href="/docs/dns#formatter"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               255-Char DKIM Formatter
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href="/docs#playground"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               mail.config.ts Playground
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
               href="/docs/cli#cli-command-builder"
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               CLI Command &amp; Runbook Builder
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -696,12 +703,15 @@ export default function DocsSelfHostingPage() {
               id="self-host-vs-pro-heading"
               className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
             >
-              Self-Hosted Stack vs. Managed HustleMail ($0 Free / $8/mo Pro)
+              {SELF_HOSTED_TIER.name} Stack vs. Managed HustleMail (
+              {FREE_TIER.price} Free / {PRO_TIER.price}/mo {PRO_TIER.name})
             </h2>
             <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
               The exact same MIT codebase powers every deployment path. Compare
               what your team operates when self-hosting versus letting
-              HustleMail run Pro ($8/month) or Managed ($80/domain/month).
+              HustleMail run {PRO_TIER.name} ({PRO_TIER.price}
+              {PRO_TIER.period}) or {MANAGED_TIER.name} ({MANAGED_TIER.price}
+              {MANAGED_TIER.period}).
             </p>
           </div>
 
@@ -710,21 +720,27 @@ export default function DocsSelfHostingPage() {
             {OWNERSHIP_COMPARISON_MATRIX.map((row) => (
               <div
                 key={row.responsibility}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
               >
                 <h3 className="text-sm font-bold text-white">
                   {row.responsibility}
                 </h3>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  <strong className="text-zinc-100">Self-Hosted (MIT):</strong>{" "}
+                  <strong className="text-zinc-100">
+                    {SELF_HOSTED_TIER.name} (MIT):
+                  </strong>{" "}
                   {row.selfHosted}
                 </p>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  <strong className="text-zinc-100">Free Forever ($0):</strong>{" "}
+                  <strong className="text-zinc-100">
+                    {FREE_TIER.name} ({FREE_TIER.price}):
+                  </strong>{" "}
                   {row.freeByo}
                 </p>
                 <p className="text-xs text-zinc-200 leading-relaxed">
-                  <strong className="text-accent-200">Pro ($8/mo):</strong>{" "}
+                  <strong className="text-accent-200">
+                    {PRO_TIER.name} ({PRO_TIER.price}/mo):
+                  </strong>{" "}
                   {row.managedPro}
                 </p>
               </div>
@@ -737,26 +753,27 @@ export default function DocsSelfHostingPage() {
               role="region"
               aria-label="Engineering ownership comparison between Self-Hosted, Free Forever, and Managed Pro"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[22%]">
                       Operational Layer
                     </th>
                     <th scope="col" className="p-4 font-semibold w-[26%]">
-                      Self-Hosted (MIT OSS)
+                      {SELF_HOSTED_TIER.name} (MIT {SELF_HOSTED_TIER.period})
                     </th>
                     <th scope="col" className="p-4 font-semibold w-[25%]">
-                      Free Forever ($0 BYO)
+                      {FREE_TIER.name} ({FREE_TIER.price} BYO)
                     </th>
                     <th scope="col" className="p-4 font-semibold w-[27%]">
-                      Pro ($8/mo) &amp; Managed ($80/dom/mo)
+                      {PRO_TIER.name} ({PRO_TIER.price}/mo) &amp;{" "}
+                      {MANAGED_TIER.name} ({MANAGED_TIER.price}/dom/mo)
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {OWNERSHIP_COMPARISON_MATRIX.map((row) => (
                     <tr key={row.responsibility}>
                       <th
@@ -788,8 +805,8 @@ export default function DocsSelfHostingPage() {
                 key={tier.id}
                 className={`rounded-2xl p-5 flex flex-col justify-between gap-5 min-w-0 ${
                   tier.highlighted
-                    ? "border-2 border-accent-500/70 bg-accent-950/25"
-                    : "border border-white/10 bg-white/[0.02]"
+                    ? "border-2 border-accent-400/70 bg-accent-950/25"
+                    : "border border-zinc-500 bg-white/[0.02]"
                 }`}
               >
                 <div className="space-y-3 min-w-0">
@@ -842,7 +859,7 @@ export default function DocsSelfHostingPage() {
                   className={`inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     tier.highlighted
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {tier.cta}
@@ -851,7 +868,7 @@ export default function DocsSelfHostingPage() {
             ))}
           </div>
 
-          <aside className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+          <aside className="rounded-xl border border-zinc-500 bg-white/[0.02] p-4 text-xs sm:text-sm text-zinc-300 leading-relaxed">
             <strong className="text-white">† Outbound delivery note:</strong>{" "}
             {OUTBOUND_DELIVERY_NOTE_FULL}
           </aside>
@@ -873,7 +890,7 @@ export default function DocsSelfHostingPage() {
             {SELF_HOSTING_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2"
               >
                 <h3 className="text-base font-semibold text-white">
                   {faq.question}
@@ -887,16 +904,20 @@ export default function DocsSelfHostingPage() {
         </section>
 
         {/* Bottom Conversion Banner */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
-                Self-host full MIT source or launch Pro for $8/month
+                Self-host full MIT source or launch {PRO_TIER.name} for{" "}
+                {PRO_TIER.price}
+                {PRO_TIER.period}
               </h2>
               <p className="text-sm sm:text-base text-zinc-300">
                 Skip maintaining four separate services on your primary domain
-                with Pro ($8/month, unlimited mailboxes), start free with BYO
-                keys ($0/month), or self-host directly from GitHub.
+                with {PRO_TIER.name} ({PRO_TIER.price}
+                {PRO_TIER.period}, unlimited mailboxes), start free with BYO
+                keys ({FREE_TIER.price}/month), or self-host directly from
+                GitHub.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3 shrink-0">
@@ -914,7 +935,7 @@ export default function DocsSelfHostingPage() {
                   className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -929,7 +950,7 @@ export default function DocsSelfHostingPage() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <div className="pt-4 border-t border-zinc-500 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
             {SELF_HOSTING_BOTTOM_SECONDARY_LINKS.map((link) => (
               <a
                 key={link.href}
@@ -944,7 +965,7 @@ export default function DocsSelfHostingPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] text-accent-300 hover:text-white underline underline-offset-4 transition-colors"
+                className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>

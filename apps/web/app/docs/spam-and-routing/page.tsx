@@ -28,6 +28,7 @@ import { PublicFooter, PublicHeader } from "@/components/marketing/public-shell"
 import { RoutingSpamSimulator } from "@/components/marketing/routing-spam-simulator";
 import { JsonLd } from "@/components/seo/json-ld";
 import { buildTechArticleJsonLd, type BreadcrumbItem } from "@/lib/json-ld";
+import { getPricingTier } from "@/lib/pricing-tiers";
 import { createPageMetadata, createRouteOgImages } from "@/lib/seo";
 import {
   ATTACHMENT_RUNTIME_LIMITS,
@@ -49,6 +50,10 @@ import {
   SPAM_ROUTING_PAGE_META,
   SPAM_THRESHOLD_GUIDANCE,
 } from "@/lib/spam-routing-playbook";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
 
 export const dynamic = "force-static";
 
@@ -94,7 +99,7 @@ export default function DocsSpamAndRoutingPage() {
               <li>
                 <a
                   href="/"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Home
                 </a>
@@ -105,7 +110,7 @@ export default function DocsSpamAndRoutingPage() {
               <li>
                 <a
                   href="/docs"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 rounded-md hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   Docs
                 </a>
@@ -125,7 +130,7 @@ export default function DocsSpamAndRoutingPage() {
           </nav>
 
           <header className="space-y-4 min-w-0">
-            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-300">
+            <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-300">
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               Spam, Routing &amp; Automation Playbook
             </p>
@@ -150,7 +155,7 @@ export default function DocsSpamAndRoutingPage() {
                   className={`min-h-[48px] px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -173,7 +178,7 @@ export default function DocsSpamAndRoutingPage() {
                 <a
                   key={anchor.href}
                   href={anchor.href}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-full border border-zinc-500 hover:border-accent-400/70 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-zinc-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {anchor.label}
                 </a>
@@ -245,10 +250,10 @@ export default function DocsSpamAndRoutingPage() {
             {SPAM_PRECEDENCE_STAGES.map((stage) => (
               <article
                 key={stage.order}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
-                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/40 font-mono text-xs font-bold text-accent-200 shrink-0">
+                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent-600/20 border border-accent-400/70 font-mono text-xs font-bold text-accent-200 shrink-0">
                     {stage.order}
                   </span>
                   <span className="text-[11px] font-mono text-zinc-400 truncate">
@@ -270,7 +275,7 @@ export default function DocsSpamAndRoutingPage() {
             {SPAM_THRESHOLD_GUIDANCE.map((row) => (
               <div
                 key={row.preset}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2 min-w-0"
               >
                 <h3 className="text-sm font-bold text-white">{row.preset}</h3>
                 <p className="min-w-0">
@@ -295,11 +300,11 @@ export default function DocsSpamAndRoutingPage() {
               role="region"
               aria-label="OpenRouter spam threshold tuning guidance"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[20%]">
                       Preset
                     </th>
@@ -314,7 +319,7 @@ export default function DocsSpamAndRoutingPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {SPAM_THRESHOLD_GUIDANCE.map((row) => (
                     <tr key={row.preset}>
                       <th
@@ -340,7 +345,7 @@ export default function DocsSpamAndRoutingPage() {
           </div>
 
           {/* Honest Declarative Config vs Live Convex Runtime Callout */}
-          <aside className="rounded-2xl border border-accent-400/30 bg-accent-950/25 p-4 sm:p-5 flex items-start gap-3 min-w-0">
+          <aside className="rounded-2xl border border-accent-400/70 bg-accent-950/25 p-4 sm:p-5 flex items-start gap-3 min-w-0">
             <Info
               className="w-5 h-5 text-accent-300 shrink-0 mt-0.5"
               aria-hidden="true"
@@ -460,13 +465,13 @@ export default function DocsSpamAndRoutingPage() {
             {BOX_TYPE_DOCS.map((box) => (
               <article
                 key={box.type}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-3 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <h3 className="text-base font-bold text-white font-mono">
                     type: &quot;{box.type}&quot;
                   </h3>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200 shrink-0">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200 shrink-0">
                     {box.badge}
                   </span>
                 </div>
@@ -496,7 +501,7 @@ export default function DocsSpamAndRoutingPage() {
             {ROUTING_PARITY_MATRIX.map((row) => (
               <div
                 key={row.dimension}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2.5 min-w-0"
               >
                 <h3 className="text-sm font-bold text-white">{row.dimension}</h3>
                 <div className="space-y-1">
@@ -525,11 +530,11 @@ export default function DocsSpamAndRoutingPage() {
               role="region"
               aria-label="Declarative mail.config.ts routing versus live Convex inbound runtime"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[22%]">
                       Routing Dimension
                     </th>
@@ -541,7 +546,7 @@ export default function DocsSpamAndRoutingPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {ROUTING_PARITY_MATRIX.map((row) => (
                     <tr key={row.dimension}>
                       <th
@@ -632,7 +637,7 @@ export default function DocsSpamAndRoutingPage() {
             {ATTACHMENT_STRATEGY_ROWS.map((row) => (
               <div
                 key={row.strategy}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2.5 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-4 space-y-2.5 min-w-0"
               >
                 <h3 className="text-sm font-bold font-mono text-accent-200">
                   {row.strategy}
@@ -657,11 +662,11 @@ export default function DocsSpamAndRoutingPage() {
               role="region"
               aria-label="Attachment large-file strategies and live Convex runtime caps"
               tabIndex={0}
-              className="overflow-x-auto rounded-2xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+              className="overflow-x-auto [color-scheme:dark] rounded-2xl border border-zinc-500 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-white/10 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
+                  <tr className="border-b border-zinc-500 bg-white/[0.03] text-xs uppercase tracking-wider text-zinc-300">
                     <th scope="col" className="p-4 font-semibold w-[22%]">
                       largeFileStrategy
                     </th>
@@ -673,7 +678,7 @@ export default function DocsSpamAndRoutingPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10 align-top">
+                <tbody className="divide-y divide-zinc-500 align-top">
                   {ATTACHMENT_STRATEGY_ROWS.map((row) => (
                     <tr key={row.strategy}>
                       <th
@@ -700,11 +705,11 @@ export default function DocsSpamAndRoutingPage() {
             {ATTACHMENT_RUNTIME_LIMITS.map((card) => (
               <div
                 key={card.label}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2 min-w-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h3 className="text-sm font-bold text-white">{card.label}</h3>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md font-mono text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                     {card.value}
                   </span>
                 </div>
@@ -716,7 +721,7 @@ export default function DocsSpamAndRoutingPage() {
           </div>
 
           {/* All 6 Verified skippedReason Values */}
-          <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-4 space-y-2 min-w-0">
+          <div className="rounded-xl border border-zinc-500 bg-zinc-900/70 p-4 space-y-2 min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
               Verified Metadata-Only{" "}
               <code className="font-mono text-accent-200 bg-transparent p-0">
@@ -728,7 +733,7 @@ export default function DocsSpamAndRoutingPage() {
               {RUNTIME_ALLOWED_SKIPPED_REASONS.map((reason) => (
                 <code
                   key={reason}
-                  className="inline-flex items-center px-2.5 py-1 rounded-md border border-white/10 bg-zinc-950 font-mono text-xs text-zinc-200"
+                  className="inline-flex items-center px-2.5 py-1 rounded-md border border-zinc-500 bg-zinc-950 font-mono text-xs text-zinc-200"
                 >
                   {reason}
                 </code>
@@ -741,15 +746,17 @@ export default function DocsSpamAndRoutingPage() {
                 expired
               </code>{" "}
               marks a pending outbound attachment blob whose TTL lapsed before
-              late Sent recording or manual retry.{" "}
+              late Sent recording or manual retry.
+            </p>
+            <div className="pt-0.5 min-w-0">
               <a
                 href="/docs/security#attachments-and-routes"
-                className="text-accent-300 underline underline-offset-4 hover:text-white transition-colors"
+                className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] rounded-md text-xs text-accent-300 underline underline-offset-4 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Inspect attachment SSRF, magic-byte &amp; CSP sandbox headers{" "}
                 <span aria-hidden="true">→</span>
               </a>
-            </p>
+            </div>
           </div>
         </section>
 
@@ -792,9 +799,9 @@ export default function DocsSpamAndRoutingPage() {
             {PRO_RULE_CAPABILITY_CARDS.map((card) => (
               <article
                 key={card.title}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3 min-w-0"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-3 min-w-0"
               >
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/30 text-accent-200">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200">
                   {card.badge}
                 </span>
                 <h3 className="text-base font-bold text-white">{card.title}</h3>
@@ -818,7 +825,7 @@ export default function DocsSpamAndRoutingPage() {
 
           {/* Exact Pro-Gated Actions vs Downgrade-Safe Cleanup & Label Palette */}
           <div className="grid md:grid-cols-2 gap-4 min-w-0">
-            <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-5 space-y-3 min-w-0">
+            <div className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-5 space-y-3 min-w-0">
               <h3 className="text-sm font-bold text-white">
                 Pro-Gated Write Actions (HMAC Token · 5-Min TTL)
               </h3>
@@ -826,15 +833,17 @@ export default function DocsSpamAndRoutingPage() {
                 {RUNTIME_PRO_GATE_ACTIONS.map((action) => (
                   <code
                     key={action}
-                    className="inline-flex items-center px-2 py-0.5 rounded-md border border-accent-400/30 bg-accent-950/40 font-mono text-xs text-accent-200"
+                    className="inline-flex items-center px-2 py-0.5 rounded-md border border-accent-400/70 bg-accent-950/40 font-mono text-xs text-accent-200"
                   >
                     {action}
                   </code>
                 ))}
               </div>
               <p className="text-xs text-zinc-400 leading-relaxed">
-                Hosted Web Mail writes verify Clerk Pro ($8/month) server-side
-                and mint domain-separated HMAC-SHA256 tokens bound to{" "}
+                Hosted Web Mail writes verify Clerk {PRO_TIER.name} (
+                {PRO_TIER.price}
+                {PRO_TIER.period}) server-side and mint domain-separated
+                HMAC-SHA256 tokens bound to{" "}
                 <code className="font-mono text-zinc-200 bg-transparent p-0 break-all [overflow-wrap:anywhere]">
                   (userId, mailboxId, action, targetDigest)
                 </code>
@@ -842,7 +851,7 @@ export default function DocsSpamAndRoutingPage() {
               </p>
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-5 space-y-3 min-w-0">
+            <div className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-5 space-y-3 min-w-0">
               <h3 className="text-sm font-bold text-white">
                 5 Downgrade-Safe Cleanup Mutations &amp; 8 Label Colors
               </h3>
@@ -850,7 +859,7 @@ export default function DocsSpamAndRoutingPage() {
                 {RUNTIME_DOWNGRADE_SAFE_CLEANUP_MUTATIONS.map((mut) => (
                   <code
                     key={mut}
-                    className="inline-flex items-center px-2 py-0.5 rounded-md border border-emerald-400/35 bg-emerald-950/35 font-mono text-xs text-emerald-200"
+                    className="inline-flex items-center px-2 py-0.5 rounded-md border border-emerald-400/70 bg-emerald-950/35 font-mono text-xs text-emerald-200"
                   >
                     {mut}
                   </code>
@@ -888,7 +897,7 @@ export default function DocsSpamAndRoutingPage() {
             {SPAM_ROUTING_FAQS.map((faq) => (
               <div
                 key={faq.question}
-                className="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-2"
+                className="rounded-2xl border border-zinc-500 bg-white/[0.02] p-5 space-y-2"
               >
                 <h3 className="text-base font-semibold text-white">
                   {faq.question}
@@ -902,17 +911,21 @@ export default function DocsSpamAndRoutingPage() {
         </section>
 
         {/* Bottom Conversion Banner */}
-        <section className="rounded-2xl border border-accent-400/30 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
+        <section className="rounded-2xl border border-accent-400/70 bg-gradient-to-br from-accent-950/60 via-zinc-900 to-zinc-950 p-6 sm:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <h2 className="text-2xl font-bold text-white">
                 Ship clean custom-domain routing &amp; Pro automation today
               </h2>
               <p className="text-sm sm:text-base text-zinc-300">
-                Launch 1 managed domain with unlimited mailboxes, spam AI, and
-                Pro inbox rules for $8/month, start free forever with BYO keys
-                ($0), or choose Managed ($80/domain/month) for white-glove
-                config review and 1TB file bandwidth/mo.
+                Launch {PRO_TIER.includedManagedDomains} managed domain with
+                unlimited mailboxes, spam AI, and {PRO_TIER.name} inbox rules
+                for {PRO_TIER.price}
+                {PRO_TIER.period}, start free forever with BYO keys (
+                {FREE_TIER.price}), or choose {MANAGED_TIER.name} (
+                {MANAGED_TIER.price}
+                {MANAGED_TIER.period}) for white-glove config review and 1TB
+                file bandwidth/mo.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-3 shrink-0">
@@ -926,7 +939,7 @@ export default function DocsSpamAndRoutingPage() {
                   className={`min-h-[48px] px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     index === 0
                       ? "bg-accent-600 hover:bg-accent-700 text-white"
-                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                      : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                   }`}
                 >
                   {cta.label}
@@ -941,7 +954,7 @@ export default function DocsSpamAndRoutingPage() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-white/10 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <div className="pt-4 border-t border-zinc-500 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
             {SPAM_ROUTING_BOTTOM_SECONDARY_LINKS.map((link) => (
               <a
                 key={link.href}
@@ -949,7 +962,7 @@ export default function DocsSpamAndRoutingPage() {
                 {...(link.external
                   ? { target: "_blank", rel: "noopener noreferrer" }
                   : {})}
-                className="inline-flex items-center min-h-[44px] text-accent-300 hover:text-white underline underline-offset-4 transition-colors"
+                className="inline-flex items-center min-h-[44px] min-w-[44px] rounded-md text-accent-300 hover:text-white underline underline-offset-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {link.label}
               </a>
