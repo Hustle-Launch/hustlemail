@@ -3513,6 +3513,169 @@ export default defineMailConfig({
       },
     ],
   },
+  {
+    kind: "compare",
+    slug: "hustlemail-vs-titan-email",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Hosted Mail Comparison",
+    title: "HustleMail vs Titan Email",
+    metaTitle: "HustleMail vs Titan Email",
+    metaDescription: `Compare HustleMail's flat-rate Git mail.config.ts & Convex Web Mail (${FREE_TIER.price} BYO or ${PRO_TIER.price}/mo ${PRO_TIER.name}) vs per-mailbox Titan Email partner hosting.`,
+    summary: `Titan Email is a partner- and registrar-bundled hosted business email platform sold per mailbox across tiered seat plans through webmail and admin consoles, where adding department or role mailboxes scales recurring per-seat licensing and programmatic inbound webhooks require external tooling. HustleMail keeps your existing domain registrar and DNS host untouched while replacing per-seat admin click-ops with flat-rate unlimited custom-domain mailboxes in Git-versioned mail.config.ts validated by Zod, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, fail-closed Svix HMAC-SHA256 inbound webhooks, and Resend outbound on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+    cardTag: "Partner Mail Compare",
+    ogSubtitle:
+      "Flat-rate unlimited mailboxes, Git mail.config.ts & Convex Web Mail vs per-mailbox Titan Email hosting.",
+    ogBadges: [
+      "Flat-Rate Mailboxes",
+      "Git mail.config.ts",
+      `${FREE_TIER.price} BYO · ${PRO_TIER.price}/mo ${PRO_TIER.name}`,
+    ],
+    primaryCta: {
+      label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
+      href: PRO_SIGNUP_HREF,
+    },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail flat-rate config-as-code workspace vs per-mailbox Titan Email hosting",
+    leftColumnTitle: "HustleMail (Flat-Rate Mailboxes + Git Config)",
+    rightColumnTitle: "Titan Email (Per-Mailbox Partner-Bundled Email)",
+    comparisonRows: [
+      {
+        dimension: "Pricing model for team & department mailboxes",
+        leftLabel: `Flat-rate domain pricing with unlimited personal, shared, and alias mailboxes: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+        rightLabel:
+          "Sold through domain registrars and web-hosting partners on per-mailbox seat tiers, so creating dedicated founder@, support@, billing@, ops@, and staff addresses multiplies recurring license costs.",
+      },
+      {
+        dimension: "Configuration, Git review & DNS portability",
+        leftLabel:
+          "Keep your existing domain registrar and DNS host while versioning every mailbox, fan-out route, catch-all fallback, OpenRouter spam threshold, and attachment policy in Git-reviewed mail.config.ts validated by @hustlemail/config, bun run config:validate, and @hustlemail/cli.",
+        rightLabel:
+          "Administered through partner and webmail control panels without a repo-native typed mail.config.ts schema, pull-request diff history, or local CI validation.",
+      },
+      {
+        dimension: "Shared Web Mail triage vs traditional client protocols",
+        leftLabel: `Real-time Convex Web Mail with threading, full-text search, keyboard triage, BCC-free offline draft recovery, up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, auth-scoped attachment downloads (5 MB per file / 10 MB per message in live Convex storage), and revocable Clerk RBAC. Desktop IMAP proxy and standalone port-25 SMTP (packages/smtp) are Phase 2 roadmap items.`,
+        rightLabel:
+          "Centers on individual hosted webmail, mobile apps, bundled calendar/contacts, and desktop IMAP/SMTP client access rather than a Git-versioned shared team Web Mail architecture.",
+      },
+      {
+        dimension: "Inbound webhooks, APIs & MIT source ownership",
+        leftLabel:
+          "Ships fail-closed Svix HMAC-SHA256 inbound webhooks (POST /webhooks/resend) directly into MIT-licensed Convex handlers alongside 10 Next.js API routes and 3 Convex HTTP actions, plus Resend outbound checks and 23-hour HMAC retry safety.",
+        rightLabel:
+          "Closed-source partner email hosting without a first-class MIT Convex webhook backend or typed TypeScript config-as-code repository; programmatic inbound workflows require separate external tooling.",
+      },
+    ],
+    capabilitiesHeading:
+      "When teams pick HustleMail over partner-bundled Titan Email",
+    capabilities: [
+      {
+        title: "Eliminate per-mailbox expansion across department & role desks",
+        detail: `Create unlimited founder@, support@, billing@, ops@, and teammate mailboxes on ${PRO_TIER.includedManagedDomains} managed domain for ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name} (or unlimited domains at ${FREE_TIER.price}/mo BYO) without paying partner seat upgrades for every shared address.`,
+      },
+      {
+        title: "Git-versioned mail.config.ts decoupled from hosting renewals",
+        detail:
+          "Keep domain registration and DNS independent from your email stack while validating every mailbox, fan-out route, OpenRouter spam threshold, and attachment policy through @hustlemail/config, bun run config:validate, and @hustlemail/cli.",
+      },
+      {
+        title: "Real-time shared Convex Web Mail with Clerk RBAC & Pro automation",
+        detail: `Triage shared department inboxes live in Convex Web Mail with up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, revocable owner/member/readonly Clerk RBAC, auth-scoped attachment downloads (5 MB per file / 10 MB per message), and BCC-free offline draft recovery.`,
+      },
+      {
+        title: "MIT Convex webhook extensibility & verified Resend outbound",
+        detail:
+          "Inbound Resend webhooks pass fail-closed Svix HMAC-SHA256 verification (POST /webhooks/resend, ±300s replay tolerance, 512 KiB streaming cap) inside MIT-extensible convex/ handlers, paired with fail-closed MX/SPF/DKIM/Resend sender verification.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Flat-Rate Team & Role Mailboxes",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) replacing per-mailbox partner seat sprawl with unlimited typed mailboxes and shared routes.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "founder", displayName: "Founder Desk", type: "personal" },
+    { name: "hello", displayName: "General Inquiries", type: "shared" },
+    { name: "support", displayName: "Customer Support", type: "shared" },
+    { name: "billing", displayName: "Billing & Invoices", type: "shared" },
+    { name: "ops", displayName: "Operations Team", type: "shared" },
+  ],
+  routes: {
+    founder: ["founder"],
+    hello: ["hello", "founder"],
+    support: ["support"],
+    billing: ["billing", "ops"],
+    ops: ["ops"],
+    "*": ["hello"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.7,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote: `Pricing reflects lib/pricing-tiers.ts: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), and ${SELF_HOSTED_TIER.name} (${SELF_HOSTED_TIER.price} MIT OSS). Provider comparison scope: Titan Email is sold through domain registrars and web-hosting partners on per-mailbox seat tiers with webmail, mobile apps, desktop IMAP/SMTP access, and bundled calendar/contacts; check current partner documentation for up-to-date plans and features. HustleMail focuses on custom-domain email routing and real-time Convex Web Mail (no bundled CalDAV/CardDAV calendar/contacts suite; live Convex storage enforces 5 MB per file / 10 MB per message), shipping Resend Inbound webhooks (POST /webhooks/resend verified fail-closed via Svix HMAC-SHA256), @hustlemail/cli, and 10 Next.js API routes + 3 Convex HTTP actions authenticated via Clerk sessions or Convex JWTs (no user-mintable static REST API keys and no built-in user-configured arbitrary outbound webhook push fan-out today—engineers extend the MIT convex/ handlers directly). Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items; HustleMail makes no formal uptime SLA guarantee and does not claim third-party regulatory attestations.`,
+    faqs: [
+      {
+        question:
+          "How does HustleMail compare to Titan Email for custom-domain teams?",
+        answer: `Titan Email is distributed through domain registrars and web-hosting partners on per-mailbox seat tiers managed in webmail/admin consoles, whereas HustleMail offers flat domain-level pricing with unlimited mailboxes declared in Git-versioned mail.config.ts, real-time Convex Web Mail, @hustlemail/cli, 10 Next.js API routes + 3 Convex HTTP actions, fail-closed Svix HMAC-SHA256 inbound webhooks, and Resend outbound on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS.`,
+      },
+      {
+        question:
+          "When should a team choose Titan Email vs moving custom-domain mail to HustleMail?",
+        answer:
+          "Choose Titan Email if you specifically need partner-bundled desktop IMAP/SMTP access, mobile apps, and an integrated calendar/contacts suite today; note HustleMail's desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items and HustleMail does not bundle CalDAV/CardDAV. Choose HustleMail when you want unlimited flat-rate role and team mailboxes, Git-reviewed mail.config.ts, real-time Convex Web Mail, and MIT-extensible Svix inbound webhooks while keeping your existing registrar and DNS provider.",
+      },
+      {
+        question:
+          "Can we model flat-rate costs, validate DNS records, and check self-hosting readiness before switching?",
+        answer:
+          "Yes. Compare flat-rate domain pricing against per-mailbox partner tiers in /pricing#estimator, validate mail.config.ts schemas in /docs#playground, generate provider-ready MX/SPF/255-char split DKIM/DMARC records in /docs/dns, and evaluate self-hosting readiness vs Pro in /docs/self-hosting—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description: `Model ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), and ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) against per-mailbox partner email plans.`,
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure team, shared department, and alias mailboxes with live @hustlemail/config Zod validation and Markdown specs.",
+        href: "/docs#playground",
+      },
+      {
+        title: "DNS Migration Playbook & 255-Char DKIM Formatter",
+        description:
+          "Publish provider-exact MX, merged SPF, 2048-bit split DKIM, and progressive DMARC records without touching your domain registrar.",
+        href: "/docs/dns",
+      },
+      {
+        title: "Self-Hosting Operator Guide & Readiness Planner",
+        description: `Compare operating the MIT self-hosted stack against Managed ${PRO_TIER.name} (${PRO_TIER.price}/mo) with verified env checklists and Markdown export.`,
+        href: "/docs/self-hosting",
+      },
+      {
+        title: "Config-as-Code vs Admin Console Email",
+        description:
+          "Compare Git-reviewed mail.config.ts pull requests and Zod schema validation against manual web admin console email management.",
+        href: "/compare/config-as-code-vs-admin-console-email",
+      },
+    ],
+  },
 ]);
 
 export const USE_CASE_PAGES: readonly AcquisitionPageContent[] = Object.freeze([
@@ -6942,6 +7105,178 @@ export default defineMailConfig({
         title: "DNS Migration Playbook & 255-Char DKIM Formatter",
         description:
           "Migrate community and chapter domains cleanly with provider-specific MX, SPF, 2048-bit DKIM, and DMARC checklists.",
+        href: "/docs/dns",
+      },
+      {
+        title: "Self-Hosting Operator Guide & Readiness Planner",
+        description: `Compare operating the MIT self-hosted stack against Managed ${PRO_TIER.name} (${PRO_TIER.price}/mo) with verified env checklists and Markdown export.`,
+        href: "/docs/self-hosting",
+      },
+    ],
+  },
+  {
+    kind: "use-cases",
+    slug: "events-and-hospitality-venue-inboxes",
+    defaultEstimatorPreset: "growing-team",
+    eyebrow: "Events & Hospitality Ops",
+    title: "Events & Hospitality Venue Inboxes",
+    metaTitle: "Events & Hospitality Venue Inboxes",
+    metaDescription: `Run unlimited events@, bookings@, vendors@, speakers@, sponsors@, tickets@, press@, catering@, and concierge@ boxes (${FREE_TIER.price} BYO or ${PRO_TIER.price}/mo ${PRO_TIER.name}).`,
+    summary: `Event organizers, conference teams, festivals, venues, catering operations, and boutique hospitality teams coordinate dozens of external threads across dedicated role- and event-based custom-domain mailboxes—events@, bookings@, vendors@, speakers@, sponsors@, tickets@, press@, catering@, and concierge@—even as seasonal staff, contractors, and coordinators rotate each show or season. HustleMail keeps every shared desk versioned in Git-tracked mail.config.ts with real-time Convex Web Mail visibility, revocable Clerk RBAC, auth-scoped document downloads, and fail-closed Svix HMAC-SHA256 inbound webhooks into MIT-extensible convex/ internal event, booking, or vendor ops trackers on ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} for ${PRO_TIER.includedManagedDomains} managed domain), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}), or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS—with zero per-seat mailbox fees as seasonal crews rotate.`,
+    cardTag: "Events & Venues",
+    ogSubtitle:
+      "Shared events@, bookings@, vendors@, speakers@, sponsors@, tickets@, press@, catering@ & concierge@ inboxes.",
+    ogBadges: [
+      "9 Shared Venue Boxes",
+      "Git mail.config.ts",
+      `${FREE_TIER.price} BYO · ${PRO_TIER.price}/mo ${PRO_TIER.name}`,
+    ],
+    primaryCta: {
+      label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
+      href: PRO_SIGNUP_HREF,
+    },
+    secondaryCta: { label: "Estimate Your Cost", href: "/pricing#estimator" },
+    comparisonHeading:
+      "HustleMail Git-reviewed event & venue desks vs per-seat seasonal staff mailbox sprawl",
+    leftColumnTitle: "HustleMail Shared Event & Hospitality Desks",
+    rightColumnTitle: "Per-Seat Seasonal Licenses & Siloed Coordinator Mail",
+    comparisonRows: [
+      {
+        dimension: "Dedicated role & event desks across one domain",
+        leftLabel:
+          "Declare events@, bookings@, vendors@, speakers@, sponsors@, tickets@, press@, catering@, and concierge@ as writable shared mailboxes in Git-tracked mail.config.ts validated by @hustlemail/config and bun run config:validate—keeping show-day and venue routing pull-request reviewed.",
+        rightLabel:
+          "Venue inquiries, catering menus, speaker tech riders, and sponsor assets scatter across rotating contractors' personal inboxes or unversioned forwarding lists.",
+      },
+      {
+        dimension: "Real-time shift handoffs & revocable seasonal RBAC",
+        leftLabel: `Real-time Convex Web Mail gives venue managers, event producers, and front-desk staff shared visibility with keyboard triage, debounced draft auto-save with BCC-free offline recovery, up to 50 ${PRO_TIER.name} WCAG-AA labels (date/room/stage/status tags), up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, and revocable Clerk RBAC (owner > member > readonly) as seasonal staff rotate.`,
+        rightLabel:
+          "Shared logins or blind CC chains hide who confirmed a load-in slot or dietary request, and rotating event contractors leave behind stale mailbox passwords.",
+      },
+      {
+        dimension: "Auth-scoped rider/floorplan docs & MIT Convex ops hooks",
+        leftLabel:
+          "Inbound floor plans, AV tech riders, catering BEOs, insurance certificates, and press kits stream through auth-scoped downloads (GET /attachments/download) with zero public storage URLs (live Convex storage enforces 5 MB per file / 10 MB per message). Fail-closed Svix HMAC-SHA256 inbound webhooks (POST /webhooks/resend) enter MIT-extensible convex/ handlers so teams can route inquiries into internal event, booking, or vendor ops trackers.",
+        rightLabel:
+          "Forwarding aliases scatter sensitive vendor contracts and guest schedules across personal devices, while closed suites lock programmatic inbound routing behind per-seat add-ons.",
+      },
+      {
+        dimension: "Flat-rate economics across shows, venues & seasonal crews",
+        leftLabel: `Unlimited role and seasonal event mailboxes on ${PRO_TIER.includedManagedDomains} managed domain for ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}, unlimited venue or festival domains at ${FREE_TIER.price}/mo on ${FREE_TIER.name} (BYO keys), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) for multi-venue white-glove DNS setup, or ${SELF_HOSTED_TIER.price} MIT ${SELF_HOSTED_TIER.name} OSS—replying from verified custom-domain desks via Resend checks.`,
+        rightLabel:
+          "Per-seat licensing charges separately for every seasonal coordinator, venue host, and dedicated show mailbox, forcing teams to collapse bookings@, catering@, and vendors@ into one overloaded inbox.",
+      },
+    ],
+    capabilitiesHeading:
+      "Verified inbound operations & team routing for events, conferences, festivals, venues & hospitality ops",
+    capabilities: [
+      {
+        title: "Clean operational fan-out across 9 venue & event role desks",
+        detail:
+          "Declare explicit routing in mail.config.ts so private-event and room requests land in bookings@ and events@, supplier load-in and catering BEOs reach vendors@ and catering@, conference talent hits speakers@ and sponsors@, and guest/media requests route cleanly to tickets@, press@, and concierge@.",
+      },
+      {
+        title: "Real-time Convex Web Mail coordination with seasonal Clerk RBAC",
+        detail: `Keep multi-shift venue and event crews aligned in real-time Convex Web Mail using up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, revocable owner/member/readonly Clerk RBAC for rotating contractors, and sanitized offline draft recovery (strictly excluding BCC).`,
+      },
+      {
+        title: "Zero-public-URL floor plans, riders & verified custom-domain replies",
+        detail:
+          "Keep inbound BEO sheets, stage plots, vendor forms, and guest itineraries behind auth-scoped GET /attachments/download endpoints (5 MB per file / 10 MB per message in live Convex storage), and send verified custom-domain replies once MX, SPF, 255-char split DKIM, and Resend checks pass.",
+      },
+      {
+        title: "Fail-closed Svix HMAC-SHA256 webhooks & MIT Convex ops trackers",
+        detail:
+          "Inbound Resend payloads pass constant-time Svix HMAC-SHA256 verification (POST /webhooks/resend, ±300s replay tolerance, 512 KiB streaming cap) inside Convex, letting internal developers extend the MIT convex/ handlers directly into internal event, booking, or vendor ops trackers.",
+      },
+    ],
+    codeBlock: {
+      filename: "mail.config.ts · Events & Hospitality Venue Desks",
+      caption:
+        "RFC 2606 example validated by `@hustlemail/config` (`defineMailConfig`) declaring 9 writable shared event, booking, vendor, speaker, sponsor, ticket, press, catering, and concierge mailboxes.",
+      code: `import { defineMailConfig } from "@hustlemail/config";
+
+export default defineMailConfig({
+  domain: "example.com",
+  boxes: [
+    { name: "events", displayName: "Event Production", type: "shared" },
+    { name: "bookings", displayName: "Venue Bookings", type: "shared" },
+    { name: "vendors", displayName: "Vendor Coordination", type: "shared" },
+    { name: "speakers", displayName: "Speaker Ops", type: "shared" },
+    { name: "sponsors", displayName: "Sponsor Desk", type: "shared" },
+    { name: "tickets", displayName: "Ticketing Support", type: "shared" },
+    { name: "press", displayName: "Press & Media", type: "shared" },
+    { name: "catering", displayName: "Catering Operations", type: "shared" },
+    { name: "concierge", displayName: "Guest Concierge", type: "shared" },
+  ],
+  routes: {
+    events: ["events", "bookings"],
+    bookings: ["bookings", "concierge"],
+    vendors: ["vendors", "events"],
+    speakers: ["speakers", "events"],
+    sponsors: ["sponsors", "events"],
+    tickets: ["tickets", "concierge"],
+    press: ["press", "events"],
+    catering: ["catering", "bookings"],
+    concierge: ["concierge"],
+    "*": ["concierge"],
+  },
+  spam: {
+    provider: "openrouter",
+    model: "meta-llama/llama-3.2-3b-instruct:free",
+    threshold: 0.72,
+  },
+  attachments: {
+    maxSize: "10mb",
+    largeFileStrategy: "store",
+    storageProvider: "convex",
+  },
+  outbound: { provider: "resend" },
+});`,
+    },
+    disclaimerNote: `Pricing reflects lib/pricing-tiers.ts: ${FREE_TIER.name} (${FREE_TIER.price}/mo BYO keys across unlimited domains), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period} strictly for ${PRO_TIER.includedManagedDomains} managed domain with unlimited mailboxes, outbound via Resend's shared IP pool with no inbox-placement guarantee), ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period} white-glove), and ${SELF_HOSTED_TIER.name} (${SELF_HOSTED_TIER.price} MIT OSS). Scope & disclosure: HustleMail provides custom-domain inbound email operations and shared team routing only—it does not provide payment-card handling, health-code, food-safety, liquor-licensing, accessibility, venue-permitting, legal, or tax advice, and it is not a booking engine, property-management system (PMS), point-of-sale (POS) terminal, event-ticketing platform, payment processor, unsolicited attendee or sponsor outreach tool, contact harvester, or bulk promotional broadcaster. HustleMail makes no formal uptime SLA guarantee and does not claim third-party security or regulatory attestations. Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend, POST /api/webhooks/clerk) verify inbound provider payloads into Convex, and the 10 Next.js API routes authenticate via Clerk sessions or Convex JWTs (no user-mintable static REST API keys or built-in user-configured arbitrary outbound webhook push fan-out today—teams extend the MIT convex/ handlers directly to feed internal event, booking, or vendor ops trackers). Desktop IMAP proxy, standalone port-25 SMTP (packages/smtp), and Managed dedicated IP warming are Phase 2 roadmap items.`,
+    faqs: [
+      {
+        question:
+          "How do event, festival, catering, and boutique hospitality teams organize 9 shared venue mailboxes without per-seat fees?",
+        answer: `Declare events@, bookings@, vendors@, speakers@, sponsors@, tickets@, press@, catering@, and concierge@ as writable shared mailboxes in Git-tracked mail.config.ts, validate routes with bun run config:validate, and coordinate shifts in real-time Convex Web Mail with up to 50 ${PRO_TIER.name} WCAG-AA labels, up to 25 zero-ReDoS ${PRO_TIER.name} inbox rules per writable box, revocable Clerk RBAC as seasonal staff and contractors rotate, auth-scoped attachment downloads (5 MB per file / 10 MB per message in live Convex storage), and BCC-free offline draft backup—at flat-rate ${FREE_TIER.price} BYO or ${PRO_TIER.price}${PRO_TIER.period} ${PRO_TIER.name}.`,
+      },
+      {
+        question:
+          "Does HustleMail replace booking/ticketing/POS software or offer venue permitting guidance, and how do teams wire ops trackers?",
+        answer:
+          "HustleMail provides custom-domain inbound email operations and shared team routing only—it does not offer payment-card handling, health-code, food-safety, liquor-licensing, venue-permitting, legal, or tax advice, nor booking engines, PMS/POS terminals, ticketing checkout, unsolicited attendee or sponsor outreach, or bulk promotional broadcasting, and makes no formal uptime SLA or third-party regulatory attestations. Shipped Svix HMAC-SHA256 webhooks (POST /webhooks/resend) verify inbound Resend payloads fail-closed into Convex, and the 10 Next.js API routes authenticate via Clerk sessions or Convex JWTs (no static API keys or built-in outbound webhook push fan-out today); engineers extend the MIT convex/ handlers directly to feed internal event, booking, or vendor ops trackers.",
+      },
+      {
+        question:
+          "Can multi-venue operators and annual conferences model costs, test routing, and prepare DNS before show season?",
+        answer:
+          "Yes. Model single-venue and multi-event domain spend in /pricing#estimator, validate events@/bookings@/vendors@/speakers@/sponsors@/tickets@/press@/catering@/concierge@ configs in /docs#playground, simulate desk fan-out and Pro inbox rules in /docs/spam-and-routing#simulator, prepare zero-downtime MX/SPF/255-char split DKIM/DMARC records in /docs/dns, and compare self-hosting readiness vs Pro in /docs/self-hosting—all pure-client with zero-PII Markdown export.",
+      },
+    ],
+    relatedLinks: [
+      {
+        title: "Unlimited-Mailbox Cost & Plan Estimator",
+        description: `Model ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}${PRO_TIER.period}), and ${MANAGED_TIER.name} (${MANAGED_TIER.price}${MANAGED_TIER.period}) across venue domains and seasonal role mailboxes.`,
+        href: "/pricing#estimator",
+      },
+      {
+        title: "mail.config.ts Interactive Playground",
+        description:
+          "Configure events@, bookings@, vendors@, speakers@, sponsors@, tickets@, press@, catering@, and concierge@ with live Zod validation.",
+        href: "/docs#playground",
+      },
+      {
+        title: "Spam, Routing & Pro Rules Simulator",
+        description:
+          "Trace venue-desk fan-out, OpenRouter spam thresholds, attachment policies, and Pro inbox rules with Markdown traces.",
+        href: "/docs/spam-and-routing#simulator",
+      },
+      {
+        title: "DNS Migration Playbook & 255-Char DKIM Formatter",
+        description:
+          "Migrate event and venue domains cleanly with provider-specific MX, SPF, 2048-bit DKIM, and DMARC checklists.",
         href: "/docs/dns",
       },
       {

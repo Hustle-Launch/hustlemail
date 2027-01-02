@@ -97,28 +97,28 @@ function isDefaultSelection(sel: SimulatorSelection): boolean {
 function getToneCardClass(tone: TraceTone): string {
   switch (tone) {
     case "ok":
-      return "border-emerald-400/35 bg-emerald-950/25";
+      return "border-emerald-400/70 bg-emerald-950/25";
     case "warning":
-      return "border-amber-400/40 bg-amber-950/25";
+      return "border-amber-400/70 bg-amber-950/25";
     case "danger":
-      return "border-rose-400/40 bg-rose-950/25";
+      return "border-rose-400/80 bg-rose-950/25";
     case "info":
-      return "border-accent-400/35 bg-accent-950/25";
+      return "border-accent-400/70 bg-accent-950/25";
     default:
-      return "border-white/10 bg-zinc-950/85";
+      return "border-zinc-500 bg-zinc-950/85";
   }
 }
 
 function getToneBadgeClass(tone: TraceTone): string {
   switch (tone) {
     case "ok":
-      return "bg-emerald-950/60 border border-emerald-400/40 text-emerald-200";
+      return "bg-emerald-950/60 border border-emerald-400/70 text-emerald-200";
     case "warning":
-      return "bg-amber-950/60 border border-amber-400/40 text-amber-200";
+      return "bg-amber-950/60 border border-amber-400/70 text-amber-200";
     case "danger":
-      return "bg-rose-950/60 border border-rose-400/40 text-rose-200";
+      return "bg-rose-950/60 border border-rose-400/80 text-rose-200";
     case "info":
-      return "bg-accent-950/60 border border-accent-400/40 text-accent-200";
+      return "bg-accent-950/60 border border-accent-400/70 text-accent-200";
     default:
       return "bg-zinc-900 border border-zinc-500 text-zinc-200";
   }
@@ -576,7 +576,7 @@ export function RoutingSpamSimulator({
       aria-labelledby={`${baseId}-heading`}
       className="min-w-0 scroll-mt-32 md:scroll-mt-24"
     >
-      <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0 space-y-6">
+      <div className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0 space-y-6">
         {/* Header */}
         <div className="flex flex-col gap-2 min-w-0">
           <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -602,7 +602,7 @@ export function RoutingSpamSimulator({
         {/* Control Deck */}
         <div className="space-y-4 min-w-0">
           {/* Row 1: WAI-ARIA Scenario Tabs (Reset stays strictly outside tablist) */}
-          <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+          <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
             <div className="flex items-center justify-between gap-3 min-w-0">
               <p className="text-xs font-semibold uppercase tracking-wider text-zinc-300 truncate">
                 1 · Synthetic RFC 2606 Inbound Scenario
@@ -612,10 +612,10 @@ export function RoutingSpamSimulator({
                 data-testid="sim-reset"
                 aria-disabled={isAtDefault}
                 onClick={handleReset}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg border text-xs font-semibold shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-lg border text-xs font-semibold shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                   isAtDefault
-                    ? "border-zinc-700 bg-white/[0.02] text-zinc-400 cursor-not-allowed"
-                    : "border-zinc-500 bg-white/5 text-zinc-100 hover:bg-white/10 hover:text-white"
+                    ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
+                    : "border-zinc-500 bg-white/5 text-zinc-100 hover:bg-white/10 hover:border-accent-400/70 hover:text-white"
                 }`}
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -651,7 +651,7 @@ export function RoutingSpamSimulator({
                     } ${
                       active
                         ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                        : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08]"
+                        : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                     }`}
                   >
                     <span className="block text-xs sm:text-sm font-semibold leading-snug truncate">
@@ -672,7 +672,7 @@ export function RoutingSpamSimulator({
 
           {/* Row 2: Spam Threshold/Mode + Sender List Precedence */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
-            <fieldset className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-2.5 min-w-0">
+            <fieldset className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-2.5 min-w-0">
               <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                 2 · Spam Threshold / AI Mode
               </legend>
@@ -689,7 +689,7 @@ export function RoutingSpamSimulator({
                       className={`min-h-[52px] px-2 py-1.5 rounded-xl border text-center transition-colors min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                         active
                           ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                          : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08]"
+                          : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                       }`}
                     >
                       <span className="block text-xs font-semibold leading-snug truncate">
@@ -708,7 +708,7 @@ export function RoutingSpamSimulator({
               </div>
             </fieldset>
 
-            <fieldset className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-2.5 min-w-0">
+            <fieldset className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-2.5 min-w-0">
               <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                 3 · Sender Allowlist / Blocklist Override
               </legend>
@@ -725,7 +725,7 @@ export function RoutingSpamSimulator({
                       className={`min-h-[52px] px-1.5 py-2 rounded-xl border text-xs font-semibold text-center whitespace-nowrap transition-colors min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                         active
                           ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                          : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08]"
+                          : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                       }`}
                     >
                       {opt.label}
@@ -738,7 +738,7 @@ export function RoutingSpamSimulator({
 
           {/* Row 3: Attachment Strategy + Storage Provider (always mounted for 0.0px CLS) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
-            <fieldset className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-2.5 min-w-0">
+            <fieldset className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-2.5 min-w-0">
               <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                 4 · Large-File Strategy (&gt; 10 MB Config)
               </legend>
@@ -755,7 +755,7 @@ export function RoutingSpamSimulator({
                       className={`min-h-[44px] px-1.5 py-2 rounded-xl border text-xs font-semibold text-center whitespace-nowrap transition-colors min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                         active
                           ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                          : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08]"
+                          : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                       }`}
                     >
                       {opt.label}
@@ -765,7 +765,7 @@ export function RoutingSpamSimulator({
               </div>
             </fieldset>
 
-            <fieldset className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-2.5 min-w-0">
+            <fieldset className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-2.5 min-w-0">
               <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                 5 · Attachment Storage Provider
               </legend>
@@ -782,7 +782,7 @@ export function RoutingSpamSimulator({
                       className={`min-h-[44px] px-2 py-2 rounded-xl border text-xs font-semibold text-center whitespace-nowrap transition-colors min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                         active
                           ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                          : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08]"
+                          : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                       }`}
                     >
                       {opt.label}
@@ -804,7 +804,7 @@ export function RoutingSpamSimulator({
           {/* Deterministic Single-Line Scenario Envelope Strip (0.0px CLS) */}
           <div
             data-testid="sim-envelope"
-            className="rounded-xl border border-white/10 bg-zinc-950/90 p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 min-w-0"
+            className="rounded-xl border border-zinc-500 bg-zinc-950/90 p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 min-w-0"
           >
             <div className="min-w-0 space-y-0.5">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -882,7 +882,7 @@ export function RoutingSpamSimulator({
           </div>
 
           {/* Exact 31-Line Validated mail.config.ts Snippet (outer non-scrolling relative h-[42rem], inner overflow-auto -> 0.0px CLS) */}
-          <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
+          <div className="rounded-2xl border border-accent-400/70 bg-zinc-950/90 p-4 space-y-3 min-w-0">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 min-w-0">
               <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
                 <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -896,7 +896,7 @@ export function RoutingSpamSimulator({
                   type="button"
                   data-testid="sr-copy-link"
                   onClick={handleCopyLink}
-                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[172px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[172px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 hover:border-accent-400/70 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {linkCopyStatus === "copied" ? (
                     <Check
@@ -925,7 +925,7 @@ export function RoutingSpamSimulator({
                   type="button"
                   data-testid="sr-copy-markdown"
                   onClick={handleCopyMarkdown}
-                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[180px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[180px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 hover:border-accent-400/70 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {markdownCopyStatus === "copied" ? (
                     <Check
@@ -953,7 +953,7 @@ export function RoutingSpamSimulator({
                   type="button"
                   data-testid="sim-copy-config"
                   onClick={handleCopySnippet}
-                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[136px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="inline-flex items-center justify-center gap-1.5 w-full lg:w-[136px] shrink-0 min-h-[44px] px-2.5 rounded-xl border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 >
                   {copyStatus === "copied" ? (
                     <Check
@@ -982,18 +982,18 @@ export function RoutingSpamSimulator({
 
             <div
               data-testid="sr-config-frame"
-              className={`relative h-[42rem] w-full rounded-xl border overflow-hidden bg-black/80 transition-colors min-w-0 ${
-                linkCopyStatus === "fallback" ||
-                markdownCopyStatus === "fallback"
-                  ? "border-accent-400"
-                  : "border-white/10"
-              }`}
+              className="relative h-[42rem] w-full min-w-0"
             >
               <div
                 role="region"
                 aria-label="Generated mail.config.ts configuration snippet"
                 tabIndex={0}
-                className="h-full w-full overflow-auto [color-scheme:dark] p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 min-w-0"
+                className={`h-full w-full overflow-auto [color-scheme:dark] rounded-xl border bg-black/80 p-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 min-w-0 ${
+                  linkCopyStatus === "fallback" ||
+                  markdownCopyStatus === "fallback"
+                    ? "border-accent-400"
+                    : "border-zinc-500"
+                }`}
               >
                 <pre
                   data-testid="sim-config-output"
@@ -1012,7 +1012,7 @@ export function RoutingSpamSimulator({
                   onKeyDown={handleLinkFallbackKeyDown}
                   onBlur={handleLinkFallbackBlur}
                   onMouseDown={handleLinkFallbackMouseDown}
-                  className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                  className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
                 >
                   <div className="flex items-center justify-between gap-2 min-w-0">
                     <label
@@ -1026,7 +1026,7 @@ export function RoutingSpamSimulator({
                       data-testid="sr-link-fallback-close"
                       aria-label="Close manual scenario link box"
                       onClick={closeLinkFallbackAndRestoreFocus}
-                      className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                      className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                     >
                       <X className="w-4 h-4" aria-hidden="true" />
                       <span>Close</span>
@@ -1057,7 +1057,7 @@ export function RoutingSpamSimulator({
                   onKeyDown={handleMarkdownFallbackKeyDown}
                   onBlur={handleMarkdownFallbackBlur}
                   onMouseDown={handleMarkdownFallbackMouseDown}
-                  className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                  className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
                 >
                   <div className="flex items-center justify-between gap-2 min-w-0">
                     <label
@@ -1071,7 +1071,7 @@ export function RoutingSpamSimulator({
                       data-testid="sr-markdown-fallback-close"
                       aria-label="Close manual Markdown trace box"
                       onClick={closeMarkdownFallbackAndRestoreFocus}
-                      className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                      className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 bg-white/5 hover:bg-white/10 hover:border-accent-400/70 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                     >
                       <X className="w-4 h-4" aria-hidden="true" />
                       <span>Close</span>
@@ -1088,7 +1088,7 @@ export function RoutingSpamSimulator({
                     aria-label="Canonical spam and routing simulator Markdown trace"
                     aria-describedby={`${baseId}-copy-caption`}
                     onFocus={(e) => e.currentTarget.select()}
-                    className="block w-full min-w-0 h-36 resize-none px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="block w-full min-w-0 h-36 resize-none px-3 py-2 rounded-lg border border-zinc-500 bg-black [color-scheme:dark] font-mono text-xs text-zinc-100 leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   />
                 </div>
               )}
@@ -1126,7 +1126,7 @@ export function RoutingSpamSimulator({
         </div>
 
         {/* Inline Peak-Intent Conversion Strip (strictly outside role="tabpanel") */}
-        <div className="pt-4 border-t border-white/10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 min-w-0">
+        <div className="pt-4 border-t border-zinc-500 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 min-w-0">
           <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
             Ready to deploy custom-domain mailboxes, spam filtering, and Pro
             inbox automation without per-seat fees?
@@ -1141,8 +1141,8 @@ export function RoutingSpamSimulator({
                   : {})}
                 className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                   index === 0
-                    ? "bg-accent-600 hover:bg-accent-700 text-white"
-                    : "bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100"
+                    ? "border border-accent-400 bg-accent-600 hover:bg-accent-700 text-white"
+                    : "bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100"
                 }`}
               >
                 {cta.label}
