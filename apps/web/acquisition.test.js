@@ -1227,6 +1227,7 @@ describe("estimator pure-client shareable deep-links and Markdown summary", () =
       "/compare/hustlemail-vs-aws-ses-inbound",
       "/compare/hustlemail-vs-amazon-workmail",
       "/compare/hustlemail-vs-rackspace-email",
+      "/compare/hustlemail-vs-namecheap-private-email",
       "/use-cases/saas-transactional-and-team-domain-email",
       "/use-cases/consultants-and-fractional-executives",
       "/use-cases/ecommerce-and-local-business-domain-email",
@@ -1243,6 +1244,7 @@ describe("estimator pure-client shareable deep-links and Markdown summary", () =
       "/use-cases/legal-and-finance-ops-inbox-routing",
       "/use-cases/property-management-and-real-estate-team-inboxes",
       "/use-cases/logistics-and-supply-chain-ops-inboxes",
+      "/use-cases/nonprofit-and-community-org-domain-inboxes",
       agencyDetailPath,
     ];
     for (const basePath of basePaths) {
@@ -1382,7 +1384,7 @@ describe("estimator pure-client shareable deep-links and Markdown summary", () =
 });
 
 describe("allowlisted /compare and /use-cases routes and static params", () => {
-  test("exact 21+21 slug allowlists, valid preset mappings, hub jump strips, and prototype/traversal rejection", () => {
+  test("exact 22+22 slug allowlists, valid preset mappings, hub jump strips, and prototype/traversal rejection", () => {
     expect(COMPARE_SLUGS).toEqual([
       "flat-rate-vs-per-seat-email",
       "config-as-code-vs-admin-console-email",
@@ -1405,6 +1407,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       "hustlemail-vs-aws-ses-inbound",
       "hustlemail-vs-amazon-workmail",
       "hustlemail-vs-rackspace-email",
+      "hustlemail-vs-namecheap-private-email",
     ]);
     expect(USE_CASE_SLUGS).toEqual([
       "founder-and-indie-team-mailboxes",
@@ -1428,6 +1431,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       "legal-and-finance-ops-inbox-routing",
       "property-management-and-real-estate-team-inboxes",
       "logistics-and-supply-chain-ops-inboxes",
+      "nonprofit-and-community-org-domain-inboxes",
     ]);
 
     const validPresetIds = new Set(ESTIMATOR_PRESETS.map((p) => p.id));
@@ -2395,7 +2399,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       'slug: "hustlemail-vs-rackspace-email"'
     );
     const rackspaceEnd = acquisitionPagesSrc.indexOf(
-      "export const USE_CASE_PAGES",
+      'slug: "hustlemail-vs-namecheap-private-email"',
       rackspaceStart
     );
     expect(rackspaceStart).toBeGreaterThan(-1);
@@ -2415,7 +2419,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       expect(new Set(["$0", "$8", "$80"]).has(literal)).toBe(true);
     }
     expect(rackspaceCompareJson).not.toMatch(
-      /gmail\.com|fastmail|zoho|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|twilio|cloudflare\s+email\s+routing|improvmx|forward\s*email|google\s+workspace|microsoft\s+365|office\s+365|hosted\s+exchange|microsoft\s+exchange|outlook|proton\s*mail|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace\.com|rackspace\.net|rackspace\.co\.uk|emailsrvr\.com|apps\.rackspace\.com/i
+      /gmail\.com|fastmail|zoho|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|twilio|cloudflare\s+email\s+routing|improvmx|forward\s*email|google\s+workspace|microsoft\s+365|office\s+365|hosted\s+exchange|microsoft\s+exchange|outlook|proton\s*mail|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|namecheap\.com|registrar-servers\.com|rackspace\.com|rackspace\.net|rackspace\.co\.uk|emailsrvr\.com|apps\.rackspace\.com/i
     );
     expect(rackspaceCompareJson).not.toMatch(
       /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/
@@ -2429,6 +2433,88 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
     expect(rackspaceCompareJson).toMatch(/Rackspace Email/i);
     expect(rackspaceCompareJson).toMatch(/Phase 2 roadmap/i);
     expect(rackspaceCompareJson).toMatch(/shared IP pool/i);
+
+    const namecheapPrivateCompare = getComparePage(
+      "hustlemail-vs-namecheap-private-email"
+    );
+    expect(namecheapPrivateCompare).toBeDefined();
+    expect(namecheapPrivateCompare.title.length).toBeLessThanOrEqual(48);
+    expect(namecheapPrivateCompare.metaTitle.length).toBeLessThanOrEqual(47);
+    expect(
+      `${namecheapPrivateCompare.metaTitle} | HustleMail`.length
+    ).toBeLessThanOrEqual(60);
+    expect(
+      namecheapPrivateCompare.metaDescription.length
+    ).toBeGreaterThanOrEqual(120);
+    expect(namecheapPrivateCompare.metaDescription.length).toBeLessThanOrEqual(
+      160
+    );
+    expect(namecheapPrivateCompare.ogSubtitle.length).toBeLessThanOrEqual(125);
+    expect(namecheapPrivateCompare.ogBadges).toHaveLength(3);
+    for (const badge of namecheapPrivateCompare.ogBadges) {
+      expect(badge.length).toBeLessThanOrEqual(22);
+    }
+    expect(namecheapPrivateCompare.defaultEstimatorPreset).toBe("growing-team");
+    expect(namecheapPrivateCompare.secondaryCta.href).toBe("/pricing#estimator");
+    expect(namecheapPrivateCompare.relatedLinks.map((l) => l.href)).toEqual([
+      "/pricing#estimator",
+      "/docs#playground",
+      "/docs/dns",
+      "/docs/self-hosting",
+      "/compare/config-as-code-vs-admin-console-email",
+    ]);
+    expect(namecheapPrivateCompare.codeBlock?.code).toContain(
+      'domain: "example.com"'
+    );
+    expect(namecheapPrivateCompare.codeBlock?.code).not.toMatch(
+      /apiKey|gmail\.com|fastmail|zoho|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|twilio|amazon\.com|amazonaws\.com|amazonses\.com|awsapps\.com|workmail|rackspace|emailsrvr\.com|namecheap|privateemail|registrar-servers\.com/i
+    );
+    expect(() =>
+      parseMailConfig(
+        parseDefineMailConfigSnippet(namecheapPrivateCompare.codeBlock.code)
+      )
+    ).not.toThrow();
+
+    const namecheapPrivateStart = acquisitionPagesSrc.indexOf(
+      'slug: "hustlemail-vs-namecheap-private-email"'
+    );
+    const namecheapPrivateEnd = acquisitionPagesSrc.indexOf(
+      "export const USE_CASE_PAGES",
+      namecheapPrivateStart
+    );
+    expect(namecheapPrivateStart).toBeGreaterThan(-1);
+    expect(namecheapPrivateEnd).toBeGreaterThan(namecheapPrivateStart);
+    const namecheapPrivateSourceSlice = acquisitionPagesSrc.slice(
+      namecheapPrivateStart,
+      namecheapPrivateEnd
+    );
+    expect(namecheapPrivateSourceSlice).not.toMatch(/(?<!\\)\$\d/);
+    expect(namecheapPrivateSourceSlice).toContain("FREE_TIER.price");
+    expect(namecheapPrivateSourceSlice).toContain("PRO_TIER.price");
+    expect(namecheapPrivateSourceSlice).toContain("MANAGED_TIER.price");
+
+    const namecheapPrivateCompareJson = JSON.stringify(namecheapPrivateCompare);
+    for (const literal of namecheapPrivateCompareJson.match(
+      /(?<!\\)\$\d[\d,.]*/g
+    ) ?? []) {
+      expect(new Set(["$0", "$8", "$80"]).has(literal)).toBe(true);
+    }
+    expect(namecheapPrivateCompareJson).not.toMatch(
+      /gmail\.com|fastmail|zoho|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|twilio|cloudflare\s+email\s+routing|improvmx|forward\s*email|google\s+workspace|microsoft\s+365|office\s+365|hosted\s+exchange|microsoft\s+exchange|outlook|proton\s*mail|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace|emailsrvr\.com|namecheap\.com|privateemail\.com|registrar-servers\.com/i
+    );
+    expect(namecheapPrivateCompareJson).not.toMatch(
+      /[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/
+    );
+    expect(namecheapPrivateCompareJson).not.toMatch(
+      /\b(?:SOC\s*[123]|ISO(?:\/IEC)?\s*270(?:01|17|18)|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|HITRUST|FIPS\s*140|BAA|E2EE|end-to-end\s+encrypt\w*|zero[- ]knowledge|(?:audit-)?certified)\b/i
+    );
+    expect(namecheapPrivateCompareJson).not.toMatch(
+      /(?:\b99\.9+%|\b(?:four\s+nines|five\s+nines|guaranteed\s+(?:uptime|delivery|paging)|pagerduty|opsgenie|victorops)\b)/i
+    );
+    expect(namecheapPrivateCompareJson).toMatch(/Namecheap Private Email/i);
+    expect(namecheapPrivateCompareJson).toMatch(/Namecheap DNS/i);
+    expect(namecheapPrivateCompareJson).toMatch(/Phase 2 roadmap/i);
+    expect(namecheapPrivateCompareJson).toMatch(/shared IP pool/i);
 
     const lifecycleUseCase = getUseCasePage(
       "customer-onboarding-and-lifecycle-email-ops"
@@ -2924,7 +3010,7 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       'slug: "logistics-and-supply-chain-ops-inboxes"'
     );
     const logisticsEnd = acquisitionPagesSrc.indexOf(
-      "const COMPARE_PAGE_MAP",
+      'slug: "nonprofit-and-community-org-domain-inboxes"',
       logisticsStart
     );
     expect(logisticsStart).toBeGreaterThan(-1);
@@ -2953,13 +3039,100 @@ describe("allowlisted /compare and /use-cases routes and static params", () => {
       /\b(?:cold\s+(?:email|outreach)|lead\s+scrap\w*|load[- ]board\s+scrap\w*|mass[- ]blast|inbox\s+warm[- ]?up|mailbox\s+rotation|automated\s+prospecting|drip\s+campaign)\b/i
     );
     expect(logisticsUseCaseJson).not.toMatch(
-      /\b(?:flexport|project44|fourkites|freightos|shipstation|shipbob|fedex|ups|dhl|maersk|samsara|cargowise|descartes|mcleod|turvo|manhattan|truckstop|dat\.com|netsuite|sap|oracle|salesforce|hubspot|pipedrive|apollo\.io|instantly|smartlead|outreach\.io|salesloft|lemlist|intercom|sendgrid|postmark|mailchimp|customer\.io|klaviyo|braze|amazon\.com|amazonaws\.com|amazonses\.com|awsapps\.com|workmail|rackspace|emailsrvr\.com)\b/i
+      /\b(?:flexport|project44|fourkites|freightos|shipstation|shipbob|fedex|ups|dhl|maersk|samsara|cargowise|descartes|mcleod|turvo|manhattan|truckstop|dat\.com|netsuite|sap|oracle|salesforce|hubspot|pipedrive|apollo\.io|instantly|smartlead|outreach\.io|salesloft|lemlist|intercom|sendgrid|postmark|mailchimp|customer\.io|klaviyo|braze|amazon\.com|amazonaws\.com|amazonses\.com|awsapps\.com|workmail|rackspace|emailsrvr\.com|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|namecheap\.com|registrar-servers\.com)\b/i
     );
     expect(logisticsUseCaseJson).toMatch(
       /does not provide customs-brokerage legal advice/i
     );
     expect(logisticsUseCaseJson).toMatch(/shared IP pool/i);
     expect(logisticsUseCaseJson).toMatch(/Phase 2 roadmap/i);
+
+    const nonprofitUseCase = getUseCasePage(
+      "nonprofit-and-community-org-domain-inboxes"
+    );
+    expect(nonprofitUseCase).toBeDefined();
+    expect(nonprofitUseCase.title.length).toBeLessThanOrEqual(48);
+    expect(nonprofitUseCase.metaTitle.length).toBeLessThanOrEqual(47);
+    expect(
+      `${nonprofitUseCase.metaTitle} | HustleMail`.length
+    ).toBeLessThanOrEqual(60);
+    expect(nonprofitUseCase.metaDescription.length).toBeGreaterThanOrEqual(120);
+    expect(nonprofitUseCase.metaDescription.length).toBeLessThanOrEqual(160);
+    expect(nonprofitUseCase.ogSubtitle.length).toBeLessThanOrEqual(125);
+    expect(nonprofitUseCase.ogBadges).toHaveLength(3);
+    for (const badge of nonprofitUseCase.ogBadges) {
+      expect(badge.length).toBeLessThanOrEqual(22);
+    }
+    expect(nonprofitUseCase.defaultEstimatorPreset).toBe("growing-team");
+    expect(nonprofitUseCase.secondaryCta.href).toBe("/pricing#estimator");
+    expect(nonprofitUseCase.relatedLinks.map((l) => l.href)).toEqual([
+      "/pricing#estimator",
+      "/docs#playground",
+      "/docs/spam-and-routing#simulator",
+      "/docs/dns",
+      "/docs/self-hosting",
+    ]);
+    expect(nonprofitUseCase.codeBlock?.code).toContain('domain: "example.com"');
+    for (const boxName of [
+      "board",
+      "volunteers",
+      "donations",
+      "events",
+      "grants",
+      "press",
+      "membership",
+    ]) {
+      expect(nonprofitUseCase.codeBlock?.code).toContain(`name: "${boxName}"`);
+    }
+    expect(nonprofitUseCase.codeBlock?.code).not.toMatch(
+      /apiKey|gmail\.com|fastmail|zoho|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|amazon\.com|amazonaws\.com|amazonses\.com|awsapps\.com|workmail|rackspace|emailsrvr\.com|namecheap|privateemail/i
+    );
+    expect(() =>
+      parseMailConfig(
+        parseDefineMailConfigSnippet(nonprofitUseCase.codeBlock.code)
+      )
+    ).not.toThrow();
+
+    const nonprofitStart = acquisitionPagesSrc.indexOf(
+      'slug: "nonprofit-and-community-org-domain-inboxes"'
+    );
+    const nonprofitEnd = acquisitionPagesSrc.indexOf(
+      "const COMPARE_PAGE_MAP",
+      nonprofitStart
+    );
+    expect(nonprofitStart).toBeGreaterThan(-1);
+    expect(nonprofitEnd).toBeGreaterThan(nonprofitStart);
+    const nonprofitSourceSlice = acquisitionPagesSrc.slice(
+      nonprofitStart,
+      nonprofitEnd
+    );
+    expect(nonprofitSourceSlice).not.toMatch(/(?<!\\)\$\d/);
+    expect(nonprofitSourceSlice).toContain("FREE_TIER.price");
+    expect(nonprofitSourceSlice).toContain("PRO_TIER.price");
+    expect(nonprofitSourceSlice).toContain("MANAGED_TIER.price");
+
+    const nonprofitUseCaseJson = JSON.stringify(nonprofitUseCase);
+    for (const literal of nonprofitUseCaseJson.match(/(?<!\\)\$\d[\d,.]*/g) ??
+      []) {
+      expect(new Set(["$0", "$8", "$80"]).has(literal)).toBe(true);
+    }
+    expect(nonprofitUseCaseJson).not.toMatch(
+      /\b(?:SOC\s*[123]|ISO(?:\/IEC)?\s*(?:9001|270(?:01|17|18))|HIPAA|GDPR|PCI(?:-DSS)?|FedRAMP|CCPA|EEOC|OFCCP|HITRUST|FIPS\s*140|BAA|E2EE|end-to-end\s+encrypt\w*|zero[- ]knowledge|(?:audit-)?certified|501\s*\(?c\)?\s*\(?3\)?|IRS|Form\s+990|tax[- ]exempt\w*|tax[- ]deductible|FEC|CAN-SPAM|nonprofit\s+discount)\b/i
+    );
+    expect(nonprofitUseCaseJson).not.toMatch(
+      /(?:\b99\.9+%|\b(?:four\s+nines|five\s+nines|guaranteed\s+(?:uptime|delivery|paging)|pagerduty|opsgenie|victorops)\b)/i
+    );
+    expect(nonprofitUseCaseJson).not.toMatch(
+      /\b(?:cold\s+(?:donor|outreach|email\w*)|fundraising\s+blast\w*|mass\s+solicitation|contact\s+scrap\w*|donor\s+(?:list\s+)?scrap\w*|lead\s+scrap\w*|mass[- ]blast|inbox\s+warm[- ]?up|mailbox\s+rotation|automated\s+prospecting|drip\s+campaign)\b/i
+    );
+    expect(nonprofitUseCaseJson).not.toMatch(
+      /\b(?:bloomerang|blackbaud|raiser'?s?\s+edge|little\s+green\s+light|donorbox|classy|givebutter|kindful|neon\s+crm|network\s+for\s+good|everyaction|action\s+network|nationbuilder|zeffy|fundraise\s+up|benevity|constant\s+contact|mailchimp|klaviyo|braze|customer\.io|hubspot|intercom|salesforce|pipedrive|apollo\.io|instantly|smartlead|outreach\.io|salesloft|lemlist|sendgrid|postmark|amazon\.com|amazonaws\.com|amazonses\.com|awsapps\.com|workmail|rackspace|emailsrvr\.com|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|namecheap\.com|registrar-servers\.com)\b/i
+    );
+    expect(nonprofitUseCaseJson).toMatch(
+      /does not provide charity tax-status, charitable-solicitation, legal, or accounting advice/i
+    );
+    expect(nonprofitUseCaseJson).toMatch(/shared IP pool/i);
+    expect(nonprofitUseCaseJson).toMatch(/Phase 2 roadmap/i);
 
     expect(devAgenciesUseCase.codeBlock?.code).not.toMatch(
       /apiKey|gmail\.com|fastmail|zoho/i
@@ -3503,9 +3676,15 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(normalizeCanonicalPath("/use-cases///")).toBe("/use-cases");
   });
 
-  test("all 57 sitemap URLs match normalized canonical paths cleanly", () => {
+  test("all 59 sitemap URLs match normalized canonical paths cleanly", () => {
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toHaveLength(57);
+    expect(urls).toHaveLength(59);
+    expect(urls).toContain(
+      `${SITE_URL}/compare/hustlemail-vs-namecheap-private-email`
+    );
+    expect(urls).toContain(
+      `${SITE_URL}/use-cases/nonprofit-and-community-org-domain-inboxes`
+    );
     expect(urls).toContain(
       `${SITE_URL}/compare/hustlemail-vs-rackspace-email`
     );
@@ -3615,7 +3794,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 56 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
+  test("all 58 non-home pages wire unique canonical route-specific OG/Twitter PNG metadata and fail closed on unknown slugs", async () => {
     expect(docsPageRoute.dynamic).toBe("force-static");
     expect(docsPageRoute.metadata.openGraph?.images?.[0]?.alt).toBe(DOCS_OG_ALT);
     expect(docsOgRoute.alt).toBe(DOCS_OG_ALT);
@@ -3815,8 +3994,8 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       seenTwitterUrls.add(meta.twitter.images[0].url);
     }
 
-    expect(seenOgUrls.size).toBe(56);
-    expect(seenTwitterUrls.size).toBe(56);
+    expect(seenOgUrls.size).toBe(58);
+    expect(seenTwitterUrls.size).toBe(58);
 
     for (const badSlug of ["unknown-slug", "__proto__", "constructor"]) {
       await expectNotFoundThrow(() =>
@@ -3832,7 +4011,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     }
   });
 
-  test("all 32 force-static OG/Twitter PNG route modules (112 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
+  test("all 32 force-static OG/Twitter PNG route modules (116 concrete renders) emit valid PNG magic bytes, nosniff, bounded cache headers, and fail-closed 404s", async () => {
     const staticOgRoutes = [
       ["app/pricing/opengraph-image.tsx", pricingOgRoute],
       ["app/pricing/twitter-image.tsx", pricingTwitterRoute],
@@ -3936,7 +4115,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
       }
     }
 
-    expect(concreteRenders).toBe(112);
+    expect(concreteRenders).toBe(116);
 
     const cardSrc = stripComments(
       readFileSync(join(WEB_ROOT, "lib/og-card.tsx"), "utf8")
@@ -3946,9 +4125,9 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
     expect(cardSrc).not.toMatch(/https?:\/\/fonts\./i);
   });
 
-  test("next.config.ts headers() configures /llms.txt and all 112 allowlisted OG/Twitter PNG routes (117 total rules) without caching or mislabeling unknown-slug 404s", async () => {
+  test("next.config.ts headers() configures /llms.txt and all 116 allowlisted OG/Twitter PNG routes (121 total rules) without caching or mislabeling unknown-slug 404s", async () => {
     const headerRules = await nextConfig.headers();
-    expect(headerRules).toHaveLength(117);
+    expect(headerRules).toHaveLength(121);
     const bySource = new Map(headerRules.map((rule) => [rule.source, rule.headers]));
 
     const llmsHeaders = new Map(
@@ -3999,7 +4178,7 @@ describe("SEO metadata, route-specific OG/Twitter cards, and canonical parity", 
         `/use-cases/${slug}/twitter-image`,
       ]),
     ];
-    expect(expectedConcreteOgPaths).toHaveLength(112);
+    expect(expectedConcreteOgPaths).toHaveLength(116);
 
     for (const path of expectedConcreteOgPaths) {
       const hMap = new Map(
@@ -4134,7 +4313,7 @@ describe("XSS-safe JSON-LD serialization and Schema.org parity", () => {
 
       expect(itemList.itemListElement.map((i) => i.position)).toEqual([
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-        21,
+        21, 22,
       ]);
       for (const item of itemList.itemListElement) {
         expect(item.url.startsWith(`${SITE_URL}${hub.path}/`)).toBe(true);
@@ -11808,11 +11987,13 @@ describe("10/10 Interactive Markdown Tools Discovery Hub (anchor parity, static 
       getComparePage("hustlemail-vs-aws-ses-inbound"),
       getComparePage("hustlemail-vs-amazon-workmail"),
       getComparePage("hustlemail-vs-rackspace-email"),
+      getComparePage("hustlemail-vs-namecheap-private-email"),
       getUseCasePage("b2b-sales-and-partner-inbox-ops"),
       getUseCasePage("recruiting-and-hiring-inbox-ops"),
       getUseCasePage("legal-and-finance-ops-inbox-routing"),
       getUseCasePage("property-management-and-real-estate-team-inboxes"),
       getUseCasePage("logistics-and-supply-chain-ops-inboxes"),
+      getUseCasePage("nonprofit-and-community-org-domain-inboxes"),
     ]) {
       const articleHtml = renderToStaticMarkup(
         createElement(AcquisitionArticle, { page: renderedPage })
@@ -12459,11 +12640,146 @@ describe("10/10 Interactive Markdown Tools Discovery Hub (anchor parity, static 
       "Free Forever (BYO keys) and Self-Hosted tiers"
     );
     expect(privacyHtml).toContain("mailto:support@hustlelaunch.com");
+
+    // Batch 3a: Per-element WCAG 1.4.11, >= 44px tap targets, focus-visible, getPricingTier() single-sourcing, isolation & SSR DOM-ID checks on first 4 interactive marketing widgets
+    function extractOpeningTags(source, tagName) {
+      const results = [];
+      const prefix = `<${tagName}`;
+      let idx = 0;
+      while ((idx = source.indexOf(prefix, idx)) !== -1) {
+        const nextChar = source[idx + prefix.length];
+        if (nextChar && !/[\s/>]/.test(nextChar)) {
+          idx += prefix.length;
+          continue;
+        }
+        let cursor = idx + prefix.length;
+        let braceDepth = 0;
+        let quote = null;
+        while (cursor < source.length) {
+          const ch = source[cursor];
+          if (quote) {
+            if (ch === "\\" && cursor + 1 < source.length) {
+              cursor += 2;
+              continue;
+            }
+            if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+          } else if (ch === "{") {
+            braceDepth += 1;
+          } else if (ch === "}") {
+            braceDepth = Math.max(0, braceDepth - 1);
+          } else if (ch === ">" && braceDepth === 0) {
+            results.push(source.slice(idx + prefix.length, cursor));
+            cursor += 1;
+            break;
+          }
+          cursor += 1;
+        }
+        idx = cursor;
+      }
+      return results;
+    }
+
+    const batch3aWidgets = [
+      [
+        "components/marketing/domain-readiness-checklist.tsx",
+        false,
+        1,
+      ],
+      [
+        "components/marketing/api-webhook-reference-builder.tsx",
+        true,
+        1,
+      ],
+      [
+        "components/marketing/cli-command-builder.tsx",
+        true,
+        1,
+      ],
+      [
+        "components/marketing/self-hosting-readiness-planner.tsx",
+        true,
+        1,
+      ],
+    ];
+
+    for (const [relPath, expectsDirectPricingTier, expectedRegionCount] of batch3aWidgets) {
+      const fileSrc = readFileSync(join(WEB_ROOT, relPath), "utf8");
+      const codeOnly = stripComments(fileSrc);
+      expect(codeOnly).not.toMatch(/from\s+["']@clerk\//);
+      expect(codeOnly).not.toMatch(/from\s+["']convex(?:\/|["'])/);
+      expect(codeOnly).not.toMatch(/from\s+["']@hustlemail\/config["']/);
+      expect(codeOnly).not.toMatch(/from\s+["']\.\.\/\.\.\/packages\//);
+      expect(codeOnly).not.toContain("border-white/5");
+      expect(codeOnly).not.toContain("border-white/10");
+      expect(codeOnly).not.toContain("border-white/15");
+      expect(codeOnly).not.toContain("border-white/20");
+      expect(codeOnly).not.toContain("border-white/30");
+      expect(codeOnly).not.toContain("divide-white/10");
+      expect(codeOnly).not.toContain("focus-visible:-outline-offset-2");
+      expect(codeOnly).not.toContain("opacity-75");
+      expect(codeOnly).not.toMatch(
+        /border-accent-400\/(?:25|30|35|40|50|60)|border-accent-500\/70|border-accent-600|border-emerald-400\/(?:30|35|40|50)|border-sky-400\/50|border-amber-400\/(?:30|40)|border-zinc-(?:600|700|800)/
+      );
+      expect(codeOnly).toContain("border-zinc-500");
+      expect(codeOnly).toContain("hover:border-accent-400/70");
+      expect(codeOnly).toContain("focus-visible:outline-2");
+      expect(codeOnly).toContain("focus-visible:outline-offset-2");
+      expect(codeOnly).toContain("focus-visible:outline-accent-400");
+      expect(codeOnly).not.toMatch(/(?<!\\)\$\d/);
+
+      if (expectsDirectPricingTier) {
+        expect(codeOnly).toContain("getPricingTier");
+      }
+
+      const widgetButtons = extractOpeningTags(codeOnly, "button");
+      expect(widgetButtons.length).toBeGreaterThan(0);
+      for (const attrs of widgetButtons) {
+        expect(attrs).toMatch(/min-h-\[(?:44|48|52|54|56|58|60)px\]|\bh-11\b/);
+        expect(attrs).toContain("focus-visible:outline-2");
+        expect(attrs).toContain("focus-visible:outline-offset-2");
+      }
+
+      const widgetAnchors = extractOpeningTags(codeOnly, "a");
+      expect(widgetAnchors.length).toBeGreaterThan(0);
+      for (const attrs of widgetAnchors) {
+        expect(attrs).toMatch(/min-h-\[(?:44|48)px\]/);
+        expect(attrs).toContain("focus-visible:outline-2");
+        expect(attrs).toContain("focus-visible:outline-offset-2");
+      }
+
+      const focusableRegions = extractOpeningTags(codeOnly, "div").filter(
+        (attrs) =>
+          attrs.includes('role="region"') && attrs.includes("tabIndex={0}")
+      );
+      expect(focusableRegions).toHaveLength(expectedRegionCount);
+      for (const attrs of focusableRegions) {
+        expect(attrs).toContain("border-zinc-500");
+        expect(attrs).toContain("[color-scheme:dark]");
+        expect(attrs).toContain("focus-visible:outline-2");
+        expect(attrs).toContain("focus-visible:outline-offset-2");
+        expect(attrs).toContain("focus-visible:outline-accent-400");
+      }
+    }
+
+    // Confirm SSR output of the 4 upgraded widgets still renders canonical dynamic pricing & zero duplicate IDs
+    expect(demoHtml).toContain("readiness-mode-pro");
+    expect(demoHtml).toContain("Start Pro ($8/mo)");
+    expect(docsApiHtml).toContain("Pro ($8/mo) Entitlement Gate");
+    expect(docsApiHtml).toContain("Start Pro ($8/mo)");
+    expect(docsCliHtml).toContain("Start Pro ($8/mo)");
+    expect(docsSelfHostingHtml).toContain(
+      "Check pre-flight readiness &amp; compare self-hosting vs Pro ($8/mo)"
+    );
+    expect(docsSelfHostingHtml).toContain("HustleMail Pro (1 domain)");
+    expect(docsSelfHostingHtml).toContain("Free Forever (BYO keys, unlimited)");
+    expect(docsSelfHostingHtml).toContain("Managed ($80/domain/mo)");
   });
 });
 
 describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy", () => {
-  test("llms.txt covers all 57 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
+  test("llms.txt covers all 59 canonical public URLs, /docs, /docs/dns, /docs/spam-and-routing, /docs/deliverability, /docs/security, /docs/self-hosting, /docs/api, /docs/cli, settled tiers, accurate architecture, and zero disallowed or forbidden references", () => {
     const llmsPath = join(WEB_ROOT, "public/llms.txt");
     expect(existsSync(llmsPath)).toBe(true);
     const content = readFileSync(llmsPath, "utf8");
@@ -12507,8 +12823,8 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
       : [rules.disallow];
 
     const urlMatches = content.match(/https:\/\/[^\s)]+/g) ?? [];
-    expect(urlMatches.length).toBeGreaterThanOrEqual(59);
-    expect(content).toContain("all 57 public HTML URLs");
+    expect(urlMatches.length).toBeGreaterThanOrEqual(61);
+    expect(content).toContain("all 59 public HTML URLs");
     expect(content).toContain("#interactive-tools");
     const useCasesLlmsLine = content
       .split("\n")
@@ -12551,6 +12867,12 @@ describe("AI / AEO public/llms.txt structure, URL parity, and factual accuracy",
     expect(cliLlmsLine).toBeDefined();
     expect(cliLlmsLine).toContain("Copy Markdown");
     expect(cliLlmsLine).toContain("#cli-command-builder");
+    expect(content).toContain(
+      `(${SITE_URL}/compare/hustlemail-vs-namecheap-private-email)`
+    );
+    expect(content).toContain(
+      `(${SITE_URL}/use-cases/nonprofit-and-community-org-domain-inboxes)`
+    );
     expect(content).toContain(
       `(${SITE_URL}/compare/hustlemail-vs-rackspace-email)`
     );
@@ -12954,7 +13276,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
     const FORBIDDEN_CLIENTS_RE =
       /\b(?:jennings|mack['’]?s?\s+shack|king['’]?s?\s+roofing|monarch)\b/i;
     const FORBIDDEN_COMPETITORS_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
 
     const filesToScan = [
       "lib/pricing-tiers.ts",
@@ -13048,34 +13370,36 @@ describe("public isolation, link hygiene, and content compliance", () => {
     const FORBIDDEN_UNSCOPED_COMPETITORS_RE =
       /\b(?:google\s+workspace|microsoft\s+365|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_FASTMAIL_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_ZOHO_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_MIGADU_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_MXROUTE_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_PURELYMAIL_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_MAILGUN_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_POSTMARK_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_SENDGRID_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
     const FORBIDDEN_EXCEPT_AWS_SES_INBOUND_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|zoho\s+mail|proton\s*mail|cloudflare\s+email\s+routing|improvmx|forward\s*email|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|zoho\s+mail|proton\s*mail|cloudflare\s+email\s+routing|improvmx|forward\s*email|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish)\b/i;
     const FORBIDDEN_EXCEPT_AMAZON_WORKMAIL_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail|cloudflare\s+email\s+routing|improvmx|forward\s*email)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail|cloudflare\s+email\s+routing|improvmx|forward\s*email)\b/i;
     const FORBIDDEN_EXCEPT_RACKSPACE_EMAIL_RE =
-      /\b(?:google\s+workspace|microsoft\s+365|office\s+365|hosted\s+exchange|microsoft\s+exchange|outlook|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|zoho\s+mail|proton\s*mail|cloudflare\s+email\s+routing|improvmx|forward\s*email)\b/i;
+      /\b(?:google\s+workspace|microsoft\s+365|office\s+365|hosted\s+exchange|microsoft\s+exchange|outlook|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail|cloudflare\s+email\s+routing|improvmx|forward\s*email)\b/i;
+    const FORBIDDEN_EXCEPT_NAMECHEAP_PRIVATE_EMAIL_RE =
+      /\b(?:google\s+workspace|microsoft\s+365|office\s+365|hosted\s+exchange|microsoft\s+exchange|outlook|fastmail|migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail|cloudflare\s+email\s+routing|improvmx|forward\s*email)\b/i;
     const COMPETITOR_SCOPED_FILES = new Set([
       "lib/acquisition-slugs.ts",
       "lib/acquisition-pages.ts",
       "public/llms.txt",
     ]);
     const FORBIDDEN_NON_MIGRATION_COMPETITORS_RE =
-      /\b(?:migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|zoho\s+mail|proton\s*mail)\b/i;
+      /\b(?:migadu|mxroute|purelymail|mailgun|postmark|sendgrid|aws\s+ses\s+inbound|amazon\s+ses\s+inbound|ses\s+receipt\s+rules?|amazon\s+workmail|aws\s+workmail|workmail|rackspace(?:\s+(?:email|webmail))?|namecheap(?:'s)?\s+private\s+email|privateemail(?:\.com)?|jellyfish|zoho\s+mail|proton\s*mail)\b/i;
     const ALLOWED_DOLLAR_LITERALS = new Set(["$0", "$8", "$80"]);
     const FORBIDDEN_MIGRATION_PRICING_RE =
       /\b(?:USD|price|pricing|cost|cheaper|per[- ]seat|per[- ]user|\/mo(?:nth)?|billing)\b|\$/i;
@@ -13095,7 +13419,7 @@ describe("public isolation, link hygiene, and content compliance", () => {
       }
     }
 
-    // Strict 11-way per-page mutual exclusion across Fastmail, Zoho Mail, Migadu, MXroute, Purelymail, Mailgun, Postmark, SendGrid, AWS SES Inbound, Amazon WorkMail & Rackspace Email; all other pages/hubs forbid all competitors
+    // Strict 12-way per-page mutual exclusion across Fastmail, Zoho Mail, Migadu, MXroute, Purelymail, Mailgun, Postmark, SendGrid, AWS SES Inbound, Amazon WorkMail, Rackspace Email & Namecheap Private Email; all other pages/hubs forbid all competitors
     for (const nonScopedPayload of [
       JSON.stringify(COMPARE_HUB_FAQS),
       JSON.stringify(USE_CASES_HUB_META),
@@ -13112,7 +13436,8 @@ describe("public isolation, link hygiene, and content compliance", () => {
           p.slug !== "hustlemail-vs-sendgrid-inbound-parse" &&
           p.slug !== "hustlemail-vs-aws-ses-inbound" &&
           p.slug !== "hustlemail-vs-amazon-workmail" &&
-          p.slug !== "hustlemail-vs-rackspace-email"
+          p.slug !== "hustlemail-vs-rackspace-email" &&
+          p.slug !== "hustlemail-vs-namecheap-private-email"
       ).map((p) => JSON.stringify(p)),
       ...USE_CASE_PAGES.map((p) => JSON.stringify(p)),
     ]) {
@@ -13120,9 +13445,9 @@ describe("public isolation, link hygiene, and content compliance", () => {
     }
 
     const COMPETITOR_DOMAINS_RE =
-      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|purelymail\.com|purelymail\.net|mailgun\.com|mailgun\.org|mailgun\.net|postmarkapp\.com|postmark\.com|postmark\.net|wildbit\.com|activecampaign\.com|sendgrid\.com|sendgrid\.net|twilio\.com|rackspace\.com|rackspace\.net|rackspace\.co\.uk|emailsrvr\.com|apps\.rackspace\.com/i;
+      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|purelymail\.com|purelymail\.net|mailgun\.com|mailgun\.org|mailgun\.net|postmarkapp\.com|postmark\.com|postmark\.net|wildbit\.com|activecampaign\.com|sendgrid\.com|sendgrid\.net|twilio\.com|rackspace\.com|rackspace\.net|rackspace\.co\.uk|emailsrvr\.com|apps\.rackspace\.com|namecheap\.com|privateemail\.com|registrar-servers\.com/i;
     const COMPETITOR_DOMAINS_AND_CURRENCY_RE =
-      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|purelymail\.com|purelymail\.net|mailgun\.com|mailgun\.org|mailgun\.net|postmarkapp\.com|postmark\.com|postmark\.net|wildbit\.com|activecampaign\.com|sendgrid\.com|sendgrid\.net|twilio\.com|rackspace\.com|rackspace\.net|rackspace\.co\.uk|emailsrvr\.com|apps\.rackspace\.com|gmail\.com|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i;
+      /fastmail\.com|zoho\.com|zohomail\.com|zoho\.eu|zoho\.in|migadu\.com|mxroute\.com|mxroute\.net|mxrouting\.net|purelymail\.com|purelymail\.net|mailgun\.com|mailgun\.org|mailgun\.net|postmarkapp\.com|postmark\.com|postmark\.net|wildbit\.com|activecampaign\.com|sendgrid\.com|sendgrid\.net|twilio\.com|rackspace\.com|rackspace\.net|rackspace\.co\.uk|emailsrvr\.com|apps\.rackspace\.com|namecheap\.com|privateemail\.com|registrar-servers\.com|gmail\.com|[€£₹]|\b(?:AUD|EUR|GBP|INR|CHF)\b/i;
 
     const fastmailPageJson = JSON.stringify(
       getComparePage("hustlemail-vs-fastmail-for-teams")
@@ -13294,6 +13619,46 @@ describe("public isolation, link hygiene, and content compliance", () => {
       COMPETITOR_DOMAINS_AND_CURRENCY_RE
     );
     expect(rackspaceEmailPageJson).not.toMatch(
+      /amazon\.com|amazonaws\.com|amazonses\.com|aws\.amazon\.com|awsapps\.com|workmail\.aws/i
+    );
+
+    const namecheapPrivateEmailPage = getComparePage(
+      "hustlemail-vs-namecheap-private-email"
+    );
+    expect(namecheapPrivateEmailPage).toBeDefined();
+    expect(namecheapPrivateEmailPage.defaultEstimatorPreset).toBe(
+      "growing-team"
+    );
+    expect(namecheapPrivateEmailPage.title.length).toBeLessThanOrEqual(48);
+    expect(namecheapPrivateEmailPage.metaTitle.length).toBeLessThanOrEqual(47);
+    expect(
+      namecheapPrivateEmailPage.metaDescription.length
+    ).toBeGreaterThanOrEqual(120);
+    expect(
+      namecheapPrivateEmailPage.metaDescription.length
+    ).toBeLessThanOrEqual(160);
+    expect(namecheapPrivateEmailPage.ogSubtitle.length).toBeLessThanOrEqual(
+      125
+    );
+    expect(namecheapPrivateEmailPage.ogBadges).toHaveLength(3);
+    const namecheapPrivateEmailPageJson = JSON.stringify(
+      namecheapPrivateEmailPage
+    );
+    expect(
+      FORBIDDEN_EXCEPT_NAMECHEAP_PRIVATE_EMAIL_RE.test(
+        namecheapPrivateEmailPageJson
+      )
+    ).toBe(false);
+    expect(
+      FORBIDDEN_EXTENDED_COMPLIANCE_RE.test(namecheapPrivateEmailPageJson)
+    ).toBe(false);
+    expect(FORBIDDEN_SLA_CLAIMS_RE.test(namecheapPrivateEmailPageJson)).toBe(
+      false
+    );
+    expect(namecheapPrivateEmailPageJson).not.toMatch(
+      COMPETITOR_DOMAINS_AND_CURRENCY_RE
+    );
+    expect(namecheapPrivateEmailPageJson).not.toMatch(
       /amazon\.com|amazonaws\.com|amazonses\.com|aws\.amazon\.com|awsapps\.com|workmail\.aws/i
     );
 
@@ -13483,6 +13848,34 @@ describe("public isolation, link hygiene, and content compliance", () => {
       /\b(?:flexport|project44|fourkites|freightos|shipstation|shipbob|fedex|ups|dhl|maersk|samsara|cargowise|descartes|mcleod|turvo|manhattan|truckstop|dat\.com|C-?TPAT|CBP|FMCSA|DOT|HAZMAT|ITAR|EAR|ISO\s*9001|netsuite|sap|oracle|salesforce|hubspot|pipedrive|apollo\.io|instantly|smartlead|outreach\.io|salesloft|lemlist|intercom|sendgrid|postmark|mailchimp|customer\.io|klaviyo|braze|amazon\.com|amazonaws\.com|amazonses\.com|awsapps\.com|workmail|rackspace|emailsrvr\.com)\b/i
     );
 
+    const nonprofitCommunityPage = getUseCasePage(
+      "nonprofit-and-community-org-domain-inboxes"
+    );
+    expect(nonprofitCommunityPage).toBeDefined();
+    expect(nonprofitCommunityPage.defaultEstimatorPreset).toBe("growing-team");
+    expect(nonprofitCommunityPage.title.length).toBeLessThanOrEqual(48);
+    expect(nonprofitCommunityPage.metaTitle.length).toBeLessThanOrEqual(47);
+    expect(
+      nonprofitCommunityPage.metaDescription.length
+    ).toBeGreaterThanOrEqual(120);
+    expect(nonprofitCommunityPage.metaDescription.length).toBeLessThanOrEqual(
+      160
+    );
+    expect(nonprofitCommunityPage.ogSubtitle.length).toBeLessThanOrEqual(125);
+    expect(nonprofitCommunityPage.ogBadges).toHaveLength(3);
+    const nonprofitCommunityJson = JSON.stringify(nonprofitCommunityPage);
+    expect(FORBIDDEN_COMPETITORS_RE.test(nonprofitCommunityJson)).toBe(false);
+    expect(FORBIDDEN_EXTENDED_COMPLIANCE_RE.test(nonprofitCommunityJson)).toBe(
+      false
+    );
+    expect(FORBIDDEN_SLA_CLAIMS_RE.test(nonprofitCommunityJson)).toBe(false);
+    expect(nonprofitCommunityJson).not.toMatch(
+      COMPETITOR_DOMAINS_AND_CURRENCY_RE
+    );
+    expect(nonprofitCommunityJson).not.toMatch(
+      /\b(?:501\s*\(?c\)?\s*\(?3\)?|IRS|Form\s+990|tax[- ]exempt\w*|tax[- ]deductible|FEC|CAN-SPAM|nonprofit\s+discount|bloomerang|blackbaud|raiser'?s?\s+edge|little\s+green\s+light|donorbox|classy|givebutter|kindful|neon\s+crm|network\s+for\s+good|everyaction|action\s+network|nationbuilder|zeffy|fundraise\s+up|benevity|constant\s+contact|salesforce|hubspot|pipedrive|apollo\.io|instantly|smartlead|outreach\.io|salesloft|lemlist|intercom|sendgrid|postmark|mailchimp|customer\.io|klaviyo|braze|amazon\.com|amazonaws\.com|amazonses\.com|awsapps\.com|workmail|rackspace|emailsrvr\.com)\b/i
+    );
+
     const llmsLines = readFileSync(join(WEB_ROOT, "public/llms.txt"), "utf8").split("\n");
     for (const line of llmsLines) {
       expect(FORBIDDEN_EXTENDED_COMPLIANCE_RE.test(line)).toBe(false);
@@ -13533,6 +13926,24 @@ describe("public isolation, link hygiene, and content compliance", () => {
         expect(line).not.toMatch(COMPETITOR_DOMAINS_AND_CURRENCY_RE);
         expect(line).not.toMatch(
           /amazon\.com|amazonaws\.com|amazonses\.com|aws\.amazon\.com|awsapps\.com|workmail\.aws/i
+        );
+      } else if (
+        line.includes("/compare/hustlemail-vs-namecheap-private-email")
+      ) {
+        expect(FORBIDDEN_EXCEPT_NAMECHEAP_PRIVATE_EMAIL_RE.test(line)).toBe(
+          false
+        );
+        expect(line).not.toMatch(COMPETITOR_DOMAINS_AND_CURRENCY_RE);
+        expect(line).not.toMatch(
+          /amazon\.com|amazonaws\.com|amazonses\.com|aws\.amazon\.com|awsapps\.com|workmail\.aws/i
+        );
+      } else if (
+        line.includes("/use-cases/nonprofit-and-community-org-domain-inboxes")
+      ) {
+        expect(FORBIDDEN_COMPETITORS_RE.test(line)).toBe(false);
+        expect(line).not.toMatch(COMPETITOR_DOMAINS_AND_CURRENCY_RE);
+        expect(line).not.toMatch(
+          /amazon\.com|amazonaws\.com|amazonses\.com|aws\.amazon\.com|awsapps\.com|workmail|501\s*\(?c\)?\s*\(?3\)?|IRS|Form\s+990|tax[- ]exempt\w*|tax[- ]deductible|bloomerang|blackbaud|donorbox|classy|givebutter|kindful|mailchimp|constant\s+contact/i
         );
       } else if (
         line.includes("/use-cases/legal-and-finance-ops-inbox-routing")
@@ -13924,6 +14335,14 @@ describe("public isolation, link hygiene, and content compliance", () => {
         )
       ) {
         expect(FORBIDDEN_EXCEPT_RACKSPACE_EMAIL_RE.test(payload)).toBe(false);
+      } else if (
+        payload.includes(
+          `"url":"${SITE_URL}/compare/hustlemail-vs-namecheap-private-email"`
+        )
+      ) {
+        expect(FORBIDDEN_EXCEPT_NAMECHEAP_PRIVATE_EMAIL_RE.test(payload)).toBe(
+          false
+        );
       } else {
         expect(FORBIDDEN_COMPETITORS_RE.test(payload)).toBe(false);
       }

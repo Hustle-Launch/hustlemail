@@ -76,6 +76,9 @@ import {
   type CliRuntimeStatus,
   type CliStageId,
 } from "@/lib/cli-reference-playbook";
+import { getPricingTier } from "@/lib/pricing-tiers";
+
+const PRO_TIER = getPricingTier("pro");
 
 export interface CliCommandBuilderProps {
   readonly id?: string;
@@ -92,8 +95,8 @@ const BUILDER_SURFACE = "docs_cli_builder" as const;
  */
 const STATUS_BADGE_CLASSES: Readonly<Record<CliRuntimeStatus, string>> =
   Object.freeze({
-    working: "bg-zinc-950 border-white/30 text-emerald-200",
-    stub: "bg-zinc-950 border-white/30 text-amber-200",
+    working: "bg-zinc-950 border-zinc-300 text-emerald-200",
+    stub: "bg-zinc-950 border-zinc-300 text-amber-200",
   });
 
 const OUTPUT_TAB_META: Readonly<
@@ -586,7 +589,7 @@ export function CliCommandBuilder({
       aria-labelledby={`${baseId}-heading`}
       className="min-w-0 scroll-mt-32 md:scroll-mt-24"
     >
-      <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0 space-y-6">
+      <div className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0 space-y-6">
         {/* Header */}
         <div className="flex flex-col gap-2 min-w-0">
           <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -611,7 +614,7 @@ export function CliCommandBuilder({
         </div>
 
         {/* Row 1: Workflow-Stage Filter Bar (Reset strictly outside role="group") */}
-        <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+        <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
           <div className="flex items-center justify-between gap-3 min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-zinc-300 truncate">
               1 · Filter by Workflow Stage ({TOTAL_DOCUMENTED_CLI_COMMANDS}{" "}
@@ -628,8 +631,8 @@ export function CliCommandBuilder({
               })}
               className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg border text-xs font-semibold shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                 isAtDefault
-                  ? "border-zinc-700 bg-white/[0.02] text-zinc-400 cursor-not-allowed"
-                  : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/10 hover:text-white"
+                  ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
+                  : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/10 hover:border-accent-400/70 hover:text-white"
               }`}
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -659,7 +662,7 @@ export function CliCommandBuilder({
                   className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     active
                       ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                      : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08]"
+                      : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                   }`}
                 >
                   <span>{opt.label}</span>
@@ -677,7 +680,7 @@ export function CliCommandBuilder({
         </div>
 
         {/* Row 2: Fixed-Height Command Selector (h-[17.5rem] shows all 8 cleanly on md+, 0.0000 CLS) */}
-        <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+        <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-zinc-300 truncate">
               2 · Choose Shipped CLI Command ({filteredCommands.length} Shown)
@@ -691,7 +694,7 @@ export function CliCommandBuilder({
             ref={commandListRef}
             role="group"
             aria-label="Shipped hustlemail CLI commands"
-            className="h-[17.5rem] overflow-y-auto [scrollbar-gutter:stable] [color-scheme:dark] rounded-xl border border-zinc-700 bg-zinc-950 p-2 grid grid-cols-1 md:grid-cols-2 gap-2 content-start min-w-0"
+            className="h-[17.5rem] overflow-y-auto [scrollbar-gutter:stable] [color-scheme:dark] rounded-xl border border-zinc-500 bg-zinc-950 p-2 grid grid-cols-1 md:grid-cols-2 gap-2 content-start min-w-0"
           >
             {filteredCommands.map((cmd) => {
               const active = cmd.id === command.id;
@@ -706,10 +709,10 @@ export function CliCommandBuilder({
                     event: "cli_ref_command_selected",
                     surface: BUILDER_SURFACE,
                   })}
-                  className={`min-h-[58px] px-3 py-2 rounded-xl border text-left transition-colors min-w-0 flex flex-col justify-center gap-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 ${
+                  className={`min-h-[58px] px-3 py-2 rounded-xl border text-left transition-colors min-w-0 flex flex-col justify-center gap-1.5 scroll-my-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     active
                       ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                      : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/[0.08]"
+                      : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                   }`}
                 >
                   <span className="font-mono text-xs sm:text-sm font-semibold truncate w-full min-w-0">
@@ -736,7 +739,7 @@ export function CliCommandBuilder({
         </div>
 
         {/* Row 3: Exact 3 Uniform RFC-2606 Scenario Presets (0.0000 CLS) */}
-        <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+        <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
           <p className="text-xs font-semibold uppercase tracking-wider text-zinc-300 truncate">
             3 · Synthetic RFC-2606 Scenario Presets
           </p>
@@ -761,7 +764,7 @@ export function CliCommandBuilder({
                   className={`min-h-[52px] px-3 py-2 rounded-xl border text-left transition-colors min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     active
                       ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                      : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/[0.08]"
+                      : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                   }`}
                 >
                   <span className="block text-xs sm:text-sm font-semibold leading-snug truncate">
@@ -783,7 +786,7 @@ export function CliCommandBuilder({
         {/* Deterministic Single-Line Summary Strip (weighted tracks, 0.0000 CLS) */}
         <div
           data-testid="cli-summary-strip"
-          className="rounded-xl border border-white/10 bg-zinc-950/90 p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.35fr_0.85fr_1fr_1fr] gap-3 min-w-0"
+          className="rounded-xl border border-zinc-500 bg-zinc-950/90 p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.35fr_0.85fr_1fr_1fr] gap-3 min-w-0"
         >
           <div className="min-w-0 space-y-0.5">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 truncate">
@@ -836,7 +839,7 @@ export function CliCommandBuilder({
         </div>
 
         {/* Row 4: Output View Tabs (WAI-ARIA tablist) + Share Link + 3 Copy Buttons + Locked Output Box */}
-        <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
+        <div className="rounded-2xl border border-accent-400/70 bg-zinc-950/90 p-4 space-y-3 min-w-0">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 min-w-0">
             <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
               <Terminal className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -853,7 +856,7 @@ export function CliCommandBuilder({
                 event: "cli_ref_link_copied",
                 surface: BUILDER_SURFACE,
               })}
-              className="inline-flex items-center justify-center gap-1.5 w-full sm:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="inline-flex items-center justify-center gap-1.5 w-full sm:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               {linkCopyStatus === "copied" ? (
                 <>
@@ -908,7 +911,7 @@ export function CliCommandBuilder({
                   className={`min-h-[44px] px-1.5 sm:px-3 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     selected
                       ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                      : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/[0.08]"
+                      : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                   }`}
                 >
                   {tabId === "command" && (
@@ -989,7 +992,7 @@ export function CliCommandBuilder({
                     event: btn.telemetry,
                     surface: BUILDER_SURFACE,
                   })}
-                  className={`${btn.spanClass} min-h-[44px] w-full px-2 md:px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400`}
+                  className={`${btn.spanClass} min-h-[44px] w-full px-2 md:px-3 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400`}
                 >
                   {isCopied ? (
                     <>
@@ -1030,11 +1033,7 @@ export function CliCommandBuilder({
             id={`${baseId}-panel`}
             role="tabpanel"
             aria-labelledby={`${baseId}-tab-${activeTab}`}
-            className={`relative h-[22rem] w-full rounded-xl border overflow-hidden bg-zinc-950 transition-colors ${
-              copyStatus === "fallback" || linkCopyStatus === "fallback"
-                ? "border-accent-400"
-                : "border-zinc-700"
-            }`}
+            className="relative h-[22rem] w-full"
           >
             {copyStatus === "fallback" ? (
               <textarea
@@ -1046,7 +1045,7 @@ export function CliCommandBuilder({
                 aria-label={`${OUTPUT_TAB_META[activeTab].label} for manual copy`}
                 aria-describedby={`${baseId}-copy-caption`}
                 onKeyDown={handleFallbackKeyDown}
-                className="block h-full w-full resize-none border-0 bg-zinc-950 text-zinc-100 p-4 text-xs font-mono leading-5 [color-scheme:dark] selection:bg-accent-600 selection:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+                className="block h-full w-full resize-none rounded-xl border border-accent-400 bg-zinc-950 text-zinc-100 p-4 text-xs font-mono leading-5 [color-scheme:dark] selection:bg-accent-600 selection:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               />
             ) : (
               <div
@@ -1054,7 +1053,11 @@ export function CliCommandBuilder({
                 role="region"
                 aria-label={`Generated ${OUTPUT_TAB_META[activeTab].label} preview`}
                 tabIndex={0}
-                className="h-full w-full overflow-auto [color-scheme:dark] p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+                className={`h-full w-full overflow-auto [color-scheme:dark] rounded-xl border bg-zinc-950 p-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
+                  linkCopyStatus === "fallback"
+                    ? "border-accent-400"
+                    : "border-zinc-500"
+                }`}
               >
                 <pre
                   data-testid="cli-preview-output"
@@ -1074,7 +1077,7 @@ export function CliCommandBuilder({
                 onKeyDown={handleLinkFallbackKeyDown}
                 onBlur={handleLinkFallbackBlur}
                 onMouseDown={handleLinkFallbackMouseDown}
-                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <label
@@ -1088,7 +1091,7 @@ export function CliCommandBuilder({
                     data-testid="cli-link-fallback-close"
                     aria-label="Close manual scenario link box"
                     onClick={closeLinkFallbackAndRestoreFocus}
-                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   >
                     <X className="w-4 h-4" aria-hidden="true" />
                     <span>Close</span>
@@ -1105,7 +1108,7 @@ export function CliCommandBuilder({
                   aria-label="Canonical CLI builder scenario URL"
                   aria-describedby={`${baseId}-copy-caption`}
                   onFocus={(e) => e.currentTarget.select()}
-                  className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 />
               </div>
             )}
@@ -1123,15 +1126,15 @@ export function CliCommandBuilder({
         {/* Fixed-Height Contextual Conversion Bar strictly OUTSIDE role="tabpanel" (0.0px height delta) */}
         <div
           data-testid="cli-conversion-bar"
-          className="rounded-xl border border-accent-400/30 bg-zinc-950/90 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 min-w-0"
+          className="rounded-xl border border-accent-400/70 bg-zinc-950/90 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 min-w-0"
         >
           <div className="space-y-1.5 min-w-0 flex-1">
             <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0">
               <span
                 className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 self-start sm:self-auto ${
                   command.runtimeStatus === "working"
-                    ? "bg-accent-500/20 border-accent-400/35 text-accent-200"
-                    : "bg-amber-950/70 border-amber-400/40 text-amber-200"
+                    ? "bg-accent-500/20 border-accent-400/70 text-accent-200"
+                    : "bg-amber-950/70 border-amber-400/70 text-amber-200"
                 }`}
               >
                 {command.conversionBadge}
@@ -1159,7 +1162,7 @@ export function CliCommandBuilder({
               })}
               className="min-h-[48px] px-5 py-3 rounded-xl bg-accent-600 hover:bg-accent-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
-              Start Pro ($8/mo)
+              Start {PRO_TIER.name} ({PRO_TIER.price}/mo)
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
             <a
@@ -1170,7 +1173,7 @@ export function CliCommandBuilder({
                 event: "cli_ref_cta_clicked",
                 surface: BUILDER_SURFACE,
               })}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100 text-sm font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
             >
               Start Free Forever
             </a>

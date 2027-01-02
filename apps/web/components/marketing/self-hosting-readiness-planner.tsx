@@ -1,6 +1,6 @@
 /**
  * Pure-client, zero-network, zero-PII interactive Self-Hosting Readiness &
- * Managed-Pro ($8/mo) TCO Planner embedded on
+ * Managed-Pro TCO Planner embedded on
  * `/docs/self-hosting#self-hosting-readiness-planner`.
  *
  * Security, Accessibility, Telemetry & Zero-CLS invariants:
@@ -81,6 +81,11 @@ import {
   type SelfHostingPlannerState,
   type SelfHostingPreset,
 } from "@/lib/self-hosting-playbook";
+import { getPricingTier } from "@/lib/pricing-tiers";
+
+const FREE_TIER = getPricingTier("free");
+const PRO_TIER = getPricingTier("pro");
+const MANAGED_TIER = getPricingTier("managed");
 
 export interface SelfHostingReadinessPlannerProps {
   readonly id?: string;
@@ -196,8 +201,8 @@ function PlannerRangeControl({
           }}
           className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
             atMin
-              ? "border-zinc-700 bg-white/[0.02] text-zinc-400 cursor-not-allowed"
-              : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/10 hover:text-white"
+              ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
+              : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/10 hover:border-accent-400/70 hover:text-white"
           }`}
         >
           <Minus className="w-4 h-4" aria-hidden="true" />
@@ -231,8 +236,8 @@ function PlannerRangeControl({
           }}
           className={`h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-xl border font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
             atMax
-              ? "border-zinc-700 bg-white/[0.02] text-zinc-400 cursor-not-allowed"
-              : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/10 hover:text-white"
+              ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
+              : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/10 hover:border-accent-400/70 hover:text-white"
           }`}
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
@@ -692,17 +697,16 @@ export function SelfHostingReadinessPlanner({
 
   const primaryCta = evaluation.proCoversAllDomains
     ? {
-        label: "Start Pro ($8/mo)",
+        label: `Start ${PRO_TIER.name} (${PRO_TIER.price}/mo)`,
         href: PRO_SIGNUP_HREF,
         external: false,
         ariaLabel: undefined as string | undefined,
       }
     : {
-        label: "Contact for Managed",
+        label: `Contact for ${MANAGED_TIER.name}`,
         href: MANAGED_CONTACT_HREF,
         external: false,
-        ariaLabel:
-          "Contact for Managed ($80/domain/mo) — email HustleMail support",
+        ariaLabel: `Contact for ${MANAGED_TIER.name} (${MANAGED_TIER.price}/domain/mo) — email HustleMail support`,
       };
 
   return (
@@ -711,7 +715,7 @@ export function SelfHostingReadinessPlanner({
       aria-labelledby={`${baseId}-heading`}
       className="min-w-0 scroll-mt-32 md:scroll-mt-24"
     >
-      <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0 space-y-6">
+      <div className="rounded-2xl border border-zinc-500 bg-zinc-900/70 p-4 sm:p-6 lg:p-8 min-w-0 space-y-6">
         {/* Header */}
         <div className="flex flex-col gap-2 min-w-0">
           <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-300">
@@ -722,7 +726,8 @@ export function SelfHostingReadinessPlanner({
             id={`${baseId}-heading`}
             className="text-2xl sm:text-3xl font-bold text-white tracking-tight"
           >
-            Check pre-flight readiness &amp; compare self-hosting vs Pro ($8/mo)
+            Check pre-flight readiness &amp; compare self-hosting vs{" "}
+            {PRO_TIER.name} ({PRO_TIER.price}/mo)
           </HeadingTag>
           <p className="text-sm sm:text-base text-zinc-300 max-w-3xl leading-relaxed">
             Runs 100% locally in your browser—zero network calls, zero storage,
@@ -736,7 +741,7 @@ export function SelfHostingReadinessPlanner({
         </div>
 
         {/* Row 1: Workload Presets (Reset strictly outside role="group") */}
-        <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3 min-w-0">
+        <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3 min-w-0">
           <div className="flex items-center justify-between gap-3 min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-zinc-300 truncate">
               1 · Workload Profile Presets (Sliders Only)
@@ -752,8 +757,8 @@ export function SelfHostingReadinessPlanner({
               })}
               className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg border text-xs font-semibold shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                 isDefault
-                  ? "border-zinc-700 bg-white/[0.02] text-zinc-400 cursor-not-allowed"
-                  : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/10 hover:text-white"
+                  ? "border-zinc-500 bg-zinc-950/60 text-zinc-400 cursor-not-allowed"
+                  : "border-zinc-500 bg-zinc-900/90 text-zinc-100 hover:bg-white/10 hover:border-accent-400/70 hover:text-white"
               }`}
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -782,7 +787,7 @@ export function SelfHostingReadinessPlanner({
                   className={`min-h-[56px] px-3.5 py-2.5 rounded-xl border text-left transition-colors min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     active
                       ? "border-accent-400 bg-accent-600 text-white hover:bg-accent-700"
-                      : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08]"
+                      : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.08] hover:border-accent-400/70"
                   }`}
                 >
                   <span className="block text-xs sm:text-sm font-semibold leading-snug truncate">
@@ -804,7 +809,7 @@ export function SelfHostingReadinessPlanner({
         {/* Deterministic Single-Line Summary Strip (0.0000 CLS) */}
         <div
           data-testid="sh-summary-strip"
-          className="rounded-xl border border-white/10 bg-zinc-950/90 p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 min-w-0"
+          className="rounded-xl border border-zinc-500 bg-zinc-950/90 p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 min-w-0"
         >
           <div className="min-w-0 space-y-0.5">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 truncate">
@@ -856,7 +861,7 @@ export function SelfHostingReadinessPlanner({
         <div
           role="group"
           aria-labelledby={`${baseId}-checklist-heading`}
-          className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 space-y-3.5 min-w-0"
+          className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 space-y-3.5 min-w-0"
         >
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 min-w-0">
             <p
@@ -878,7 +883,7 @@ export function SelfHostingReadinessPlanner({
             aria-valuemax={TOTAL_CHECKLIST_ITEMS}
             aria-valuenow={evaluation.completedCount}
             aria-valuetext={`${evaluation.completedCount} of ${TOTAL_CHECKLIST_ITEMS} checks completed`}
-            className="h-2.5 w-full rounded-full border border-zinc-600 bg-zinc-800 overflow-hidden"
+            className="h-2.5 w-full rounded-full border border-zinc-500 bg-zinc-800 overflow-hidden"
           >
             <div
               className={`h-full transition-all duration-200 ${
@@ -912,7 +917,7 @@ export function SelfHostingReadinessPlanner({
                   className={`min-h-[60px] w-full p-3 rounded-xl border text-left flex items-start gap-3 transition-colors min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
                     checked
                       ? "border-emerald-400/70 bg-emerald-950/30 text-zinc-100 hover:bg-emerald-950/45"
-                      : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.06]"
+                      : "border-zinc-500 bg-zinc-900/80 text-zinc-100 hover:bg-white/[0.06] hover:border-accent-400/70"
                   }`}
                 >
                   <span
@@ -927,7 +932,7 @@ export function SelfHostingReadinessPlanner({
                   </span>
                   <span className="min-w-0 flex-1 space-y-1">
                     <span className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-accent-500/15 border border-accent-400/35 text-accent-200 whitespace-nowrap">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-accent-500/15 border border-accent-400/70 text-accent-200 whitespace-nowrap">
                         {item.layerLabel}
                       </span>
                       <span
@@ -950,10 +955,10 @@ export function SelfHostingReadinessPlanner({
           </div>
         </div>
 
-        {/* Row 3: Illustrative Self-Host Ops vs Managed Pro ($8/mo) TCO Planner */}
+        {/* Row 3: Illustrative Self-Host Ops vs Managed Pro TCO Planner */}
         <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-6 items-start min-w-0">
           {/* Left: Bounded Numeric Sliders */}
-          <div className="rounded-xl border border-white/10 bg-zinc-950/80 p-4 sm:p-5 space-y-5 min-w-0">
+          <div className="rounded-xl border border-zinc-500 bg-zinc-950/80 p-4 sm:p-5 space-y-5 min-w-0">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-300">
               <Server className="w-4 h-4 text-accent-300 shrink-0" aria-hidden="true" />
               3 · Bounded Workload &amp; Illustrative Ops Inputs
@@ -963,7 +968,7 @@ export function SelfHostingReadinessPlanner({
               inputId={`${baseId}-domains`}
               testId="sh-domains"
               label="Custom domains"
-              helperText="Pro ($8/mo) covers 1 managed domain. Multi-domain teams use Free Forever ($0 BYO), Managed ($80/domain/mo), or self-hosting."
+              helperText={`${PRO_TIER.name} (${PRO_TIER.price}/mo) covers ${PRO_TIER.includedManagedDomains} managed domain. Multi-domain teams use ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${MANAGED_TIER.name} (${MANAGED_TIER.price}/domain/mo), or self-hosting.`}
               value={evaluation.state.domains}
               min={SELF_HOSTING_MIN_DOMAINS}
               max={SELF_HOSTING_MAX_DOMAINS}
@@ -979,7 +984,7 @@ export function SelfHostingReadinessPlanner({
               inputId={`${baseId}-mailboxes`}
               testId="sh-mailboxes"
               label="Total mailboxes & role aliases"
-              helperText="Unlimited mailboxes are included on Free Forever ($0 BYO), Pro ($8/mo), Managed ($80/domain/mo), and Self-Hosted OSS."
+              helperText={`Unlimited mailboxes are included on ${FREE_TIER.name} (${FREE_TIER.price} BYO), ${PRO_TIER.name} (${PRO_TIER.price}/mo), ${MANAGED_TIER.name} (${MANAGED_TIER.price}/domain/mo), and Self-Hosted OSS.`}
               value={evaluation.state.mailboxes}
               min={SELF_HOSTING_MIN_MAILBOXES}
               max={SELF_HOSTING_MAX_MAILBOXES}
@@ -995,7 +1000,7 @@ export function SelfHostingReadinessPlanner({
               inputId={`${baseId}-infra`}
               testId="sh-infra"
               label="Illustrative monthly hosting/provider bills"
-              helperText="Your own estimate for self-managed Vercel/Node, Convex, Clerk, and Resend usage (set to $0 if all accounts stay inside free quotas)."
+              helperText={`Your own estimate for self-managed Vercel/Node, Convex, Clerk, and Resend usage (set to ${formatSelfHostingUsd(SELF_HOSTING_MIN_INFRA_USD)} if all accounts stay inside free quotas).`}
               value={evaluation.state.monthlyInfraUsd}
               min={SELF_HOSTING_MIN_INFRA_USD}
               max={SELF_HOSTING_MAX_INFRA_USD}
@@ -1028,7 +1033,7 @@ export function SelfHostingReadinessPlanner({
               inputId={`${baseId}-hourly-rate`}
               testId="sh-hourly-rate"
               label="Illustrative engineering hourly rate"
-              helperText="Your internal engineering valuation for maintenance hours—set to $0/hr to compare cash infra bills and raw hours only."
+              helperText={`Your internal engineering valuation for maintenance hours—set to ${formatSelfHostingUsd(SELF_HOSTING_MIN_HOURLY_RATE_USD)}/hr to compare cash infra bills and raw hours only.`}
               value={evaluation.state.hourlyOpsRateUsd}
               min={SELF_HOSTING_MIN_HOURLY_RATE_USD}
               max={SELF_HOSTING_MAX_HOURLY_RATE_USD}
@@ -1043,13 +1048,13 @@ export function SelfHostingReadinessPlanner({
           </div>
 
           {/* Right: Zero-CLS TCO Comparison Card */}
-          <div className="rounded-2xl border border-accent-400/35 bg-zinc-950/90 p-5 sm:p-6 flex flex-col justify-between min-w-0 space-y-5">
+          <div className="rounded-2xl border border-accent-400/70 bg-zinc-950/90 p-5 sm:p-6 flex flex-col justify-between min-w-0 space-y-5">
             <div className="space-y-4 min-w-0">
               <div className="flex items-center justify-between gap-2 min-w-0">
                 <span className="text-xs font-semibold uppercase tracking-wider text-accent-300 truncate">
                   Illustrative Monthly Comparison
                 </span>
-                <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-accent-500/20 text-accent-200 border border-accent-400/35 whitespace-nowrap shrink-0">
+                <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-accent-500/20 text-accent-200 border border-accent-400/70 whitespace-nowrap shrink-0">
                   {evaluation.primaryFitBadge}
                 </span>
               </div>
@@ -1074,20 +1079,20 @@ export function SelfHostingReadinessPlanner({
                 </p>
               </div>
 
-              <dl className="divide-y divide-white/10 border-t border-b border-white/10 text-xs sm:text-sm">
+              <dl className="divide-y divide-zinc-500 border-t border-b border-zinc-500 text-xs sm:text-sm">
                 <div className="py-2.5 flex items-center justify-between gap-2">
                   <dt className="text-zinc-300">
                     {evaluation.proCoversAllDomains
-                      ? "HustleMail Pro (1 domain)"
-                      : "Pro (1 managed domain max)"}
+                      ? `HustleMail ${PRO_TIER.name} (${PRO_TIER.includedManagedDomains} domain)`
+                      : `${PRO_TIER.name} (${PRO_TIER.includedManagedDomains} managed domain max)`}
                   </dt>
                   <dd className="font-semibold text-white tabular-nums whitespace-nowrap">
-                    $8/mo
+                    {PRO_TIER.price}/mo
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between gap-2">
                   <dt className="text-zinc-300">
-                    Managed ({evaluation.state.domains}{" "}
+                    {MANAGED_TIER.name} ({evaluation.state.domains}{" "}
                     {evaluation.state.domains === 1 ? "domain" : "domains"})
                   </dt>
                   <dd className="font-semibold text-zinc-200 tabular-nums whitespace-nowrap">
@@ -1096,15 +1101,18 @@ export function SelfHostingReadinessPlanner({
                 </div>
                 <div className="py-2.5 flex items-center justify-between gap-2">
                   <dt className="text-zinc-300">
-                    Free Forever (BYO keys, unlimited)
+                    {FREE_TIER.name} (BYO keys, unlimited)
                   </dt>
                   <dd className="font-semibold text-zinc-200 tabular-nums whitespace-nowrap">
-                    $0/mo
+                    {FREE_TIER.price}/mo
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between gap-2">
                   <dt className="text-zinc-300">
-                    Effective {evaluation.proCoversAllDomains ? "Pro" : "Managed"}{" "}
+                    Effective{" "}
+                    {evaluation.proCoversAllDomains
+                      ? PRO_TIER.name
+                      : MANAGED_TIER.name}{" "}
                     / mailbox
                   </dt>
                   <dd className="font-semibold text-emerald-300 tabular-nums whitespace-nowrap">
@@ -1119,7 +1127,7 @@ export function SelfHostingReadinessPlanner({
               {/* Reserved-height narrative readout (0.0000 CLS) */}
               <div
                 data-testid="sh-comparison-narrative"
-                className="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 min-h-[7rem] sm:min-h-[5.5rem] flex items-center"
+                className="rounded-xl border border-zinc-500 bg-white/[0.03] p-3.5 min-h-[7rem] sm:min-h-[5.5rem] flex items-center"
               >
                 <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed tabular-nums">
                   {evaluation.comparisonNarrative}
@@ -1128,9 +1136,10 @@ export function SelfHostingReadinessPlanner({
 
               <p className="text-[11px] text-zinc-400 leading-relaxed">
                 Illustrative operator estimate based strictly on your bounded
-                inputs — not guaranteed savings. Only HustleMail Free ($0), Pro
-                ($8/mo), and Managed ($80/domain/mo) represent published plan
-                prices.
+                inputs — not guaranteed savings. Only HustleMail Free (
+                {FREE_TIER.price}), {PRO_TIER.name} ({PRO_TIER.price}/mo), and{" "}
+                {MANAGED_TIER.name} ({MANAGED_TIER.price}/domain/mo) represent
+                published plan prices.
               </p>
             </div>
 
@@ -1161,7 +1170,7 @@ export function SelfHostingReadinessPlanner({
                   event: "self_hosting_cta_clicked",
                   surface: PLANNER_SURFACE,
                 })}
-                className="min-h-[48px] px-4 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 text-zinc-100 text-sm font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="min-h-[48px] px-4 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-zinc-500 hover:border-accent-400/70 text-zinc-100 text-sm font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 Start Free Forever
               </a>
@@ -1170,7 +1179,7 @@ export function SelfHostingReadinessPlanner({
         </div>
 
         {/* Row 4: Pure-Client Zero-PII Markdown Deployment Checklist & Share Link Export */}
-        <div className="rounded-2xl border border-accent-400/30 bg-zinc-950/90 p-4 space-y-3 min-w-0">
+        <div className="rounded-2xl border border-accent-400/70 bg-zinc-950/90 p-4 space-y-3 min-w-0">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 min-w-0">
             <div className="inline-flex items-center gap-2 text-xs font-semibold text-accent-300 min-w-0">
               <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -1188,7 +1197,7 @@ export function SelfHostingReadinessPlanner({
                   event: "self_hosting_link_copied",
                   surface: PLANNER_SURFACE,
                 })}
-                className="inline-flex items-center justify-center gap-1.5 w-full md:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="inline-flex items-center justify-center gap-1.5 w-full md:w-[180px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {linkCopyStatus === "copied" ? (
                   <>
@@ -1219,7 +1228,7 @@ export function SelfHostingReadinessPlanner({
                   event: "self_hosting_checklist_copied",
                   surface: PLANNER_SURFACE,
                 })}
-                className="inline-flex items-center justify-center gap-1.5 w-full md:w-[164px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                className="inline-flex items-center justify-center gap-1.5 w-full md:w-[164px] shrink-0 min-h-[44px] px-3 rounded-xl border border-zinc-500 hover:border-accent-400/70 bg-zinc-900/90 hover:bg-white/10 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               >
                 {copyStatus === "copied" ? (
                   <>
@@ -1245,30 +1254,29 @@ export function SelfHostingReadinessPlanner({
           </div>
 
           {/* Single persistent locked-height box (0.0000 CLS across <pre> <-> <textarea readOnly> & link fallback overlay) */}
-          <div
-            className={`relative h-[22rem] w-full rounded-xl border overflow-hidden bg-zinc-950 transition-colors ${
-              copyStatus === "fallback" || linkCopyStatus === "fallback"
-                ? "border-accent-400"
-                : "border-zinc-700"
-            }`}
-          >
+          <div className="relative h-[22rem] w-full">
             {copyStatus === "fallback" ? (
               <textarea
                 ref={fallbackTextareaRef}
                 readOnly
+                spellCheck={false}
                 value={markdown}
                 data-testid="sh-markdown-fallback"
                 aria-label="Markdown deployment checklist for manual copy"
                 aria-describedby={`${baseId}-copy-caption`}
                 onKeyDown={handleFallbackKeyDown}
-                className="block h-full w-full resize-none border-0 bg-zinc-950 text-zinc-100 p-4 text-xs font-mono leading-5 [color-scheme:dark] selection:bg-accent-600 selection:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+                className="block h-full w-full resize-none rounded-xl border border-accent-400 bg-zinc-950 text-zinc-100 p-4 text-xs font-mono leading-5 [color-scheme:dark] selection:bg-accent-600 selection:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
               />
             ) : (
               <div
                 role="region"
                 aria-label="Generated self-hosting Markdown deployment checklist"
                 tabIndex={0}
-                className="h-full w-full overflow-auto p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400"
+                className={`h-full w-full overflow-auto [color-scheme:dark] rounded-xl border bg-zinc-950 p-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400 ${
+                  linkCopyStatus === "fallback"
+                    ? "border-accent-400"
+                    : "border-zinc-500"
+                }`}
               >
                 <pre
                   data-testid="sh-markdown-output"
@@ -1288,7 +1296,7 @@ export function SelfHostingReadinessPlanner({
                 onKeyDown={handleLinkFallbackKeyDown}
                 onBlur={handleLinkFallbackBlur}
                 onMouseDown={handleLinkFallbackMouseDown}
-                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400/60 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
+                className="absolute inset-x-3 bottom-3 sm:inset-x-4 sm:bottom-4 z-20 rounded-xl border border-accent-400 bg-zinc-950 p-3.5 shadow-2xl space-y-2.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <label
@@ -1302,7 +1310,7 @@ export function SelfHostingReadinessPlanner({
                     data-testid="sh-link-fallback-close"
                     aria-label="Close manual scenario link box"
                     onClick={closeLinkFallbackAndRestoreFocus}
-                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-zinc-500 hover:border-accent-400/70 bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                   >
                     <X className="w-4 h-4" aria-hidden="true" />
                     <span>Close</span>
@@ -1319,7 +1327,7 @@ export function SelfHostingReadinessPlanner({
                   aria-label="Canonical self-hosting scenario URL"
                   aria-describedby={`${baseId}-copy-caption`}
                   onFocus={(e) => e.currentTarget.select()}
-                  className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-600 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+                  className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-zinc-500 bg-black font-mono text-xs text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
                 />
               </div>
             )}
@@ -1334,7 +1342,7 @@ export function SelfHostingReadinessPlanner({
           </p>
         </div>
 
-        <p role="status" aria-live="polite" className="sr-only">
+        <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
           {announcement}
         </p>
       </div>
